@@ -25,4 +25,4 @@ nightly = ["nightly"]
 
 [tasks]
 test = "pytest"
-format = "git ls-files -z '*.mojo' | xargs -0 -r mojo format --quiet"
+format = "python scripts/format_mojo.py"
