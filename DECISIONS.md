@@ -1,0 +1,52 @@
+# Decisions
+
+What was decided and why. A decision changes only by a new entry that says which one it replaces.
+The lessons behind several of them are in [docs/lessons-from-rust-anything.md](docs/lessons-from-rust-anything.md).
+
+## Scope
+
+| # | Decision | Why |
+| --- | --- | --- |
+| S1 | v1 ports **Python and C** originals only. Any other language is refused with a clear message. | Mojo has a real bridge only to Python (extension modules built with `PythonModuleBuilder`, and calls back into Python) and to C (`abi("C")` exports in a shared library, `external_call` the other way). Node, Ruby, Go and Java would go through generic FFI that nobody has verified. |
+| S2 | For Python, a **partial port is the default**: only the critical part moves to Mojo, the rest stays in Python. Whole-app ports are out of scope. | Mojo lacks classes, generators, a regex, JSON and datetime stdlib, and most packages. Porting a whole Python app is not possible today; speeding up its hot part is. |
+| S3 | Ported Mojo code **may call back into Python** for what Mojo lacks, but each call is **declared** and its cost **measured** by `bench`. `gate` fails on an undeclared one. | Without this many useful units could not be ported; without declaring and measuring, a "port" could quietly be Python running under Mojo. |
+| S4 | For C there is **no fallback** to the original language inside the port: every dependency must exist in Mojo or be called through `external_call`. | Calling the original C from its own port would make the comparison meaningless. |
+| S5 | First real port: CPython's **`colorsys`**. | Pure, numeric, no dependencies, and rust-anything's Python check used it, so results are comparable. |
+
+## Feasibility
+
+| # | Decision | Why |
+| --- | --- | --- |
+| F1 | **`analyze` is blocking.** It gives one of three verdicts per unit: portable; portable with listed calls back into Python; not portable today. It names each blocker at `file:line`, and `bridge` refuses a unit judged not portable. | The user asked that the system stop when the rewrite cannot be done with today's Mojo, rather than producing a half-working port. |
+| F2 | Feasibility is checked against a **capability matrix keyed by Mojo version** (language constructs, stdlib coverage, community packages and the compiler version each is pinned to), regenerated rather than written into the skill. | Mojo and its packages change monthly; recipes in `modular-community` are pinned to exact compiler versions and several lag 1.2. |
+| F3 | `analyze` and `bridge` share **one refusal rule**. | In rust-anything two copies drifted, and `analyze` suggested units `bridge` refused. |
+| F4 | A unit whose behavior `record` cannot observe (reads the environment or module state, `global`, mutable defaults, callbacks, the clock or random without pinning) is refused. | A port that does nothing would pass every recorded case. |
+
+## Verification
+
+| # | Decision | Why |
+| --- | --- | --- |
+| V1 | **The original is the source of truth.** A port keeps its behavior, bugs included; a bug is fixed in its own change after `gate` passes, with the user's yes. | A change that ports and fixes at once cannot be told apart from a regression. |
+| V2 | **Done means `gate` passes**: every recorded case and a draw of fresh, held-out inputs match, plus format, the port's own tests and the anti-cheat checks. | Agents memorize recorded cases; matching them alone proves little. |
+| V3 | A case records the **result or exception, stdout, and the arguments after the call**. Exceptions compare by **class**; the message only when the recording says so. A crash, abort or timeout of the port **never** matches a recorded exception. | A no-op port of a mutating function passed every return-value case in rust-anything, and "any error matches any error" let an always-raise stub pass. |
+| V4 | **A check that cannot run fails.** Missing fingerprint, missing result file, zero cases compared: each is an error. | Deleting one file silently switched off two checks in rust-anything. |
+| V5 | Anything that **loosens** a verdict (float tolerance, known differences) takes an explicit flag, is bounded, and is printed on the first line of the verdict. Known differences are capped at 10% of cases. A function-wide `int-beyond-i64` condition covers Python ints that do not fit Mojo's 64-bit `Int`. | Every loosening knob became a cheat path in rust-anything; Mojo's fixed-width `Int` makes the int case common. |
+| V6 | **`selftest`** (planted wrong ports, each refused by the check meant to refuse it) is built in M1, alongside the checks, not after them. | rust-anything added it on day 14, and it at once found ports that passed while calling the original or doing nothing. |
+| V7 | One verifier written in **Python**: it imports the Python original and the Mojo extension module, and loads C originals and Mojo shared libraries through `ctypes`. C cases run in a forked child each. | The harness must import the original anyway; one harness serves both languages. Forking makes a C crash a recorded outcome instead of the end of the run. |
+
+## Product and toolchain
+
+| # | Decision | Why |
+| --- | --- | --- |
+| P1 | A **skill plus Python scripts** first. A packaged CLI, an MCP server, in-place `enable`/`disable` and shadow mode come later (#22). | The verification core is what matters and is easiest to get right small; rust-anything grew to 100k lines and spent much of its history fixing parity across features. |
+| P2 | Target **Mojo 1.2 stable**; **nightly is optional**. CI runs both, and only stable blocks. | Stable has the most compatible community packages; nightly shows breakage early without blocking work. |
+| P3 | **pixi** manages the toolchain (`pixi.toml`, `pixi.lock`). | Mojo ships as conda packages on Modular's channels; pixi is what Modular documents. |
+| P4 | Agents are pointed to Modular's **official skills** (`mojo-syntax`, `mojo-python-interop`, `new-modular-project`) and the **Mojo docs MCP server**; where they disagree with the compiler, the compiler wins. | Model knowledge of Mojo is outdated, and the skills themselves have stale spots (see `docs/agents.md`). |
+
+## Process
+
+| # | Decision | Why |
+| --- | --- | --- |
+| R1 | Agent guidance lives in **`AGENTS.md`**, not `CLAUDE.md`. | Codex, Cursor and others read it, and Claude Code does too from v2.1.277 when no `CLAUDE.md` exists. |
+| R2 | Every pull request gets an **adversarial review** following `REVIEW.md`; each finding is settled (fixed, or not fixed with a reason) before merge. | The project's job is to catch wrong code that looks right; its own changes get the same treatment. The first such review found a broken format task that a local check had missed. |
+| R3 | Commits, pull requests and issues carry **no Claude attribution**. | The repository owner's rule. |

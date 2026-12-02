@@ -9,7 +9,7 @@ python = "3.13.*"
 pytest = ">=8"
 hypothesis = ">=6"
 
-# Mojo 1.2 stable is the target; nightly is optional (see DECISIONS.md, to be written in #3).
+# Mojo 1.2 stable is the target; nightly is optional (DECISIONS.md, P2).
 [feature.stable.dependencies]
 mojo = "==1.2.0"
 

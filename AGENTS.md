@@ -7,7 +7,8 @@ Guidance for coding agents (Claude Code, Codex, Cursor, Gemini CLI, ...) working
 A skill plus Python tooling that helps an agent rewrite Python and C units in Mojo, verified
 against the original: analyze (blocking feasibility check), bridge, record, port, diff, fuzz,
 bench, gate. Scope and layout: `README.md`. Agent setup (Modular's skills, docs MCP, their stale
-spots): `docs/agents.md`. Planned work is tracked as GitHub issues by milestone (M0 to M3).
+spots): `docs/agents.md`. Decisions and why: `DECISIONS.md`; read it before changing scope or
+verification rules. Lessons from rust-anything: `docs/lessons-from-rust-anything.md`. Planned work is tracked as GitHub issues by milestone (M0 to M3).
 
 ## Commands
 
