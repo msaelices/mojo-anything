@@ -1,7 +1,7 @@
 # Setting up an agent
 
-The repo's agent guidance is in `AGENTS.md`. Claude Code reads it from v2.1.277 on, as long as no
-`CLAUDE.md` exists in the working directory or above it.
+The repo's agent guidance is in `AGENTS.md`. Claude Code reads it from v2.1.277 on, as long as none of
+`CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` exists in the working directory or above it.
 
 Language models know an older Mojo: `fn`, `inout`, `owned`, `alias`, `@value` and imports without
 `std.` no longer compile on Mojo 1.2. Give the agent Modular's skills and the docs server before
