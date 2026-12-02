@@ -55,6 +55,7 @@ Planned; directories marked *(planned)* do not exist yet.
 | `mojo_anything/` *(planned)* | The Python tooling: analyze, bridge, record, diff, fuzz, bench, gate, selftest |
 | `tests/` | Tests for the tooling (pytest) |
 | `smoke/` | Toolchain smoke tests |
+| `scripts/` | Repo maintenance scripts (`format_mojo.py`) |
 | `demo/` *(planned)* | Real ports, kept with their recordings (first: CPython's `colorsys`) |
 | `docs/` | Agent setup; later lessons, schemas and guides |
 | `DECISIONS.md` *(planned)* | Decisions taken and why |
