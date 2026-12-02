@@ -23,3 +23,8 @@ jobs:
           locked: ${{ matrix.env == 'default' }}
       - run: pixi run -e ${{ matrix.env }} mojo --version
       - run: pixi run -e ${{ matrix.env }} test
+      - name: mojo format leaves no diff
+        if: matrix.env == 'default'
+        run: |
+          pixi run format
+          git diff --exit-code

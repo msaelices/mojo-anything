@@ -1,0 +1,41 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A skill plus Python tooling that helps an agent rewrite Python and C units in Mojo, verified
+against the original: analyze (blocking feasibility check), bridge, record, port, diff, fuzz,
+bench, gate. Scope and layout: `README.md`. Agent setup (Modular's skills, docs MCP, their stale
+spots): `docs/agents.md`. Planned work is tracked as GitHub issues by milestone (M0 to M3).
+
+## Commands
+
+All tools come from pixi; run everything through it.
+
+```sh
+pixi install                       # default env: Mojo 1.2.0 (the target)
+pixi run test                      # all tests (pytest)
+pixi run pytest tests/test_smoke.py::test_mojo_extension_module_imports   # one test
+pixi run -e nightly test           # same on the latest Mojo nightly (optional, non-blocking in CI)
+pixi run format                    # mojo format; CI fails on a diff (add new Mojo dirs to the task)
+pixi run mojo run path/to/test_x.mojo   # a Mojo test file
+```
+
+- There is no `mojo test`: a Mojo test file ends with
+  `def main() raises: TestSuite.discover_tests[__functions_in_module()]().run()` and runs with
+  `mojo run`.
+- `mojo format` has no check mode; CI runs it and then `git diff --exit-code`.
+- A Python extension module is built with `mojo build x.mojo --emit shared-lib -o x.so` and must
+  not define `main()`.
+
+## Writing Mojo
+
+Target Mojo 1.2. Model knowledge of Mojo is outdated: load the `mojo-syntax` skill (and
+`mojo-python-interop` for bindings) before writing Mojo, and check anything version-sensitive
+against the `mojo-docs` MCP server. When a skill and the compiler disagree, the compiler wins.
+
+## Commits and pull requests
+
+Commit and open pull requests only as the repository owner: no `Co-Authored-By: Claude` trailers,
+no "Generated with Claude Code" lines in commits, PRs or issues.
