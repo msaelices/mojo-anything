@@ -35,6 +35,11 @@ Target Mojo 1.2. Model knowledge of Mojo is outdated: load the `mojo-syntax` ski
 `mojo-python-interop` for bindings) before writing Mojo, and check anything version-sensitive
 against the `mojo-docs` MCP server. When a skill and the compiler disagree, the compiler wins.
 
+## Reviewing a pull request
+
+Follow `REVIEW.md`: review adversarially, run what the change touches, and report findings
+ranked with evidence and a concrete fix.
+
 ## Commits and pull requests
 
 Commit and open pull requests only as the repository owner: no `Co-Authored-By: Claude` trailers,

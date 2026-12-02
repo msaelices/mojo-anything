@@ -55,6 +55,7 @@ official Mojo skills and the Mojo docs MCP server.
 | `smoke/` | Toolchain smoke tests |
 | `demo/` | Real ports, kept with their recordings (first: CPython's `colorsys`) |
 | `docs/` | Decisions, lessons, schemas, guides |
+| `AGENTS.md`, `REVIEW.md` | Guidance for coding agents, and how to review a pull request |
 
 ## Prior art
 
