@@ -38,8 +38,8 @@ docs/pitfalls.md, "Checking the checks"). → V6.
 An empty port of `sort_in_place(xs) -> None` passed every case, the audit's only critical
 finding for unit ports. Record the arguments after the call and stdout
 ([`5ae92bd`](https://github.com/erkamyaman/rust-anything/commit/5ae92bd)), decode a copy of the arguments, and write mutations back
-into the caller's own object. Refuse what cannot be observed: environment, module state,
-callbacks, instances. → V3, F4.
+into the caller's own object. Refuse what cannot be observed: environment, module state that
+changes after import, callbacks, instances (constants are fine; see F4). → V3, F4.
 
 ### 4. Errors were compared wrongly three times
 
