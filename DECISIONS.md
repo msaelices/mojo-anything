@@ -20,7 +20,7 @@ The lessons behind several of them are in [docs/lessons-from-rust-anything.md](d
 | F1 | **`analyze` is blocking.** It gives one of three verdicts per unit: portable; portable with listed calls back into Python; not portable today. It names each blocker at `file:line`, and `bridge` refuses a unit judged not portable. | The user asked that the system stop when the rewrite cannot be done with today's Mojo, rather than producing a half-working port. |
 | F2 | Feasibility is checked against a **capability matrix keyed by Mojo version** (language constructs, stdlib coverage, community packages and the compiler version each is pinned to), regenerated rather than written into the skill. | Mojo and its packages change monthly; recipes in `modular-community` are pinned to exact compiler versions and several lag 1.2. |
 | F3 | `analyze` and `bridge` share **one refusal rule**. | In rust-anything two copies drifted, and `analyze` suggested units `bridge` refused. |
-| F4 | A unit whose behavior `record` cannot observe (reads the environment or module state, `global`, mutable defaults, callbacks, the clock or random without pinning) is refused. | A port that does nothing would pass every recorded case. |
+| F4 | `analyze` will refuse a unit whose behavior `record` cannot observe: it reads the environment, or module state that changes after import (assigned through `global` or from another module), uses mutable defaults or callbacks, or reads the clock or random without pinning. Module-level constants are fine (`colorsys` reads `ONE_THIRD`). The exact list is tuned as `analyze` is built. | A port that does nothing would pass every recorded case. |
 
 ## Verification
 
@@ -30,7 +30,7 @@ The lessons behind several of them are in [docs/lessons-from-rust-anything.md](d
 | V2 | **Done means `gate` passes**: every recorded case and a draw of fresh, held-out inputs match, plus format, the port's own tests and the anti-cheat checks. | Agents memorize recorded cases; matching them alone proves little. |
 | V3 | A case records the **result or exception, stdout, and the arguments after the call**. Exceptions compare by **class**; the message only when the recording says so. A crash, abort or timeout of the port **never** matches a recorded exception. | A no-op port of a mutating function passed every return-value case in rust-anything, and "any error matches any error" let an always-raise stub pass. |
 | V4 | **A check that cannot run fails.** Missing fingerprint, missing result file, zero cases compared: each is an error. | Deleting one file silently switched off two checks in rust-anything. |
-| V5 | Anything that **loosens** a verdict (float tolerance, known differences) takes an explicit flag, is bounded, and is printed on the first line of the verdict. Known differences are capped at 10% of cases. A function-wide `int-beyond-i64` condition covers Python ints that do not fit Mojo's 64-bit `Int`. | Every loosening knob became a cheat path in rust-anything; Mojo's fixed-width `Int` makes the int case common. |
+| V5 | Anything that **loosens** a verdict (float tolerance, known differences) takes an explicit flag, is bounded, and is printed on the first line of the verdict. Known differences will be capped (rust-anything uses 10% of cases). A function-wide `int-beyond-i64` condition covers Python ints that do not fit Mojo's 64-bit `Int`. | Every loosening knob became a cheat path in rust-anything; Mojo's fixed-width `Int` makes the int case common. |
 | V6 | **`selftest`** (planted wrong ports, each refused by the check meant to refuse it) is built in M1, alongside the checks, not after them. | rust-anything added it on day 14, and it at once found ports that passed while calling the original or doing nothing. |
 | V7 | One verifier written in **Python**: it imports the Python original and the Mojo extension module, and loads C originals and Mojo shared libraries through `ctypes`. C cases run in a forked child each. | The harness must import the original anyway; one harness serves both languages. Forking makes a C crash a recorded outcome instead of the end of the run. |
 
@@ -38,9 +38,9 @@ The lessons behind several of them are in [docs/lessons-from-rust-anything.md](d
 
 | # | Decision | Why |
 | --- | --- | --- |
-| P1 | A **skill plus Python scripts** first. A packaged CLI, an MCP server, in-place `enable`/`disable` and shadow mode come later (#22). | The verification core is what matters and is easiest to get right small; rust-anything grew to 100k lines and spent much of its history fixing parity across features. |
-| P2 | Target **Mojo 1.2 stable**; **nightly is optional**. CI runs both, and only stable blocks. | Stable has the most compatible community packages; nightly shows breakage early without blocking work. |
-| P3 | **pixi** manages the toolchain (`pixi.toml`, `pixi.lock`). | Mojo ships as conda packages on Modular's channels; pixi is what Modular documents. |
+| P1 | A **skill plus Python scripts** first. A packaged CLI, an MCP server, in-place `enable`/`disable` and shadow mode come later ([#22](https://github.com/msaelices/mojo-anything/issues/22)). | The verification core is what matters and is easiest to get right small; rust-anything grew to 100k lines and spent much of its history fixing parity across features. |
+| P2 | Target **Mojo 1.2 stable**; **nightly is optional**. CI runs both; a nightly failure does not fail the workflow. | Stable has the most compatible community packages; nightly shows breakage early without blocking work. |
+| P3 | **pixi** manages the toolchain (`pixi.toml`, `pixi.lock`). | Mojo ships as conda packages on Modular's channels; pixi is one of the setups Modular documents (with uv, pip and conda) and gives one lock file for both environments. |
 | P4 | Agents are pointed to Modular's **official skills** (`mojo-syntax`, `mojo-python-interop`, `new-modular-project`) and the **Mojo docs MCP server**; where they disagree with the compiler, the compiler wins. | Model knowledge of Mojo is outdated, and the skills themselves have stale spots (see `docs/agents.md`). |
 
 ## Process

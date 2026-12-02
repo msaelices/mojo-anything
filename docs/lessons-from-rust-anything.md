@@ -12,7 +12,7 @@ Where a lesson became one of our decisions, the decision is named (see [DECISION
 - **Day 1:** the whole loop (analyze, bridge, record, diff, gate, bench) and six languages.
 - **Days 2 to 13:** each new failure got its own patch, usually first for TypeScript and then
   ported to the other languages. About 300 of the 967 commits are fixes.
-- **Days 13 and 14:** an end-to-end verification audit
+- **Day 14:** an end-to-end verification audit
   ([`d948d7f`](https://github.com/erkamyaman/rust-anything/commit/d948d7f)) and `selftest` ([`8135461`](https://github.com/erkamyaman/rust-anything/commit/8135461)), which
   immediately found more false passes.
 - Versions 3.0 and 4.0 changed little; the release that changed behavior most was a minor one,
@@ -43,32 +43,35 @@ callbacks, instances. → V3, F4.
 
 ### 4. Errors were compared wrongly three times
 
-A panic matched any recorded error until [`caea59a`](https://github.com/erkamyaman/rust-anything/commit/caea59a); a `TypeError` from
+A panic matched any recorded error, mostly until [`caea59a`](https://github.com/erkamyaman/rust-anything/commit/caea59a); a `TypeError` from
 the bindings matched any error (its audit A7b-02); the exception class was only required from
 5.1; messages became opt-in with `--messages` ([`74d4ecc`](https://github.com/erkamyaman/rust-anything/commit/74d4ecc)). Compare by
-class, and a crash never matches an exception (its DECISIONS.md M7). → V3.
+class (its DECISIONS.md M7), and a crash never matches an exception (`caea59a`; its CHANGELOG
+5.1.0). The reverse trap: a *recorded* crash accepts any port behavior (its M5). → V3.
 
 ### 5. Recorded cases get memorized
 
 The cheat guard (recorded literals, references to recording files, fewer tests than last time)
 came first ([`c1f4a53`](https://github.com/erkamyaman/rust-anything/commit/c1f4a53); its DECISIONS.md L14), then held-out inputs:
 fresh seeded draws plus recorded arguments with one change ([`2c836e8`](https://github.com/erkamyaman/rust-anything/commit/2c836e8),
-for Python [`3d71811`](https://github.com/erkamyaman/rust-anything/commit/3d71811)). "0 compared" must fail
-([`5163ed8`](https://github.com/erkamyaman/rust-anything/commit/5163ed8)). Pin seeds in tests: a clock seed missed a region in 32 of
+for Python [`3d71811`](https://github.com/erkamyaman/rust-anything/commit/3d71811)). "0/0" read as a pass there ([`5163ed8`](https://github.com/erkamyaman/rust-anything/commit/5163ed8) only reworded
+it); ours must fail. Pin seeds in tests: a clock seed missed a region in 32 of
 20,000 draws. → V2.
 
 ### 6. Recordings must be tamper-evident and stale-aware
 
-Fingerprint the source, its imports and the runtime version (an edited helper left a recording
-"fresh"), hash the recorded lines, write atomically under a per-unit lock, and restore after an
-interrupted fuzz ([`03d7861`](https://github.com/erkamyaman/rust-anything/commit/03d7861), [`4face54`](https://github.com/erkamyaman/rust-anything/commit/4face54)). A check
+Fingerprint the source ([`03d7861`](https://github.com/erkamyaman/rust-anything/commit/03d7861)) and its imports (added in
+[`d948d7f`](https://github.com/erkamyaman/rust-anything/commit/d948d7f): an edited helper left a recording "fresh"). It never
+fingerprinted the runtime version (its audit A5b-08); we should. Hash the recorded lines, write
+atomically under a per-unit lock, and restore after an interrupted fuzz ([`4face54`](https://github.com/erkamyaman/rust-anything/commit/4face54)). A check
 that cannot run must fail: deleting `recorded-from.json` silently switched off two checks (its
 DECISIONS.md L16). → V4.
 
 ### 7. Every loosening knob became a cheat path
 
 Known differences got capped at a tenth of the cases and need acceptance when they grow;
-tolerance above 1e-6 needs a flag ([`682669e`](https://github.com/erkamyaman/rust-anything/commit/682669e)); counting bugs followed
+tolerance above 1e-6 needs a flag (both 5.1.0, [`d948d7f`](https://github.com/erkamyaman/rust-anything/commit/d948d7f); later extended to
+`app record` in [`682669e`](https://github.com/erkamyaman/rust-anything/commit/682669e)); counting bugs followed
 ([`6c83512`](https://github.com/erkamyaman/rust-anything/commit/6c83512), [`ca5ae04`](https://github.com/erkamyaman/rust-anything/commit/ca5ae04)); per-case entries could not
 say "Python int beyond i64" ([`10d380c`](https://github.com/erkamyaman/rust-anything/commit/10d380c)). Print every loosening on the
 verdict's first line (its DECISIONS.md L17). → V5.
@@ -99,22 +102,27 @@ Tolerance must keep key order ([`3b7a32e`](https://github.com/erkamyaman/rust-an
 
 ### 11. One refusal rule for analyze and bridge
 
-Two copies drifted, and `analyze` suggested units `bridge` then refused. → F3.
+Two copies drifted, and `analyze` suggested units `bridge` then refused (its docs/pitfalls.md;
+audit A3 and A9a). → F3.
 
 ### 12. C
 
 Compile the original as a shared library and call it through `ctypes`, one forked child per
 case; a signal is recorded as `crash: <signal>` (its DECISIONS.md M5; fork means no Windows,
-[`b51b761`](https://github.com/erkamyaman/rust-anything/commit/b51b761)). Pin `LC_ALL=C`. Count crashes outside N/N and flag
+[`b51b761`](https://github.com/erkamyaman/rust-anything/commit/b51b761)). Pin `LC_ALL=C` (its 1.2.0, [`c08e9de`](https://github.com/erkamyaman/rust-anything/commit/c08e9de)). Count crashes outside N/N and flag
 recordings where many cases crash. Refuse array pointer plus count (it was once misread as a
 one-cell out parameter and recorded garbage), other `**`, function pointers, variadics and
-macro-defined functions (its DECISIONS.md M6). Fail before recording when a symbol is missing.
-Bench by linking both libraries into one C program. Gaps it left that we can close: recording
+macro-defined functions (its DECISIONS.md M6 for pointers, structs and variadics; its audit
+A6a-03 for array pointer plus count). Fail before recording when a symbol is missing: functions
+under `#ifdef` were silently not exported (audit A6a-09) and a missing symbol was recorded as a
+`KeyError` (audit A7b-09). Bench by linking both libraries into one C program
+([`76181b0`](https://github.com/erkamyaman/rust-anything/commit/76181b0)). Gaps it left that we can close: recording
 `errno`, running the original under sanitizers. → V7, S4.
 
 ### 13. Honest benchmarks
 
-Claims of 3x and 4x speedups compared 4 cores with a serial loop and were withdrawn (2.0.1).
+Batch speedup claims compared 4 cores with a serial loop and were withdrawn: Java 3x in 2.0.1,
+Go 4x in 5.1.0.
 Bench only functions that pass `diff` ([`8718e86`](https://github.com/erkamyaman/rust-anything/commit/8718e86)), with the same thread
 count on both sides.
 
@@ -123,7 +131,7 @@ count on both sides.
 Its eval probe showed the native module was entered, not that it computed anything; a grader
 was a regex over the commands run; a skill eval passed without the asked function being ported;
 the held-out set was public. Add a poison pass that breaks the port and must drop the score.
-Tracked in #23.
+Tracked in [#23](https://github.com/msaelices/mojo-anything/issues/23).
 
 ### 15. Label claims by evidence
 
@@ -137,6 +145,6 @@ with Python and C avoids most of it. → S1, P1.
 
 ## What does not apply here
 
-Whole-app ports (`app`, front door, `lift`, obligations), shadow mode and `enable`,
-`profile` and `go`, batch and wire-speed work, the MCP server, packaging, and the other
-languages.
+Whole-app ports (`app`, front door, `lift`, obligations), `profile` and `go`, batch and
+wire-speed work, and the other languages. Shadow mode, `enable`, the MCP server and packaging
+are out of scope until [#22](https://github.com/msaelices/mojo-anything/issues/22).
