@@ -97,13 +97,14 @@ def decode_value(data: Any) -> Any:
     """Inverse of `encode_value`. Refuses anything `encode_value` would not have written."""
     try:
         value = _decode(data)
+        # One encoding per value: refuse aliases such as {"$int": 1.9}, {"$set": "abc"},
+        # unsorted sets or ints beyond 2**53 written as plain numbers.
+        canonical = _canonical(encode_value(value)) == _canonical(data)
     except RecordingError:
         raise
-    except (TypeError, ValueError, AttributeError, OverflowError) as e:
-        raise RecordingError(f"malformed value {_short(data)}: {e}") from None
-    # One encoding per value: refuse aliases such as {"$int": 1.9}, {"$set": "abc"}, unsorted
-    # sets or ints beyond 2**53 written as plain numbers.
-    if _canonical(encode_value(value)) != _canonical(data):
+    except (TypeError, ValueError, AttributeError, OverflowError, RecursionError, UnencodableValue) as e:
+        raise RecordingError(f"malformed value {_short(data)}: {type(e).__name__}: {e}") from None
+    if not canonical:
         raise RecordingError(f"not the canonical encoding of its value: {_short(data)}")
     return value
 
@@ -191,9 +192,11 @@ class Case:
 
     Exactly one outcome is set: `ok` (the return value, with `has_ok=True`), `err` (the
     exception's `type` and `message`), `crash` (a signal name, C only) or `timeout`.
-    `args_after` and `kwargs_after` are required: the arguments as they were after the call,
-    snapshotted by whoever ran it. Build cases with `Case.returned` / `Case.raised`, which
-    snapshot the arguments so later mutation of the caller's objects cannot reach the case.
+    `args_after` and `kwargs_after` are required: the arguments as they were after the call.
+    Whoever runs the call must snapshot the arguments *before* it (`snapshot(args)`) and pass
+    that as `args`; passing the post-call objects as both would record a mutated input and let a
+    no-op port pass. `Case.returned` / `Case.raised` snapshot again when the case is built, so
+    later mutation of the caller's objects cannot reach the case.
     """
 
     fn: str
@@ -210,6 +213,8 @@ class Case:
     src: str = "generated"
 
     def outcome(self) -> str:
+        if type(self.has_ok) is not bool or type(self.timeout) is not bool:
+            raise RecordingError("`has_ok` and `timeout` must be true or false")
         if self.ok is not None and not self.has_ok:
             raise RecordingError("`ok` is set but `has_ok` is false")
         present = [
@@ -337,8 +342,12 @@ def _call_key(case: Case) -> str:
     return _canonical([case.fn, [encode_value(a) for a in case.args], {k: encode_value(v) for k, v in case.kwargs.items()}])
 
 
-def _outcome_key(line: dict[str, Any]) -> str:
-    return _canonical({k: v for k, v in line.items() if k != "src"})
+def _outcome_key(line: dict[str, Any], compare_messages: bool) -> str:
+    """What must agree between two recordings of the same call: what `diff` would compare."""
+    key = {k: v for k, v in line.items() if k != "src"}
+    if "err" in key and not compare_messages:
+        key["err"] = {"type": key["err"]["type"]}
+    return _canonical(key)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -394,37 +403,53 @@ def _lines_bytes(cases: list[Case]) -> bytes:
     return "".join(case_line(c) + "\n" for c in cases).encode("utf-8")
 
 
-def _write_sidecar(directory: Path, rec: Recording, recorded_body: bytes, count: int, appended_body: bytes, appended: int) -> None:
-    sidecar = {
+def _sidecar(unit, fingerprint, settings, recorded_body: bytes, appended_body: bytes) -> dict[str, Any]:
+    return {
         "schema": SCHEMA,
-        "unit": rec.unit,
-        "fingerprint": rec.fingerprint,
-        "settings": rec.settings,
-        "cases": {"count": count, "sha256": _sha256(_header(rec.unit, rec.fingerprint, rec.settings) + recorded_body)},
-        "appended": {"count": appended, "sha256": _sha256(appended_body)},
+        "unit": unit,
+        "fingerprint": fingerprint,
+        "settings": settings,
+        "cases": {
+            "count": len(recorded_body.splitlines()),
+            "sha256": _sha256(_header(unit, fingerprint, settings) + recorded_body),
+        },
+        "appended": {"count": len(appended_body.splitlines()), "sha256": _sha256(appended_body)},
     }
-    _atomic_write(directory / SIDECAR_FILE, (json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def _sidecar_bytes(sidecar: dict[str, Any]) -> bytes:
+    return (json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def write_recording(directory: Path, recording: Recording) -> None:
     """Write `cases.jsonl`, then `recording.json`, each atomically.
 
-    The sidecar goes last, so a crash between the two leaves a sidecar that does not match the
-    cases, which `read_recording` refuses.
+    Everything is verified in memory before anything is written. The sidecar goes last, so a
+    crash between the two leaves a sidecar that does not match the cases, which `read_recording`
+    refuses.
     """
     directory = Path(directory)
     _validate_header(recording.unit, recording.fingerprint, recording.settings)
     if not recording.cases:
         raise RecordingError("refusing to write a recording with no cases")
     body = _lines_bytes(recording.cases)
+    sidecar = _sidecar(recording.unit, recording.fingerprint, recording.settings, body, b"")
+    _verify(sidecar, body, directory)
     _atomic_write(directory / CASES_FILE, body)
-    _write_sidecar(directory, recording, body, len(recording.cases), b"", 0)
+    _atomic_write(directory / SIDECAR_FILE, _sidecar_bytes(sidecar))
+
+
+BACKUP_SUFFIX = ".bak"
 
 
 def append_fuzz_cases(directory: Path, cases: list[Case]) -> None:
     """Append cases found by `fuzz` and account for them in the sidecar.
 
-    The recording is read (and so verified) first. The new lines must be marked `"src": "fuzz"`.
+    The current recording and the result are both verified before anything is written, so a
+    conflicting case (the same call with another outcome) leaves the recording untouched. The
+    previous pair is kept as `cases.jsonl.bak` and `recording.json.bak` while the two files are
+    replaced, and removed once both are written: if the process dies in between, copying the
+    `.bak` files back restores the last good recording.
     """
     directory = Path(directory)
     if not cases:
@@ -433,10 +458,17 @@ def append_fuzz_cases(directory: Path, cases: list[Case]) -> None:
         raise RecordingError("only cases from fuzz can be appended")
     rec, recorded_body, appended_body = _read(directory)
     new_appended = appended_body + _lines_bytes(cases)
-    _atomic_write(directory / CASES_FILE, recorded_body + new_appended)
-    count = len(recorded_body.splitlines())
-    _write_sidecar(directory, rec, recorded_body, count, new_appended, len(new_appended.splitlines()))
-    read_recording(directory)  # the result must verify
+    sidecar = _sidecar(rec.unit, rec.fingerprint, rec.settings, recorded_body, new_appended)
+    _verify(sidecar, recorded_body + new_appended, directory)
+
+    cases_path, sidecar_path = directory / CASES_FILE, directory / SIDECAR_FILE
+    backups = [(p, p.with_name(p.name + BACKUP_SUFFIX)) for p in (cases_path, sidecar_path)]
+    for path, backup in backups:
+        _atomic_write(backup, path.read_bytes())
+    _atomic_write(cases_path, recorded_body + new_appended)
+    _atomic_write(sidecar_path, _sidecar_bytes(sidecar))
+    for _, backup in backups:
+        backup.unlink()
 
 
 def read_recording(directory: Path) -> Recording:
@@ -454,6 +486,12 @@ def _read(directory: Path) -> tuple[Recording, bytes, bytes]:
         sidecar = json.loads(sidecar_path.read_text("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise RecordingError(f"{sidecar_path} is not valid JSON: {e}: {RECORD_AGAIN}") from None
+    return _verify(sidecar, cases_path.read_bytes(), directory)
+
+
+def _verify(sidecar: Any, raw: bytes, directory: Path) -> tuple[Recording, bytes, bytes]:
+    """Check a sidecar against the bytes of `cases.jsonl`, without touching the disk."""
+    sidecar_path, cases_path = directory / SIDECAR_FILE, directory / CASES_FILE
     if type(sidecar) is not dict:
         raise RecordingError(f"{sidecar_path} is not a JSON object: {RECORD_AGAIN}")
     if sidecar.get("schema") != SCHEMA:
@@ -474,7 +512,6 @@ def _read(directory: Path) -> tuple[Recording, bytes, bytes]:
     if appended < 0:
         raise RecordingError(f"{sidecar_path} has a negative appended count: {RECORD_AGAIN}")
 
-    raw = cases_path.read_bytes()
     lines = raw.splitlines(keepends=True)
     if lines and not lines[-1].endswith(b"\n"):
         raise RecordingError(f"{cases_path} does not end with a newline: it was cut or edited: {RECORD_AGAIN}")
@@ -492,11 +529,11 @@ def _read(directory: Path) -> tuple[Recording, bytes, bytes]:
         try:
             data = json.loads(line)
             case = Case.from_json(data)
-        except (json.JSONDecodeError, UnicodeDecodeError, RecordingError) as e:
+        except (json.JSONDecodeError, UnicodeDecodeError, RecordingError, RecursionError) as e:
             raise RecordingError(f"{cases_path}:{number}: {e}: {RECORD_AGAIN}") from None
         if number > count and case.src != "fuzz":
             raise RecordingError(f"{cases_path}:{number}: appended case is not from fuzz: {RECORD_AGAIN}")
-        key, outcome = _call_key(case), _outcome_key(data)
+        key, outcome = _call_key(case), _outcome_key(data, settings["compare_messages"])
         if key in seen and seen[key][0] != outcome:
             raise RecordingError(
                 f"{cases_path}:{number}: the same call as line {seen[key][1]} has a different outcome; "

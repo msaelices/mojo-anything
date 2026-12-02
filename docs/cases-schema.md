@@ -24,7 +24,7 @@ Schema id: `mojo-anything/recording@1`. A change to either file's shape bumps it
 | `crash` | The signal name (`SIGSEGV`), when a C original crashed. |
 | `timeout` | `true` when the call did not finish in time. |
 | `stdout` | What the call printed. Always present. |
-| `args_after`, `kwargs_after` | The arguments after the call, so a function that mutates them is checked on that too. Always present, and always written by whoever ran the call: there is no default. `Case.returned` and `Case.raised` snapshot every argument when the case is built, so later mutation of the caller's objects cannot leak into the recorded input. |
+| `args_after`, `kwargs_after` | The arguments after the call, so a function that mutates them is checked on that too. Always present, and always written by whoever ran the call: there is no default. `record` must snapshot the arguments *before* the call and pass that as `args`; passing the post-call objects as both would record a mutated input and let a no-op port pass. `Case.returned` and `Case.raised` snapshot every argument when the case is built, so later mutation of the caller's objects cannot leak into the recorded input. |
 | `src` | Where the case came from: `generated`, `inputs`, `tests` or `fuzz`. |
 
 Exactly one of `ok`, `err`, `crash`, `timeout` is present. A line is refused when a field is
@@ -32,8 +32,9 @@ missing, unknown or of the wrong type, when it has none or several outcomes, whe
 `type` or `message`, when `crash` is not a signal name, or when `timeout` is not `true`. Keyword
 argument names must be strings.
 
-The same call (`fn`, `args`, `kwargs`) recorded twice must have the same outcome. If it does not,
-the original is nondeterministic (pin the clock and random) or a case was altered, and the
+The same call (`fn`, `args`, `kwargs`) recorded twice must have the same outcome, as `diff` would
+compare it: the error message counts only when `settings.compare_messages` is true. If it does
+not, the original is nondeterministic (pin the clock and random) or a case was altered, and the
 recording is refused.
 
 **What compares.** These rules are enforced by `diff` and `gate` (#8, #11), not by this module;
@@ -139,6 +140,11 @@ and `recording.json`, each to a temporary file that is synced and renamed into p
 process dies between the two, the old sidecar no longer matches the new cases and the recording
 is refused rather than half-trusted.
 
-`append_fuzz_cases` verifies the recording, appends cases marked `"src": "fuzz"`, rewrites the
-`appended` section, and verifies the result. Locking against concurrent writers comes with
-`record` (#5).
+Both functions verify the result in memory before writing anything, so a refused recording or
+append leaves the files as they were.
+
+`append_fuzz_cases` appends cases marked `"src": "fuzz"` and rewrites the `appended` section.
+While it replaces the two files it keeps the previous pair as `cases.jsonl.bak` and
+`recording.json.bak`, removed once both are written; if the process dies in between, copying them
+back restores the last good recording (`fuzz` will do that automatically, #9). Locking against
+concurrent writers comes with `record` (#5).

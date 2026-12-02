@@ -444,3 +444,49 @@ def test_malformed_line_is_a_recording_error_with_its_line(tmp_path):
     edit_sidecar(tmp_path, lambda d: None)  # sidecar unchanged
     with pytest.raises(RecordingError):
         read_recording(tmp_path)
+
+
+def test_conflicting_fuzz_case_leaves_the_recording_untouched(tmp_path):
+    write_recording(tmp_path, make_recording())
+    before = {name: (tmp_path / name).read_bytes() for name in (CASES_FILE, SIDECAR_FILE)}
+    with pytest.raises(RecordingError, match="different outcome"):
+        append_fuzz_cases(tmp_path, [returned("add", [1, 2], 4, src="fuzz")])
+    assert {name: (tmp_path / name).read_bytes() for name in before} == before
+    assert len(read_recording(tmp_path).cases) == 2
+    assert not list(tmp_path.glob("*.bak"))
+
+
+def test_error_messages_do_not_count_as_nondeterminism_unless_compared(tmp_path):
+    def rec(compare_messages):
+        r = make_recording(compare_messages=compare_messages)
+        r.cases.append(Case.raised("add", [1, None], {}, TypeError("other text"), args_after=[1, None], kwargs_after={}, src="tests"))
+        return r
+
+    write_recording(tmp_path, rec(False))
+    assert len(read_recording(tmp_path).cases) == 3
+    other = tmp_path / "compared"
+    other.mkdir()
+    with pytest.raises(RecordingError, match="different outcome"):
+        write_recording(other, rec(True))
+
+
+def test_non_bool_has_ok_is_refused():
+    with pytest.raises(RecordingError):
+        case_line(Case("f", [], {}, [], {}, ok=1, has_ok=1))
+
+
+ODD_VALUES = ["NaN", "1e400", "[" * 5000 + "]" * 5000]
+
+
+@pytest.mark.parametrize("value", ODD_VALUES)
+def test_odd_json_values_are_recording_errors(tmp_path, value):
+    """Reached only with a forged sidecar, so forge one with matching hashes."""
+    from mojo_anything.cases import _sidecar, _sidecar_bytes
+
+    rec = make_recording()
+    line = case_line(rec.cases[0]).replace('"ok": 3', f'"ok": {value}')
+    body = (line + "\n").encode()
+    (tmp_path / CASES_FILE).write_bytes(body)
+    (tmp_path / SIDECAR_FILE).write_bytes(_sidecar_bytes(_sidecar(rec.unit, rec.fingerprint, rec.settings, body, b"")))
+    with pytest.raises(RecordingError, match="cases.jsonl:1"):
+        read_recording(tmp_path)
