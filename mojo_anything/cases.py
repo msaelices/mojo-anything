@@ -27,6 +27,8 @@ MAX_SAFE_INT = 2**53
 
 OUTCOMES = ("ok", "err", "crash", "timeout")
 SOURCES = ("generated", "inputs", "tests", "fuzz")
+SETTINGS_KEYS = ("compare_messages", "float_tolerance")
+RECORD_AGAIN = "record the unit again"
 
 
 class UnencodableValue(TypeError):
@@ -46,18 +48,18 @@ def encode_value(value: Any) -> Any:
     """Turn a Python value into JSON-compatible data that `decode_value` turns back exactly.
 
     Exactly means same type and same value: `True`, `1` and `1.0` stay distinct, as do lists and
-    tuples, `-0.0` and `0.0`, and NaN survives.
+    tuples, `-0.0` and `0.0`, and NaN survives (its sign does not). Each value has exactly one
+    encoding, so equal values give equal bytes and hashes.
     """
-    # bool before int: bool is a subclass of int.
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, int):
-        value = int(value)
+        value = int(value)  # a subclass (IntEnum, ...) is recorded as its value
         if -MAX_SAFE_INT <= value <= MAX_SAFE_INT:
             return value
         return {"$int": str(value)}
     if isinstance(value, float):
-        value = float(value)  # a float subclass is recorded as its float value
+        value = float(value)
         if math.isnan(value):
             return {"$float": "nan"}
         if math.isinf(value):
@@ -92,11 +94,25 @@ def encode_value(value: Any) -> Any:
 
 
 def decode_value(data: Any) -> Any:
-    """Inverse of `encode_value`."""
+    """Inverse of `encode_value`. Refuses anything `encode_value` would not have written."""
+    try:
+        value = _decode(data)
+    except RecordingError:
+        raise
+    except (TypeError, ValueError, AttributeError, OverflowError) as e:
+        raise RecordingError(f"malformed value {_short(data)}: {e}") from None
+    # One encoding per value: refuse aliases such as {"$int": 1.9}, {"$set": "abc"}, unsorted
+    # sets or ints beyond 2**53 written as plain numbers.
+    if _canonical(encode_value(value)) != _canonical(data):
+        raise RecordingError(f"not the canonical encoding of its value: {_short(data)}")
+    return value
+
+
+def _decode(data: Any) -> Any:
     if data is None or isinstance(data, (bool, int, float, str)):
         return data
     if isinstance(data, list):
-        return [decode_value(v) for v in data]
+        return [_decode(v) for v in data]
     if isinstance(data, dict):
         if len(data) == 1:
             ((key, inner),) = data.items()
@@ -104,36 +120,56 @@ def decode_value(data: Any) -> Any:
                 return _decode_marker(key, inner)
         if any(k.startswith("$") for k in data):
             raise RecordingError(f"malformed marker object: {sorted(data)}")
-        return {k: decode_value(v) for k, v in data.items()}
+        return {k: _decode(v) for k, v in data.items()}
     raise RecordingError(f"not JSON data: {type(data).__qualname__}")
+
+
+def _expect(inner: Any, kind: type, key: str) -> Any:
+    if type(inner) is not kind:
+        raise RecordingError(f"{key} needs a {kind.__name__}, got {_short(inner)}")
+    return inner
 
 
 def _decode_marker(key: str, inner: Any) -> Any:
     if key == "$int":
-        return int(inner)
+        return int(_expect(inner, str, key))
     if key == "$float":
         if inner not in ("nan", "inf", "-inf"):
-            raise RecordingError(f"bad $float: {inner!r}")
+            raise RecordingError(f"bad $float: {_short(inner)}")
         return float(inner)
     if key == "$str":
-        return "".join(chr(c) for c in inner)
+        return "".join(chr(_expect(c, int, key)) for c in _expect(inner, list, key))
     if key == "$bytes":
-        return bytes.fromhex(inner)
+        return bytes.fromhex(_expect(inner, str, key))
     if key == "$bytearray":
-        return bytearray.fromhex(inner)
+        return bytearray.fromhex(_expect(inner, str, key))
     if key == "$tuple":
-        return tuple(decode_value(v) for v in inner)
+        return tuple(_decode(v) for v in _expect(inner, list, key))
     if key == "$set":
-        return {decode_value(v) for v in inner}
+        return {_decode(v) for v in _expect(inner, list, key)}
     if key == "$frozenset":
-        return frozenset(decode_value(v) for v in inner)
+        return frozenset(_decode(v) for v in _expect(inner, list, key))
     if key == "$dict":
-        return {decode_value(k): decode_value(v) for k, v in inner}
+        pairs = _expect(inner, list, key)
+        if not all(type(p) is list and len(p) == 2 for p in pairs):
+            raise RecordingError("$dict needs [key, value] pairs")
+        return {_decode(k): _decode(v) for k, v in pairs}
     raise RecordingError(f"unknown marker {key!r}")
 
 
 def _canonical(encoded: Any) -> str:
-    return json.dumps(encoded, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    """JSON text that tells `1`, `1.0` and `true` apart and keeps dict order."""
+    return json.dumps(encoded, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _short(data: Any) -> str:
+    text = repr(data)
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def snapshot(value: Any) -> Any:
+    """A deep, independent copy of a recordable value, taken through the encoding."""
+    return decode_value(encode_value(value))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -153,50 +189,60 @@ def exception_type_name(exc: BaseException) -> str:
 class Case:
     """One call of the original and what it did.
 
-    Exactly one of the outcomes is set: `ok` (the return value, `has_ok=True`), `err` (the
-    exception), `crash` (a signal name, C only) or `timeout` (the call did not finish).
+    Exactly one outcome is set: `ok` (the return value, with `has_ok=True`), `err` (the
+    exception's `type` and `message`), `crash` (a signal name, C only) or `timeout`.
+    `args_after` and `kwargs_after` are required: the arguments as they were after the call,
+    snapshotted by whoever ran it. Build cases with `Case.returned` / `Case.raised`, which
+    snapshot the arguments so later mutation of the caller's objects cannot reach the case.
     """
 
     fn: str
     args: list[Any]
-    kwargs: dict[str, Any] = field(default_factory=dict)
+    kwargs: dict[str, Any]
+    args_after: list[Any]
+    kwargs_after: dict[str, Any]
     ok: Any = None
     has_ok: bool = False
     err: dict[str, str] | None = None
     crash: str | None = None
     timeout: bool = False
     stdout: str = ""
-    args_after: list[Any] | None = None
-    kwargs_after: dict[str, Any] | None = None
     src: str = "generated"
 
     def outcome(self) -> str:
-        set_ = [
+        if self.ok is not None and not self.has_ok:
+            raise RecordingError("`ok` is set but `has_ok` is false")
+        present = [
             name
-            for name, present in (
+            for name, is_set in (
                 ("ok", self.has_ok),
                 ("err", self.err is not None),
                 ("crash", self.crash is not None),
                 ("timeout", self.timeout),
             )
-            if present
+            if is_set
         ]
-        if len(set_) != 1:
-            raise RecordingError(f"a case needs exactly one outcome, got {set_ or 'none'}")
-        return set_[0]
+        if len(present) != 1:
+            raise RecordingError(f"a case needs exactly one outcome, got {present or 'none'}")
+        return present[0]
 
     @staticmethod
-    def returned(fn, args, kwargs, value, **extra) -> Case:
-        return Case(fn, list(args), dict(kwargs), ok=value, has_ok=True, **extra)
+    def returned(fn, args, kwargs, value, *, args_after, kwargs_after, **extra) -> Case:
+        return Case(
+            fn, snapshot(list(args)), snapshot(dict(kwargs)), snapshot(list(args_after)),
+            snapshot(dict(kwargs_after)), ok=snapshot(value), has_ok=True, **extra,
+        )
 
     @staticmethod
-    def raised(fn, args, kwargs, exc: BaseException, **extra) -> Case:
+    def raised(fn, args, kwargs, exc: BaseException, *, args_after, kwargs_after, **extra) -> Case:
         err = {"type": exception_type_name(exc), "message": str(exc)}
-        return Case(fn, list(args), dict(kwargs), err=err, **extra)
+        return Case(
+            fn, snapshot(list(args)), snapshot(dict(kwargs)), snapshot(list(args_after)),
+            snapshot(dict(kwargs_after)), err=err, **extra,
+        )
 
     def to_json(self) -> dict[str, Any]:
-        if self.src not in SOURCES:
-            raise RecordingError(f"unknown case source {self.src!r}")
+        _validate_fields(self.fn, self.args, self.kwargs, self.args_after, self.kwargs_after, self.stdout, self.src)
         out: dict[str, Any] = {
             "fn": self.fn,
             "args": [encode_value(a) for a in self.args],
@@ -206,51 +252,93 @@ class Case:
         if kind == "ok":
             out["ok"] = encode_value(self.ok)
         elif kind == "err":
-            out["err"] = dict(self.err)
+            out["err"] = _validate_err(self.err)
         elif kind == "crash":
-            out["crash"] = self.crash
+            out["crash"] = _validate_crash(self.crash)
         else:
             out["timeout"] = True
         out["stdout"] = self.stdout
-        out["args_after"] = [encode_value(a) for a in (self.args_after if self.args_after is not None else self.args)]
-        kw_after = self.kwargs_after if self.kwargs_after is not None else self.kwargs
-        out["kwargs_after"] = {k: encode_value(v) for k, v in kw_after.items()}
+        out["args_after"] = [encode_value(a) for a in self.args_after]
+        out["kwargs_after"] = {k: encode_value(v) for k, v in self.kwargs_after.items()}
         out["src"] = self.src
         return out
 
     @staticmethod
-    def from_json(data: dict[str, Any]) -> Case:
+    def from_json(data: Any) -> Case:
+        if type(data) is not dict:
+            raise RecordingError(f"a case is a JSON object, got {_short(data)}")
         missing = {"fn", "args", "kwargs", "stdout", "args_after", "kwargs_after", "src"} - data.keys()
         if missing:
             raise RecordingError(f"case is missing {sorted(missing)}")
+        unknown = data.keys() - {"fn", "args", "kwargs", "stdout", "args_after", "kwargs_after", "src", *OUTCOMES}
+        if unknown:
+            raise RecordingError(f"case has unknown fields {sorted(unknown)}")
         present = [k for k in OUTCOMES if k in data]
         if len(present) != 1:
             raise RecordingError(f"a case needs exactly one outcome, got {present or 'none'}")
+        _validate_fields(data["fn"], data["args"], data["kwargs"], data["args_after"], data["kwargs_after"], data["stdout"], data["src"])
         case = Case(
             fn=data["fn"],
             args=[decode_value(a) for a in data["args"]],
             kwargs={k: decode_value(v) for k, v in data["kwargs"].items()},
-            stdout=data["stdout"],
             args_after=[decode_value(a) for a in data["args_after"]],
             kwargs_after={k: decode_value(v) for k, v in data["kwargs_after"].items()},
+            stdout=data["stdout"],
             src=data["src"],
         )
         kind = present[0]
         if kind == "ok":
             case.ok, case.has_ok = decode_value(data["ok"]), True
         elif kind == "err":
-            if not isinstance(data["err"], dict) or "type" not in data["err"]:
-                raise RecordingError("`err` needs a `type`")
-            case.err = dict(data["err"])
+            case.err = _validate_err(data["err"])
         elif kind == "crash":
-            case.crash = data["crash"]
+            case.crash = _validate_crash(data["crash"])
         else:
+            if data["timeout"] is not True:
+                raise RecordingError(f"`timeout` must be true, got {_short(data['timeout'])}")
             case.timeout = True
         return case
 
 
+def _validate_fields(fn, args, kwargs, args_after, kwargs_after, stdout, src) -> None:
+    if type(fn) is not str or not fn:
+        raise RecordingError(f"`fn` must be a non-empty string, got {_short(fn)}")
+    for name, value in (("args", args), ("args_after", args_after)):
+        if type(value) is not list:
+            raise RecordingError(f"`{name}` must be a list, got {_short(value)}")
+    for name, value in (("kwargs", kwargs), ("kwargs_after", kwargs_after)):
+        if type(value) is not dict or not all(type(k) is str for k in value):
+            raise RecordingError(f"`{name}` must be a dict with string keys, got {_short(value)}")
+    if type(stdout) is not str:
+        raise RecordingError(f"`stdout` must be a string, got {_short(stdout)}")
+    if src not in SOURCES:
+        raise RecordingError(f"unknown case source {_short(src)}")
+
+
+def _validate_err(err: Any) -> dict[str, str]:
+    if type(err) is not dict or set(err) != {"type", "message"}:
+        raise RecordingError(f"`err` needs exactly `type` and `message`, got {_short(err)}")
+    if type(err["type"]) is not str or not err["type"] or type(err["message"]) is not str:
+        raise RecordingError(f"`err.type` must be a non-empty string and `err.message` a string, got {_short(err)}")
+    return dict(err)
+
+
+def _validate_crash(crash: Any) -> str:
+    if type(crash) is not str or not crash:
+        raise RecordingError(f"`crash` must be a signal name, got {_short(crash)}")
+    return crash
+
+
 def case_line(case: Case) -> str:
     return json.dumps(case.to_json(), ensure_ascii=False, allow_nan=False)
+
+
+def _call_key(case: Case) -> str:
+    return _canonical([case.fn, [encode_value(a) for a in case.args], {k: encode_value(v) for k, v in case.kwargs.items()}])
+
+
+def _outcome_key(line: dict[str, Any]) -> str:
+    return _canonical({k: v for k, v in line.items() if k != "src"})
 
 
 # ---------------------------------------------------------------------------------------------
@@ -283,6 +371,41 @@ class Recording:
     unit: dict[str, Any] = field(default_factory=dict)
 
 
+def _header(unit, fingerprint, settings) -> bytes:
+    """What the recorded lines' hash also covers, so loosening a setting is detected."""
+    return (_canonical({"schema": SCHEMA, "unit": unit, "fingerprint": fingerprint, "settings": settings}) + "\n").encode("utf-8")
+
+
+def _validate_header(unit, fingerprint, settings) -> None:
+    if type(unit) is not dict:
+        raise RecordingError(f"`unit` must be an object, got {_short(unit)}: {RECORD_AGAIN}")
+    if type(fingerprint) is not dict or not fingerprint:
+        raise RecordingError(f"`fingerprint` is missing or empty, so staleness cannot be checked: {RECORD_AGAIN}")
+    if type(settings) is not dict or set(settings) != set(SETTINGS_KEYS):
+        raise RecordingError(f"`settings` must hold exactly {list(SETTINGS_KEYS)}, got {_short(settings)}: {RECORD_AGAIN}")
+    if type(settings["compare_messages"]) is not bool:
+        raise RecordingError("`settings.compare_messages` must be true or false")
+    tol = settings["float_tolerance"]
+    if tol is not None and (type(tol) is not float or not math.isfinite(tol) or tol <= 0):
+        raise RecordingError(f"`settings.float_tolerance` must be null or a positive float, got {_short(tol)}")
+
+
+def _lines_bytes(cases: list[Case]) -> bytes:
+    return "".join(case_line(c) + "\n" for c in cases).encode("utf-8")
+
+
+def _write_sidecar(directory: Path, rec: Recording, recorded_body: bytes, count: int, appended_body: bytes, appended: int) -> None:
+    sidecar = {
+        "schema": SCHEMA,
+        "unit": rec.unit,
+        "fingerprint": rec.fingerprint,
+        "settings": rec.settings,
+        "cases": {"count": count, "sha256": _sha256(_header(rec.unit, rec.fingerprint, rec.settings) + recorded_body)},
+        "appended": {"count": appended, "sha256": _sha256(appended_body)},
+    }
+    _atomic_write(directory / SIDECAR_FILE, (json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
 def write_recording(directory: Path, recording: Recording) -> None:
     """Write `cases.jsonl`, then `recording.json`, each atomically.
 
@@ -290,63 +413,96 @@ def write_recording(directory: Path, recording: Recording) -> None:
     cases, which `read_recording` refuses.
     """
     directory = Path(directory)
-    lines = [case_line(c) for c in recording.cases]
-    body = "".join(line + "\n" for line in lines).encode("utf-8")
-    sidecar = {
-        "schema": SCHEMA,
-        "unit": recording.unit,
-        "fingerprint": recording.fingerprint,
-        "settings": recording.settings,
-        "cases": {"count": len(lines), "sha256": _sha256(body)},
-    }
+    _validate_header(recording.unit, recording.fingerprint, recording.settings)
+    if not recording.cases:
+        raise RecordingError("refusing to write a recording with no cases")
+    body = _lines_bytes(recording.cases)
     _atomic_write(directory / CASES_FILE, body)
-    _atomic_write(directory / SIDECAR_FILE, (json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    _write_sidecar(directory, recording, body, len(recording.cases), b"", 0)
+
+
+def append_fuzz_cases(directory: Path, cases: list[Case]) -> None:
+    """Append cases found by `fuzz` and account for them in the sidecar.
+
+    The recording is read (and so verified) first. The new lines must be marked `"src": "fuzz"`.
+    """
+    directory = Path(directory)
+    if not cases:
+        return
+    if any(c.src != "fuzz" for c in cases):
+        raise RecordingError("only cases from fuzz can be appended")
+    rec, recorded_body, appended_body = _read(directory)
+    new_appended = appended_body + _lines_bytes(cases)
+    _atomic_write(directory / CASES_FILE, recorded_body + new_appended)
+    count = len(recorded_body.splitlines())
+    _write_sidecar(directory, rec, recorded_body, count, new_appended, len(new_appended.splitlines()))
+    read_recording(directory)  # the result must verify
 
 
 def read_recording(directory: Path) -> Recording:
-    """Read and verify a recording. Every check that cannot run is an error, never a pass.
+    """Read and verify a recording. Every check that cannot run is an error, never a pass."""
+    return _read(Path(directory))[0]
 
-    The first `count` lines must hash to the recorded value. Lines after them are allowed only
-    when they were appended by `fuzz` (`"src": "fuzz"`).
-    """
-    directory = Path(directory)
+
+def _read(directory: Path) -> tuple[Recording, bytes, bytes]:
     sidecar_path, cases_path = directory / SIDECAR_FILE, directory / CASES_FILE
     if not sidecar_path.is_file():
-        raise RecordingError(f"{sidecar_path} is missing: record again")
+        raise RecordingError(f"{sidecar_path} is missing: {RECORD_AGAIN}")
     if not cases_path.is_file():
-        raise RecordingError(f"{cases_path} is missing: record again")
+        raise RecordingError(f"{cases_path} is missing: {RECORD_AGAIN}")
     try:
         sidecar = json.loads(sidecar_path.read_text("utf-8"))
-    except json.JSONDecodeError as e:
-        raise RecordingError(f"{sidecar_path} is not valid JSON: {e}") from None
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise RecordingError(f"{sidecar_path} is not valid JSON: {e}: {RECORD_AGAIN}") from None
+    if type(sidecar) is not dict:
+        raise RecordingError(f"{sidecar_path} is not a JSON object: {RECORD_AGAIN}")
     if sidecar.get("schema") != SCHEMA:
-        raise RecordingError(f"{sidecar_path} has schema {sidecar.get('schema')!r}, expected {SCHEMA!r}: record again")
-    expected = sidecar.get("cases") or {}
-    count, digest = expected.get("count"), expected.get("sha256")
-    if not isinstance(count, int) or not isinstance(digest, str):
-        raise RecordingError(f"{sidecar_path} does not say how many cases were recorded: record again")
-    if count == 0:
-        raise RecordingError("the recording holds no cases")
+        raise RecordingError(f"{sidecar_path} has schema {_short(sidecar.get('schema'))}, expected {SCHEMA!r}: {RECORD_AGAIN}")
+    unit, fingerprint, settings = sidecar.get("unit"), sidecar.get("fingerprint"), sidecar.get("settings")
+    _validate_header(unit, fingerprint, settings)
+
+    def counts(name):
+        entry = sidecar.get(name)
+        if type(entry) is not dict or type(entry.get("count")) is not int or type(entry.get("sha256")) is not str:
+            raise RecordingError(f"{sidecar_path} does not say how many cases are in `{name}`: {RECORD_AGAIN}")
+        return entry["count"], entry["sha256"]
+
+    count, digest = counts("cases")
+    appended, appended_digest = counts("appended")
+    if count < 1:
+        raise RecordingError(f"the recording holds no cases: {RECORD_AGAIN}")
+    if appended < 0:
+        raise RecordingError(f"{sidecar_path} has a negative appended count: {RECORD_AGAIN}")
 
     raw = cases_path.read_bytes()
     lines = raw.splitlines(keepends=True)
-    if len(lines) < count:
-        raise RecordingError(f"{cases_path} holds {len(lines)} cases, {count} were recorded: record again")
-    if _sha256(b"".join(lines[:count])) != digest:
-        raise RecordingError(f"{cases_path} was edited after recording: record again; never edit it by hand")
+    if lines and not lines[-1].endswith(b"\n"):
+        raise RecordingError(f"{cases_path} does not end with a newline: it was cut or edited: {RECORD_AGAIN}")
+    if len(lines) != count + appended:
+        raise RecordingError(f"{cases_path} holds {len(lines)} cases, the sidecar accounts for {count + appended}: {RECORD_AGAIN}")
+    recorded_body, appended_body = b"".join(lines[:count]), b"".join(lines[count:])
+    if _sha256(_header(unit, fingerprint, settings) + recorded_body) != digest:
+        raise RecordingError(f"{cases_path} or the settings in {sidecar_path} changed after recording: {RECORD_AGAIN}; never edit either by hand")
+    if _sha256(appended_body) != appended_digest:
+        raise RecordingError(f"the cases appended by fuzz to {cases_path} were edited: {RECORD_AGAIN}")
 
-    cases = []
+    cases: list[Case] = []
+    seen: dict[str, tuple[str, int]] = {}
     for number, line in enumerate(lines, start=1):
         try:
-            case = Case.from_json(json.loads(line))
-        except (json.JSONDecodeError, RecordingError) as e:
-            raise RecordingError(f"{cases_path}:{number}: {e}") from None
+            data = json.loads(line)
+            case = Case.from_json(data)
+        except (json.JSONDecodeError, UnicodeDecodeError, RecordingError) as e:
+            raise RecordingError(f"{cases_path}:{number}: {e}: {RECORD_AGAIN}") from None
         if number > count and case.src != "fuzz":
-            raise RecordingError(f"{cases_path}:{number}: appended case is not from fuzz: record again")
+            raise RecordingError(f"{cases_path}:{number}: appended case is not from fuzz: {RECORD_AGAIN}")
+        key, outcome = _call_key(case), _outcome_key(data)
+        if key in seen and seen[key][0] != outcome:
+            raise RecordingError(
+                f"{cases_path}:{number}: the same call as line {seen[key][1]} has a different outcome; "
+                "the original is nondeterministic (pin the clock and random) or a case was altered"
+            )
+        seen.setdefault(key, (outcome, number))
         cases.append(case)
-    return Recording(
-        cases=cases,
-        fingerprint=sidecar.get("fingerprint") or {},
-        settings=sidecar.get("settings") or {},
-        unit=sidecar.get("unit") or {},
-    )
+    rec = Recording(cases=cases, fingerprint=fingerprint, settings=settings, unit=unit)
+    return rec, recorded_body, appended_body
