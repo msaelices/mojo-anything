@@ -18,7 +18,7 @@ pixi install                       # default env: Mojo 1.2.0 (the target)
 pixi run test                      # all tests (pytest)
 pixi run pytest tests/test_smoke.py::test_mojo_extension_module_imports   # one test
 pixi run -e nightly test           # same on the latest Mojo nightly (optional, non-blocking in CI)
-pixi run format                    # mojo format; CI fails on a diff (add new Mojo dirs to the task)
+pixi run format                    # mojo format on every tracked .mojo file; CI fails on a diff
 pixi run mojo run path/to/test_x.mojo   # a Mojo test file
 ```
 

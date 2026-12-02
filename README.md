@@ -32,8 +32,8 @@ not                    does       writes   case     on both  included
 
 ## Setup
 
-Requires Linux or macOS (Mojo does not run on Windows outside WSL2) and
-[pixi](https://pixi.sh).
+Requires Linux on x86-64 or macOS 15+ on Apple silicon (Mojo does not run natively on Windows; use
+WSL2), and [pixi](https://pixi.sh).
 
 ```sh
 pixi install            # Mojo 1.2 (stable, the target)
@@ -47,14 +47,17 @@ official Mojo skills and the Mojo docs MCP server.
 
 ## Layout
 
+Planned; directories marked *(planned)* do not exist yet.
+
 | Path | What lives there |
 | --- | --- |
-| `skills/mojo-anything/` | The agent skill: the workflow and the per-language traps |
-| `mojo_anything/` | The Python tooling: analyze, bridge, record, diff, fuzz, bench, gate, selftest |
+| `skills/mojo-anything/` *(planned)* | The agent skill: the workflow and the per-language traps |
+| `mojo_anything/` *(planned)* | The Python tooling: analyze, bridge, record, diff, fuzz, bench, gate, selftest |
 | `tests/` | Tests for the tooling (pytest) |
 | `smoke/` | Toolchain smoke tests |
-| `demo/` | Real ports, kept with their recordings (first: CPython's `colorsys`) |
-| `docs/` | Decisions, lessons, schemas, guides |
+| `demo/` *(planned)* | Real ports, kept with their recordings (first: CPython's `colorsys`) |
+| `docs/` | Agent setup; later lessons, schemas and guides |
+| `DECISIONS.md` *(planned)* | Decisions taken and why |
 | `AGENTS.md`, `REVIEW.md` | Guidance for coding agents, and how to review a pull request |
 
 ## Prior art

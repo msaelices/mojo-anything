@@ -1,5 +1,8 @@
 # Setting up an agent
 
+The repo's agent guidance is in `AGENTS.md`. Claude Code reads it from v2.1.277 on, as long as no
+`CLAUDE.md` exists in the working directory or above it.
+
 Language models know an older Mojo: `fn`, `inout`, `owned`, `alias`, `@value` and imports without
 `std.` no longer compile on Mojo 1.2. Give the agent Modular's skills and the docs server before
 it writes any Mojo.
@@ -11,7 +14,7 @@ Repository: [modular/skills](https://github.com/modular/skills) (Apache-2.0 with
 ```sh
 # Claude Code
 /plugin marketplace add modular/skills
-/plugin install mojo-skills@modular
+/plugin install mojo-skills@modular   # the Mojo subset; skills@modular also adds the MAX skills
 
 # Other agents (Codex, Cursor, Gemini CLI, ...)
 npx skills add modular/skills --skill mojo-syntax --skill mojo-python-interop --skill new-modular-project
@@ -37,9 +40,10 @@ the compiler and the docs win.
 
 ## Mojo docs
 
-- MCP server, indexing stable and nightly docs:
-  `claude mcp add --transport http mojo-docs https://mojo-mcp.modular.com/mcp/`
-  (this repo's `.mcp.json` already declares it for Claude Code).
+- MCP server, indexing stable and nightly docs. In this repo, `.mcp.json` declares it: approve
+  `mojo-docs` when Claude Code asks. Elsewhere:
+  `claude mcp add --transport http mojo-docs https://mojo-mcp.modular.com/mcp/`.
 - Plain text for any agent: <https://mojolang.org/llms.txt>, with `llms-stdlib.txt`,
-  `llms-manual.txt`, `llms-reference.txt` and `llms-full.txt`. Any docs page is available as
+  `llms-manual.txt`, `llms-reference.txt`, `llms-cli.txt` (CLI behavior) and `llms-full.txt`
+  (everything; not listed in the index). Any docs page is available as
   Markdown by appending `.md` to its URL.

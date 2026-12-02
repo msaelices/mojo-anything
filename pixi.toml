@@ -9,7 +9,7 @@ python = "3.13.*"
 pytest = ">=8"
 hypothesis = ">=6"
 
-# Mojo 1.2 stable is the target; nightly is optional (see DECISIONS.md).
+# Mojo 1.2 stable is the target; nightly is optional (see DECISIONS.md, to be written in #3).
 [feature.stable.dependencies]
 mojo = "==1.2.0"
 
@@ -25,4 +25,4 @@ nightly = ["nightly"]
 
 [tasks]
 test = "pytest"
-format = "mojo format --quiet smoke"
+format = "git ls-files -z '*.mojo' | xargs -0 mojo format --quiet"
