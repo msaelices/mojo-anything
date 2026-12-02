@@ -49,4 +49,3 @@ The lessons behind several of them are in [docs/lessons-from-rust-anything.md](d
 | --- | --- | --- |
 | R1 | Agent guidance lives in **`AGENTS.md`**, not `CLAUDE.md`. | Codex, Cursor and others read it, and Claude Code does too from v2.1.277 when no `CLAUDE.md` exists. |
 | R2 | Every pull request gets an **adversarial review** following `REVIEW.md`; each finding is settled (fixed, or not fixed with a reason) before merge. | The project's job is to catch wrong code that looks right; its own changes get the same treatment. The first such review found a broken format task that a local check had missed. |
-| R3 | Commits, pull requests and issues carry **no Claude attribution**. | The repository owner's rule. |

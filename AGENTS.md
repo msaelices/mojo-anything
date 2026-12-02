@@ -41,8 +41,3 @@ against the `mojo-docs` MCP server. When a skill and the compiler disagree, the 
 
 Follow `REVIEW.md`: review adversarially, run what the change touches, and report findings
 ranked with evidence and a concrete fix.
-
-## Commits and pull requests
-
-Commit and open pull requests only as the repository owner: no `Co-Authored-By: Claude` trailers,
-no "Generated with Claude Code" lines in commits, PRs or issues.
