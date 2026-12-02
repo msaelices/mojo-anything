@@ -57,15 +57,15 @@ Planned; directories marked *(planned)* do not exist yet.
 | `smoke/` | Toolchain smoke tests |
 | `scripts/` | Repo maintenance scripts (`format_mojo.py`) |
 | `demo/` *(planned)* | Real ports, kept with their recordings (first: CPython's `colorsys`) |
-| `docs/` | Agent setup; later lessons, schemas and guides |
-| `DECISIONS.md` *(planned)* | Decisions taken and why |
+| `docs/` | Agent setup, lessons from rust-anything; later schemas and guides |
+| `DECISIONS.md` | Decisions taken and why |
 | `AGENTS.md`, `REVIEW.md` | Guidance for coding agents, and how to review a pull request |
 
 ## Prior art
 
 Modelled on [rust-anything](https://github.com/erkamyaman/rust-anything), which does the same for
-Rust across many languages. What we learned from its history is collected in
-[#24](https://github.com/msaelices/mojo-anything/issues/24).
+Rust across many languages. What we learned from its history is in
+[docs/lessons-from-rust-anything.md](docs/lessons-from-rust-anything.md).
 
 ## License
 

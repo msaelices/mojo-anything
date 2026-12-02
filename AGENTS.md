@@ -7,7 +7,9 @@ Guidance for coding agents (Claude Code, Codex, Cursor, Gemini CLI, ...) working
 A skill plus Python tooling that helps an agent rewrite Python and C units in Mojo, verified
 against the original: analyze (blocking feasibility check), bridge, record, port, diff, fuzz,
 bench, gate. Scope and layout: `README.md`. Agent setup (Modular's skills, docs MCP, their stale
-spots): `docs/agents.md`. Planned work is tracked as GitHub issues by milestone (M0 to M3).
+spots): `docs/agents.md`. Decisions and why: `DECISIONS.md`; read it before changing scope or
+verification rules. Lessons from rust-anything: `docs/lessons-from-rust-anything.md`. Planned
+work is tracked as GitHub issues by milestone (M0 to M3).
 
 ## Commands
 
@@ -39,8 +41,3 @@ against the `mojo-docs` MCP server. When a skill and the compiler disagree, the 
 
 Follow `REVIEW.md`: review adversarially, run what the change touches, and report findings
 ranked with evidence and a concrete fix.
-
-## Commits and pull requests
-
-Commit and open pull requests only as the repository owner: no `Co-Authored-By: Claude` trailers,
-no "Generated with Claude Code" lines in commits, PRs or issues.

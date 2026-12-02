@@ -63,7 +63,5 @@ The tooling must refuse wrong ports. For any change to it, ask how a wrong port 
 
 ### Repository rules
 
-- Commits, PR descriptions and issues carry no Claude attribution (`Co-Authored-By: Claude`,
-  "Generated with Claude Code").
 - No personal data, secrets or machine-specific paths.
-- Scope stays Python and C, with Mojo 1.2 as the target (see `DECISIONS.md` once written).
+- Scope stays Python and C, with Mojo 1.2 as the target (see `DECISIONS.md`).
