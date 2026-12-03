@@ -22,6 +22,7 @@ pixi run pytest tests/test_smoke.py::test_mojo_extension_module_imports   # one 
 pixi run -e nightly test           # same on the latest Mojo nightly (optional, non-blocking in CI)
 pixi run format                    # mojo format on every tracked .mojo file; CI fails on a diff
 pixi run mojo run path/to/test_x.mojo   # a Mojo test file
+pixi run python -m mojo_anything.record path/to/unit.py --out DIR   # record a unit (docs/record.md)
 ```
 
 - There is no `mojo test`: a Mojo test file ends with
