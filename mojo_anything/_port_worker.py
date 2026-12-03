@@ -151,6 +151,75 @@ def close_inherited(keep: set[int]) -> list[int]:
     return closed
 
 
+class PythonTime:
+    """Time the port spends running Python functions it calls back into (PythonObject), for
+    bench: a Python frame whose caller is the runtime's `call` (which enters the extension) was
+    started by the port's Mojo code; its time, and that of what it calls, counts. Measured with
+    sys.monitoring, whose callbacks are registered before the guard (which refuses registering
+    them) and switched on only while bench measures. Built-in functions called from Mojo run no
+    Python frame and are not seen, and the monitoring's own cost counts: an estimate."""
+
+    tool: int | None = None
+    entry = None  # bridge_runtime.call's code
+    depth = 0
+    started = 0
+    total = 0
+
+    @classmethod
+    def setup(cls) -> None:
+        import time
+
+        from mojo_anything import bridge_runtime
+
+        m = getattr(sys, "monitoring", None)
+        if m is None:
+            return
+        try:
+            m.use_tool_id(m.PROFILER_ID, "mojo-anything bench")
+        except ValueError:
+            return
+        cls.entry = bridge_runtime.call.__code__
+        harness = os.path.dirname(bridge_runtime.__file__) + os.sep
+
+        def start(code, offset):
+            if cls.depth:
+                cls.depth += 1
+                return
+            caller = sys._getframe(1).f_back
+            # The harness's own helpers, which the generated bindings call, are not the port's.
+            if caller is not None and caller.f_code is cls.entry and not code.co_filename.startswith(harness):
+                cls.depth, cls.started = 1, time.perf_counter_ns()
+
+        def stop(code, offset, value):
+            if cls.depth:
+                cls.depth -= 1
+                if not cls.depth:
+                    cls.total += time.perf_counter_ns() - cls.started
+
+        events = m.events
+        for event, callback in ((events.PY_START, start), (events.PY_RESUME, start), (events.PY_RETURN, stop),
+                                (events.PY_YIELD, stop), (events.PY_UNWIND, stop)):
+            m.register_callback(m.PROFILER_ID, event, callback)
+        cls.tool = m.PROFILER_ID
+
+    @classmethod
+    def share(cls, fn, cases: list, loops: int, fresh: bool) -> float | None:
+        """The share of the calls' time spent in Python functions the port calls, or None if it
+        cannot be measured."""
+        if cls.tool is None:
+            return None
+        from mojo_anything import _timing
+
+        events = sys.monitoring.events
+        cls.depth, cls.total = 0, 0
+        sys.monitoring.set_events(cls.tool, events.PY_START | events.PY_RESUME | events.PY_RETURN | events.PY_YIELD | events.PY_UNWIND)
+        try:
+            elapsed, _, _ = _timing.run_passes(fn, cases, loops, fresh)
+        finally:
+            sys.monitoring.set_events(cls.tool, 0)
+        return min(1.0, cls.total / elapsed) if elapsed else None
+
+
 _capture_file = None  # made before isolation: new files in expanded folders cannot be read after
 
 
@@ -204,8 +273,9 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict
 
 
 def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed: list[str], hidden: list[str],
-         denied: list[str] | None) -> None:
-    """`denied`: the paths Landlock keeps from the port, or None to run without isolation."""
+         denied: list[str] | None, bench: bool = False) -> None:
+    """`denied`: the paths Landlock keeps from the port, or None to run without isolation.
+    `bench`: set up measuring the time the port spends in Python (PythonTime)."""
     global _capture_file
     devnull = os.open(os.devnull, os.O_RDONLY)
     os.dup2(devnull, 0)
@@ -228,6 +298,8 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
     tempfile.tempdir = private
     _capture_file = tempfile.TemporaryFile()
     close_inherited({conn.fileno(), _capture_file.fileno()})
+    if bench:
+        PythonTime.setup()  # only for bench: diff's runs need none of it
     try:
         if denied is not None:
             # Landlock restricts the calling thread and the threads and processes it starts
@@ -249,6 +321,14 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
                     raise RuntimeError(refused)
                 loaded = load_shim(shim, shim_module)
                 answer = ("ok", None)
+            elif request[0] == "bench" and loaded is not None:
+                from mojo_anything import _timing
+
+                _, fn_name, cases, min_time, samples, cpu, fresh, loops, share = request
+                fn = getattr(loaded, fn_name)
+                timed = _timing.time_calls(fn, cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops)
+                timed["python_share"] = PythonTime.share(fn, cases, timed["loops"], fresh) if share else None
+                answer = ("ok", timed)
             elif request[0] == "call" and loaded is not None:
                 answer = ("ok", call(loaded, *request[1:]))
             else:
