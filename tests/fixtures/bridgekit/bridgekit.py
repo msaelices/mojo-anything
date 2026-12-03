@@ -35,3 +35,22 @@ def only_pos(a: int, b: int = 2, /) -> int:
 
 def callback(fn, x: int) -> int:
     return fn(x)
+
+
+def push_then_fail(xs: list[int]) -> None:
+    xs.append(1)
+    raise ValueError("after")
+
+
+def twice(xs: list[int], ys: list[int]) -> None:
+    xs.append(1)
+    ys.append(2)
+
+
+def main(x: int) -> int:
+    return x + 1
+
+
+def quoted(s: str) -> str:
+    '''Return "x"'''
+    return "x"

@@ -116,6 +116,11 @@ def fits(value: Any, t: MojoType) -> str | None:
             return f"{_a(type(value).__name__)}, not {_a(SCALARS[t.name].__name__)}"
         if t.name == "Int" and not INT_MIN <= value <= INT_MAX:
             return "an int beyond 64 bits (int-beyond-i64)"
+        if t.name == "String":
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                return "a str with lone surrogates, which a Mojo String cannot hold"
         return None
     if t.name == "Optional":
         return None if value is None else fits(value, t.args[0])

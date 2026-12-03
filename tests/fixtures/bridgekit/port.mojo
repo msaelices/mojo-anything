@@ -51,3 +51,25 @@ def anything(x: PythonObject) raises -> PythonObject:
 
 def only_pos(a: Int, b: Int) raises -> Int:
     return a - b
+
+
+def push_then_fail(mut xs: List[Int]) raises:
+    xs.append(1)
+    raise Error("ValueError: after")
+
+
+def twice(mut xs: List[Int], mut ys: List[Int]) raises:
+    xs.append(1)
+    ys.append(2)
+
+
+def main_(
+    x: Int,
+) raises -> Int:  # `main` is reserved in Mojo: bridge renames it
+    return x + 1
+
+
+def quoted(
+    s: String,  # a signature over several lines, with comments: "def fake(" inside a string
+) raises -> String:
+    return "x"

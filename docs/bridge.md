@@ -8,6 +8,7 @@ only `port.mojo`.
 pixi run python -m mojo_anything.bridge new path/to/unit.py --out ports/unit   # stubs, bindings, shim
 pixi run python -m mojo_anything.bridge build ports/unit                       # refresh, then mojo build
 pixi run python -m mojo_anything.bridge refresh ports/unit                     # after changing a signature
+pixi run python -m mojo_anything.bridge check ports/unit --target path/to/unit.py   # is it what was built?
 ```
 
 `new` takes `--fn NAME` (repeatable) and `--load-timeout`, like `record`.
@@ -20,7 +21,20 @@ pixi run python -m mojo_anything.bridge refresh ports/unit                     #
 | `bridge.json` | `new` | The original's signatures: names, kinds (positional-only, keyword-only), defaults, which parameters it changes in place; and what was left out and why. |
 | `_mojo_<module>.mojo` | `refresh` | Bindings: `PyInit__mojo_<module>` with `PythonModuleBuilder`, converting each argument to the port's Mojo type and the result back. Do not edit. |
 | `<module>_port.py` | `refresh` | The shim Python imports: the original's exact signatures, so keywords and defaults bind as in the original. Do not edit. |
-| `_mojo_<module>.so`, `build.json` | `build` | The extension, and a hash of every source it was built from. `bridge.stale(dir)` says when the build no longer matches them. |
+| `_mojo_<module>.so`, `build.json` | `build` | The extension, a hash of every other file in the folder, and the places the port calls Python directly. |
+
+## Trusting a built folder
+
+`check` (and `bridge.check(dir, target)`, which `diff` and `gate` run) refuses a folder when:
+
+- the extension is not the one the last build made, or any file in the folder was added,
+  removed or changed since: the port, helper `.mojo` files, precompiled packages, the shim,
+  `bridge.json`;
+- the bindings or the shim are not byte for byte what `bridge` generates from `port.mojo` and
+  `bridge.json` (a hand-edited shim could call the original);
+- with `--target`, `bridge.json` no longer describes the original's signatures and defaults.
+
+The shim loads exactly `_mojo_<module>.so`, never another file with a similar name.
 
 ## What can be bridged
 
@@ -51,21 +65,41 @@ and run `refresh`. A `PythonObject` parameter or result is where the port works 
 objects; `bridge.json` and `port.mojo` declare each one.
 
 A parameter the original changes in place gets `mut xs: List[T]` in the stub, and the bindings
-write the port's list back into the caller's own object (`xs[:] = ...`), not a copy. `refresh`
-warns when a list the original changes is not `mut` in the port.
+write the port's list back into the caller's own object (`xs[:] = ...`), not a copy, also when
+the port raises: changes made before an exception reach the caller, as in the original. The
+port works on a copy, so the same list passed for two parameters is refused
+(`PortCannotTake`): the original would see both changes in one object. `refresh` warns when a
+list the original changes is not `mut` in the port, and when a default cannot fit the port's
+type (every call that leaves it out would be refused).
+
+A `str` with lone surrogates cannot become a Mojo `String` and is refused too.
+
+## Calls back into Python
+
+A `PythonObject` value is a declared call back into Python: operations on it run Python code.
+A port that reaches Python any other way (`Python.import_module`, `Python.evaluate`, ...) is
+not declared by any type: `build` lists each place in `build.json` (`python_calls`) and warns,
+and `gate` refuses it. The stubs import `PythonObject` only when a type needs it.
 
 ## Raising Python exceptions
 
 A port raises `Error("ValueError: message")`. The shim raises the builtin exception named
-before the colon, with the rest as its argument (`Error("ZeroDivisionError")` gives one with no
-argument). An error that names no builtin exception raises `PortError`. An exception raised by
-Python code the port called (through a `PythonObject`) reaches the shim as a Mojo error without
-its type, so it also raises `PortError`: catch it in the port and re-raise it with its name.
+before the colon, with the rest as its only argument (`Error("ZeroDivisionError")` gives one
+with no argument; `Error("KeyError: k")` gives `KeyError("k")`). Only `Exception` subclasses
+built from one message can be raised this way. Anything else raises `PortError`, which never
+matches a recorded exception: an error that names no builtin exception, `SystemExit`,
+`KeyboardInterrupt`, and exceptions built from several arguments such as
+`UnicodeDecodeError`. An exception raised by Python code the port called (through a
+`PythonObject`) reaches the shim as a Mojo error without its type, so it also raises
+`PortError`: catch it in the port and re-raise it with its name.
 
 ## Changing a signature
 
 Edit the types in `port.mojo` and run `refresh` (or `build`). Keep the parameters in the
-original's order; names may differ (Mojo reserves some, such as `ref` or `out`: stubs add `_`).
+original's order; names may differ. Names Mojo reserves get `_` added: a parameter `ref`
+becomes `ref_`, and a function `main` is `main_` in the port, still registered as `main`.
+Signatures may span lines and carry comments and defaults; compile-time parameters
+(`def f[T: ...]`) are refused, since the bindings need one concrete signature.
 `refresh` refuses a port whose functions are missing, take a different number of parameters, or
 use a type it cannot convert, and says which.
 

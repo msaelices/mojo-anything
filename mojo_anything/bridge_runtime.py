@@ -32,13 +32,14 @@ class PortError(Exception):
     """The port raised an `Error` that names no Python exception."""
 
 
-def load_extension(shim_file: str, name: str):
-    """Import the built extension next to the shim."""
-    folder = Path(shim_file).resolve().parent
-    candidates = sorted(folder.glob(f"{name}.*so")) + sorted(folder.glob(f"{name}.*pyd"))
-    if not candidates:
-        raise ImportError(f"{name} is not built: run `python -m mojo_anything.bridge build {folder}`")
-    spec = importlib.util.spec_from_file_location(name, candidates[0])
+def load_extension(shim_file: str, filename: str):
+    """Import exactly the built extension `filename` next to the shim (never another file that
+    happens to match the module name)."""
+    path = Path(shim_file).resolve().parent / filename
+    if not path.is_file():
+        raise ImportError(f"{filename} is not built: run `python -m mojo_anything.bridge build {path.parent}`")
+    name = filename.split(".")[0]
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -55,22 +56,39 @@ def check(value: Any, mojo_type: str, fn: str, param: str) -> None:
         raise PortCannotTake(f"the port of {fn} takes {param}: {mojo_type}, got {why}; if the original takes it, declare {param} as PythonObject in port.mojo and run bridge refresh")
 
 
-def exception_for(message: str) -> BaseException:
-    """The Python exception a port's error message names, or `PortError`."""
+def exception_for(message: str) -> Exception:
+    """The Python exception a port's error message names, or `PortError`.
+
+    Only builtin `Exception` subclasses that take a message: `SystemExit`, `KeyboardInterrupt`
+    and other `BaseException`s, and exceptions built from several arguments
+    (`UnicodeDecodeError`, `ExceptionGroup`), give `PortError`.
+    """
     match = _NAMED.match(message)
     if match:
         cls = getattr(builtins, match.group(1), None)
-        if isinstance(cls, type) and issubclass(cls, BaseException) and cls not in (PortCannotTake, PortError):
+        if isinstance(cls, type) and issubclass(cls, Exception) and cls not in (PortCannotTake, PortError):
             text = match.group(2)
-            return cls(text) if text is not None else cls()
+            try:
+                return cls(text) if text is not None else cls()
+            except Exception:  # noqa: BLE001 - needs other arguments
+                pass
     return PortError(message)
 
 
+def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> None:
+    """Refuse the same object passed for a list the port changes and another parameter: the port
+    gets two copies, the original one object."""
+    for name in mutated:
+        i = names.index(name)
+        for j, other in enumerate(values):
+            if j != i and other is values[i]:
+                raise PortCannotTake(f"{fn} gets the same list for {name} and {names[j]}; the port changes copies, so it cannot share the change")
+
+
 def call(function, *args):
-    """Call the port; turn a raised Mojo `Error` into the exception it names."""
+    """Call the port; turn the error it raised into the exception it names. Every exception from
+    the extension arrives as a plain Exception carrying the Mojo error's text."""
     try:
         return function(*args)
-    except Exception as e:  # noqa: BLE001 - every error from the extension is a Mojo Error
-        if type(e) is not Exception:
-            raise  # raised by Python code the port called back into: keep it as it is
+    except Exception as e:  # noqa: BLE001
         raise exception_for(str(e)) from None

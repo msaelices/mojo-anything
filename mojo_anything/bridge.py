@@ -16,12 +16,14 @@
   turns the port's errors back into Python exceptions.
 
 `build` compiles the bindings and the port with `mojo build --emit shared-lib` and writes
-`build.json` with a hash of every source it used, so a stale build can be detected.
+`build.json` with a hash of every file in the folder, so `check` can tell when what would run is
+not what was built: an edited shim, a replaced extension, a changed port or helper.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import keyword
@@ -31,16 +33,23 @@ import sys
 from pathlib import Path
 
 from mojo_anything import mojo_types
-from mojo_anything.lock import unit_lock
+from mojo_anything.cases import _atomic_write
+from mojo_anything.lock import LOCK_FILE, unit_lock
 from mojo_anything.mojo_types import MojoType, UnsupportedType
 
 BRIDGE_FILE = "bridge.json"
 BUILD_FILE = "build.json"
 PORT_FILE = "port.mojo"
 SCHEMA = "mojo-anything/bridge@1"
-# Words that cannot name a Mojo argument: renamed in stubs (the shim passes by position).
+BUILD_TIMEOUT = 600.0
+# Words that cannot name a Mojo function or argument: renamed in the port (the bindings call by
+# position and register each function under the original's name).
 MOJO_RESERVED = {"var", "ref", "imm", "read", "mut", "out", "deinit", "def", "struct", "trait", "comptime", "fn", "let",
-                 "alias", "owned", "inout", "borrowed", "raises", "self", "Self", "std"}
+                 "alias", "owned", "inout", "borrowed", "raises", "self", "Self", "std", "main", "port"}
+# Names the shim uses itself; a parameter cannot take them.
+SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}
+# Calls that reach Python from Mojo code without going through a declared PythonObject value.
+PYTHON_CALLS = re.compile(r"\bPython\s*\.\s*(\w+)|\bcpython\b|\bCPython\b")
 
 
 class BridgeFailed(Exception):
@@ -55,8 +64,17 @@ def shim_name(module: str) -> str:
     return re.sub(r"\W", "_", module) + "_port"
 
 
+def mojo_name(name: str) -> str:
+    """The name a function or parameter of the original takes in Mojo."""
+    return name + "_" if name in MOJO_RESERVED else name
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write(path: Path, text: str) -> None:
+    _atomic_write(path, text.encode("utf-8"))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -64,52 +82,54 @@ def _sha256(path: Path) -> str:
 # ---------------------------------------------------------------------------------------------
 
 
-def _mojo_name(name: str) -> str:
-    return name + "_" if name in MOJO_RESERVED else name
-
-
 def stub(name: str, fn: dict) -> str:
     params = []
     for p in fn["params"]:
         mut = "mut " if p["name"] in fn["mutates"] and p["mojo"].startswith("List[") else ""
-        params.append(f"{mut}{_mojo_name(p['name'])}: {p['mojo']}")
+        params.append(f"{mut}{mojo_name(p['name'])}: {p['mojo']}")
     returns = "" if fn["returns"] == "NoneType" else f" -> {fn['returns']}"
-    doc = f"Original: {fn['signature']}." + (f" {fn['doc']}" if fn["doc"] else "")
-    doc = doc.replace('"""', "'''").replace("\\", "\\\\")
+    doc = (f"Original: {fn['signature']}." + (f" {fn['doc']}" if fn["doc"] else "")).replace("\\", "\\\\").replace('"', '\\"')
     return (
-        f"def {name}({', '.join(params)}) raises{returns}:\n"
+        f"def {mojo_name(name)}({', '.join(params)}) raises{returns}:\n"
         f'    """{doc}"""\n'
         f'    raise Error("NotImplementedError: {name} is not ported yet")\n'
     )
 
 
 def port_template(module: str, functions: dict) -> str:
+    uses_python = any("PythonObject" in t for fn in functions.values() for t in [fn["returns"], *(p["mojo"] for p in fn["params"])])
     head = (
         f"# Port of {module}. One function per function of the original, in the same order of\n"
         "# parameters. Bridge typed them from the original's hints; untyped values are PythonObject.\n"
         "# Change a type, then run `python -m mojo_anything.bridge refresh <dir>`.\n"
         '# Raise a Python exception with: raise Error("ValueError: message").\n'
         "# Other .mojo files in this folder can be imported from here.\n"
-        "from std.python import Python, PythonObject\n"
+        + ("from std.python import PythonObject\n" if uses_python else "")
     )
     return head + "".join("\n\n" + stub(name, fn) for name, fn in functions.items())
 
 
-def new(target: str, out: Path, *, functions: list[str] | None = None, load_timeout: float = 60.0) -> dict:
-    """Describe the unit, write bridge.json and the stubs (unless port.mojo exists), then refresh."""
+def describe_unit(target: str, functions: list[str] | None, load_timeout: float) -> dict:
+    """Ask a worker running the original for its functions' signatures."""
     from mojo_anything.record import Original, RecordFailed  # the worker that runs the original
 
+    original = Original(target, load_timeout, load_timeout)
+    try:
+        status, answer = original.request(("describe", functions), load_timeout)
+    except RecordFailed as e:
+        raise BridgeFailed(str(e)) from None
+    finally:
+        original.close()
+    if status != "ok":
+        raise BridgeFailed(f"could not read {target}: {status}: {answer}")
+    return answer
+
+
+def new(target: str, out: Path, *, functions: list[str] | None = None, load_timeout: float = 60.0) -> dict:
+    """Describe the unit, write bridge.json and the stubs (unless port.mojo exists), then refresh."""
     out = Path(out)
     with unit_lock(out):
-        original = Original(target, load_timeout, load_timeout)
-        try:
-            status, answer = original.request(("describe", functions), load_timeout)
-        except RecordFailed as e:
-            raise BridgeFailed(str(e)) from None
-        finally:
-            original.close()
-        if status != "ok":
-            raise BridgeFailed(f"could not read {target}: {status}: {answer}")
+        answer = describe_unit(target, functions, load_timeout)
         lost = {fn: why for fn, why in answer["skipped"].items() if functions and fn in functions}
         if lost:
             raise BridgeFailed("cannot bridge the functions asked for: " + "; ".join(f"{fn} {why}" for fn, why in lost.items()))
@@ -123,62 +143,118 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
             "functions": answer["functions"],
             "skipped": answer["skipped"],
         }
-        (out / BRIDGE_FILE).write_text(json.dumps(spec, indent=2, sort_keys=True) + "\n", "utf-8")
+        _write(out / BRIDGE_FILE, json.dumps(spec, indent=2, sort_keys=True) + "\n")
         port = out / PORT_FILE
         kept = port.exists()
         if not kept:
-            port.write_text(port_template(answer["module"], answer["functions"]), "utf-8")
-        _refresh(out)
-    return {"kept_port": kept, "functions": sorted(answer["functions"]), "skipped": answer["skipped"]}
+            _write(port, port_template(answer["module"], answer["functions"]))
+        warnings = _refresh(out)
+    return {"kept_port": kept, "functions": sorted(answer["functions"]), "skipped": answer["skipped"], "warnings": warnings}
 
 
 # ---------------------------------------------------------------------------------------------
 # refresh: read port.mojo's signatures, generate the bindings and the shim
 # ---------------------------------------------------------------------------------------------
 
-_DEF = re.compile(r"^def\s+(\w+)\s*(\[.*?\])?\s*\((.*)\)\s*(raises\s*)?(->\s*(.+?))?\s*:\s*$", re.DOTALL)
+
+def _code_only(text: str) -> str:
+    """`text` with string literals and comments blanked out (same length, newlines kept), so
+    brackets, colons and `def` inside them are not read as code."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "#":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        elif ch in "\"'":
+            quote = text[i : i + 3] if text[i : i + 3] in ('"""', "'''") else ch
+            j = i + len(quote)
+            while j < n and text[j : j + len(quote)] != quote:
+                if text[j] == "\\":
+                    j += 1
+                elif len(quote) == 1 and text[j] == "\n":
+                    break
+                j += 1
+            j = min(n, j + len(quote))
+            out.append("".join(c if c == "\n" else " " for c in text[i:j]))
+            i = j
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+_DEF = re.compile(r"def\s+(\w+)\s*(\[[^\]]*\])?\s*\(", re.DOTALL)
 
 
 def parse_port(text: str) -> dict[str, dict]:
     """Top-level function signatures of port.mojo: name -> params [(name, mut, type)], returns."""
-    found, lines, i = {}, text.splitlines(), 0
-    while i < len(lines):
-        line = lines[i]
-        if not line.startswith("def "):
-            i += 1
+    code = _code_only(text)
+    found = {}
+    for match in re.finditer(r"(?m)^def\s", code):
+        start = match.start()
+        head = _DEF.match(code, start)
+        if not head:
             continue
-        header, depth = "", 0
-        while i < len(lines):
-            part = lines[i].split("#")[0]
-            header += part + " "
-            depth += part.count("(") + part.count("[") - part.count(")") - part.count("]")
+        # The parameters end at the matching parenthesis; the signature at the next top-level ':'.
+        depth, i = 1, head.end()
+        while i < len(code) and depth:
+            depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(code[i], 0)
             i += 1
-            if depth == 0 and header.rstrip().endswith(":"):
-                break
-        match = _DEF.match(header.strip())
-        if not match:
-            continue
-        name, _, params_text, _, _, returns = match.groups()
+        params_text = code[head.end() : i - 1]  # comments and string defaults blanked
+        colon = i
+        depth = 0
+        while colon < len(code) and not (code[colon] == ":" and depth == 0):
+            depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(code[colon], 0)
+            colon += 1
+        tail = " ".join(code[i:colon].split())
+        returns = tail.split("->", 1)[1].strip() if "->" in tail else "NoneType"
         params = []
-        for part in mojo_types.split_top_level(params_text):
+        for part in mojo_types.split_top_level(" ".join(params_text.split())):
             if part in ("/", "*") or part.startswith("*"):
                 params.append((part, False, None))
                 continue
-            convention, _, rest = part.partition(" ") if part.split(" ")[0] in ("mut", "var", "imm", "read", "ref", "out") else ("", "", part)
+            words = part.split(" ", 1)
+            convention, rest = (words[0], words[1]) if len(words) == 2 and words[0] in ("mut", "var", "imm", "read", "ref", "out") else ("", part)
             pname, _, ptype = rest.partition(":")
             params.append((pname.strip(), convention == "mut", ptype.split("=")[0].strip()))
-        found[name] = {"params": params, "returns": (returns or "NoneType").strip()}
+        found[head.group(1)] = {"params": params, "returns": returns, "parametric": bool(head.group(2))}
     return found
+
+
+def _check_spec(spec: dict) -> None:
+    """bridge.json is read as data: refuse anything that would put code into the shim."""
+    if spec.get("schema") != SCHEMA:
+        raise BridgeFailed(f"{BRIDGE_FILE} is not a {SCHEMA} file: run bridge new again")
+    for name, fn in spec["functions"].items():
+        if not name.isidentifier() or keyword.iskeyword(name):
+            raise BridgeFailed(f"{BRIDGE_FILE}: {name!r} is not a function name")
+        for p in fn["params"]:
+            if not p["name"].isidentifier() or keyword.iskeyword(p["name"]) or p["name"] in SHIM_NAMES:
+                raise BridgeFailed(f"{BRIDGE_FILE}: {name}: parameter name {p['name']!r} cannot be used")
+            if p["kind"] not in ("positional_only", "positional", "keyword"):
+                raise BridgeFailed(f"{BRIDGE_FILE}: {name}: unknown parameter kind {p['kind']!r}")
+            if p["default"] is not None:
+                try:
+                    ast.literal_eval(p["default"])
+                except (ValueError, SyntaxError):
+                    raise BridgeFailed(f"{BRIDGE_FILE}: {name}: the default of {p['name']} is not a literal") from None
 
 
 def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str]]:
     """Each function of bridge.json against port.mojo; returns parsed types and warnings."""
     problems, warnings, typed = [], [], {}
     for name, fn in spec["functions"].items():
-        if name not in port:
-            problems.append(f"{name}: not defined at the top level of {PORT_FILE}")
+        mname = mojo_name(name)
+        if mname not in port:
+            problems.append(f"{name}: not defined at the top level of {PORT_FILE}" + (f" (as {mname})" if mname != name else ""))
             continue
-        params = port[name]["params"]
+        params = port[mname]["params"]
+        if port[mname]["parametric"]:
+            problems.append(f"{name}: has compile-time parameters; the bindings need one concrete signature")
+            continue
         if any(t is None for _, _, t in params):
             problems.append(f"{name}: write every parameter with a type (no *args, / or *)")
             continue
@@ -187,7 +263,7 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
             continue
         try:
             types = [mojo_types.parse(t) for _, _, t in params]
-            returns = mojo_types.parse(port[name]["returns"])
+            returns = mojo_types.parse(port[mname]["returns"])
         except UnsupportedType as e:
             problems.append(f"{name}: {e}")
             continue
@@ -198,6 +274,10 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
                 problems.append(f"{name}: {pname} is mut but a {t} cannot be written back to the caller; only a List can")
             if original["name"] in fn["mutates"] and t.name == "List" and not mut:
                 warnings.append(f"{name}: the original changes {original['name']} in place; declare it `mut` so the change reaches the caller")
+            if original["default"] is not None:
+                why = mojo_types.fits(ast.literal_eval(original["default"]), t)
+                if why:
+                    warnings.append(f"{name}: the default of {original['name']} ({original['default']}) is {why}: every call that leaves it out will be refused; declare it PythonObject")
         typed[name] = {"params": params, "types": types, "returns": returns}
     if problems:
         raise BridgeFailed(f"{PORT_FILE} does not match the original:\n  " + "\n  ".join(problems))
@@ -211,15 +291,23 @@ def bindings(module: str, typed: dict) -> str:
         needed.update(t for t in fn["types"] + [fn["returns"]] if t.args)
         args = [f"p{i}: PythonObject" for i in range(len(fn["types"]))]
         body = [f"    var a{i} = {mojo_types.to_mojo(t, f'p{i}')}" for i, t in enumerate(fn["types"])]
-        call = f"port.{name}({', '.join(f'a{i}' for i in range(len(fn['types'])))})"
-        if fn["returns"].name == "NoneType":
-            body.append(f"    {call}")
+        call = f"port.{mojo_name(name)}({', '.join(f'a{i}' for i in range(len(fn['types'])))})"
+        write_back = [
+            f'    p{i}.__setitem__(Python.evaluate("slice(None)"), value={mojo_types.to_python(t, f"a{i}")})'
+            for i, ((_, mut, _), t) in enumerate(zip(fn["params"], fn["types"])) if mut and t.name == "List"
+        ]
+        returns_none = fn["returns"].name == "NoneType"
+        if not write_back:
+            body.append(f"    {call}" if returns_none else f"    var result = {call}")
         else:
-            body.append(f"    var result = {call}")
-        for i, ((_, mut, _), t) in enumerate(zip(fn["params"], fn["types"])):
-            if mut and t.name == "List":
-                body.append(f'    p{i}.__setitem__(Python.evaluate("slice(None)"), value={mojo_types.to_python(t, f"a{i}")})')
-        body.append(f"    return {'Python.none()' if fn['returns'].name == 'NoneType' else mojo_types.to_python(fn['returns'], 'result')}")
+            # Write the lists back even when the port raises: the original's changes before an
+            # exception stay in the caller's list too.
+            if not returns_none:
+                body.append(f"    var result: {fn['returns']}")
+            body += ["    try:", f"        {call}" if returns_none else f"        result = {call}", "    except e:"]
+            body += ["    " + line for line in write_back] + ["        raise e^"]
+            body += write_back
+        body.append(f"    return {'Python.none()' if returns_none else mojo_types.to_python(fn['returns'], 'result')}")
         wrappers.append(f"def _w_{name}({', '.join(args)}) raises -> PythonObject:\n" + "\n".join(body) + "\n")
         registrations.append(f'        m.def_function[_w_{name}]("{name}")')
     ext = ext_name(module)
@@ -259,35 +347,43 @@ def shim(spec: dict, typed: dict) -> str:
         f'"""Generated by mojo-anything bridge: the port of {spec["module"]}, with the original\'s signatures.',
         "",
         "Do not edit: run `python -m mojo_anything.bridge refresh <dir>` after changing port.mojo.",
+        "`bridge check` refuses a folder whose shim differs from what bridge generates.",
         '"""',
         "",
-        "from mojo_anything.bridge_runtime import call as _call",
-        "from mojo_anything.bridge_runtime import check as _check",
-        "from mojo_anything.bridge_runtime import load_extension as _load",
+        "import mojo_anything.bridge_runtime as _mojo_anything_rt",
         "",
-        f'_ext = _load(__file__, "{ext}")',
+        f'_mojo_anything_ext = _mojo_anything_rt.load_extension(__file__, "{ext}.so")',
     ]
     for name, fn in spec["functions"].items():
         names = [p["name"] for p in fn["params"]]
-        for n in names:
-            if keyword.iskeyword(n) or not n.isidentifier():
-                raise BridgeFailed(f"{name}: parameter name {n!r} cannot be written in Python")
         lines += ["", "", f"def {name}({_python_signature(fn)}):"]
         for n, t in zip(names, typed[name]["types"]):
             if t.name != "PythonObject":
-                lines.append(f'    _check({n}, "{t}", "{name}", "{n}")')
-        lines.append(f"    return _call(_ext.{name}{''.join(', ' + n for n in names)})")
+                lines.append(f'    _mojo_anything_rt.check({n}, "{t}", "{name}", "{n}")')
+        mutated = [n for n, (_, mut, _) in zip(names, typed[name]["params"]) if mut]
+        if mutated and len(names) > 1:
+            lines.append(f'    _mojo_anything_rt.distinct(({", ".join(names)},), {mutated!r}, {names!r}, "{name}")')
+        lines.append(f"    return _mojo_anything_rt.call(_mojo_anything_ext.{name}{''.join(', ' + n for n in names)})")
     return "\n".join(lines) + "\n"
 
 
-def _refresh(out: Path) -> list[str]:
+def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
+    """The generated files' contents, from bridge.json and port.mojo; plus warnings."""
     spec = json.loads((out / BRIDGE_FILE).read_text("utf-8"))
-    if spec.get("schema") != SCHEMA:
-        raise BridgeFailed(f"{out / BRIDGE_FILE} is not a {SCHEMA} file: run bridge new again")
+    _check_spec(spec)
     port = parse_port((out / PORT_FILE).read_text("utf-8"))
     typed, warnings = _check_signatures(spec, port)
-    (out / f"{ext_name(spec['module'])}.mojo").write_text(bindings(spec["module"], typed), "utf-8")
-    (out / f"{shim_name(spec['module'])}.py").write_text(shim(spec, typed), "utf-8")
+    files = {
+        f"{ext_name(spec['module'])}.mojo": bindings(spec["module"], typed),
+        f"{shim_name(spec['module'])}.py": shim(spec, typed),
+    }
+    return files, warnings
+
+
+def _refresh(out: Path) -> list[str]:
+    files, warnings = _generate(out)
+    for name, text in files.items():
+        _write(out / name, text)
     return warnings
 
 
@@ -299,17 +395,38 @@ def refresh(out: Path) -> list[str]:
 
 
 # ---------------------------------------------------------------------------------------------
-# build
+# build and check
 # ---------------------------------------------------------------------------------------------
 
 
-def sources(out: Path) -> dict[str, str]:
-    """Every file the build depends on, by content."""
-    files = sorted(p for p in Path(out).rglob("*.mojo") if "__mojocache__" not in p.parts)
-    return {str(p.relative_to(out)): _sha256(p) for p in files} | {BRIDGE_FILE: _sha256(Path(out) / BRIDGE_FILE)}
+def sources(out: Path, extension: str | None = None) -> dict[str, str]:
+    """Every file in the folder except the build's own outputs, by content: the port and its
+    helpers, precompiled packages, the bindings, the shim, bridge.json."""
+    out = Path(out)
+    skip = {BUILD_FILE, LOCK_FILE, extension}
+    files = sorted(
+        p for p in out.rglob("*")
+        if p.is_file() and p.name not in skip and not {"__mojocache__", "__pycache__"} & set(p.relative_to(out).parts)
+    )
+    return {str(p.relative_to(out)): _sha256(p) for p in files}
 
 
-def build(out: Path, *, mojo: str = "mojo") -> dict:
+def python_calls(out: Path, generated: set[str]) -> list[str]:
+    """Places in the port's own Mojo code that call Python directly (`Python.import_module`,
+    `Python.evaluate`, ...): calls back into Python no type declares. `gate` refuses them."""
+    hits = []
+    for path in sorted(Path(out).rglob("*.mojo")):
+        rel = str(path.relative_to(out))
+        if rel in generated:
+            continue
+        code = _code_only(path.read_text("utf-8"))
+        for number, line in enumerate(code.splitlines(), start=1):
+            for match in PYTHON_CALLS.finditer(line):
+                hits.append(f"{rel}:{number}: {match.group(0)}")
+    return hits
+
+
+def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> dict:
     """Refresh, then compile the extension. Returns build.json's content."""
     out = Path(out)
     with unit_lock(out):
@@ -319,29 +436,71 @@ def build(out: Path, *, mojo: str = "mojo") -> dict:
         (out / BUILD_FILE).unlink(missing_ok=True)
         so = out / f"{ext}.so"
         so.unlink(missing_ok=True)
-        run = subprocess.run([mojo, "build", str(out / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(so)],
-                             capture_output=True, text=True)
+        try:
+            run = subprocess.run([mojo, "build", str(out / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(so)],
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
+            version = subprocess.run([mojo, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60).stdout.strip()
+        except subprocess.TimeoutExpired:
+            raise BridgeFailed(f"mojo build took longer than {timeout}s") from None
         if run.returncode != 0:
             raise BridgeFailed(f"mojo build failed:\n{(run.stdout + run.stderr).strip()}")
-        version = subprocess.run([mojo, "--version"], capture_output=True, text=True).stdout.strip()
-        info = {"extension": so.name, "extension_sha256": _sha256(so), "mojo": version, "sources": sources(out), "warnings": warnings}
-        (out / BUILD_FILE).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", "utf-8")
+        generated = {f"{ext}.mojo"}
+        calls = python_calls(out, generated)
+        if calls:
+            warnings.append("the port calls Python directly, which no type declares; gate refuses this:\n    " + "\n    ".join(calls))
+        info = {
+            "extension": so.name,
+            "extension_sha256": _sha256(so),
+            "mojo": version,
+            "sources": sources(out, so.name),
+            "python_calls": calls,
+            "warnings": warnings,
+        }
+        _write(out / BUILD_FILE, json.dumps(info, indent=2, sort_keys=True) + "\n")
     return info
 
 
-def stale(out: Path) -> str | None:
-    """Why the built extension does not match the sources, or None when it does."""
+def check(out: Path, target: str | None = None, *, load_timeout: float = 60.0) -> str | None:
+    """Why the folder cannot be trusted as built, or None. Checks that:
+
+    - the extension is the one the last build made, and nothing in the folder changed since;
+    - the bindings and the shim are exactly what bridge generates from port.mojo and bridge.json
+      (a hand-edited shim could call the original);
+    - with `target`, bridge.json still describes the original (signatures, defaults).
+    """
     out = Path(out)
     try:
         info = json.loads((out / BUILD_FILE).read_text("utf-8"))
     except FileNotFoundError:
         return "not built: run bridge build"
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return f"{BUILD_FILE} is not readable: run bridge build"
     so = out / info["extension"]
-    if not so.exists() or _sha256(so) != info["extension_sha256"]:
+    if not so.is_file() or _sha256(so) != info["extension_sha256"]:
         return f"{info['extension']} is missing or was not made by the last bridge build"
-    now = sources(out)
-    changed = sorted(set(now) ^ set(info["sources"]) | {f for f in now if info["sources"].get(f) != now[f]})
-    return f"changed since the last build: {', '.join(changed)}; run bridge build" if changed else None
+    now = sources(out, so.name)
+    changed = sorted((set(now) ^ set(info["sources"])) | {f for f in now if info["sources"].get(f) != now[f]})
+    if changed:
+        return f"changed since the last build: {', '.join(changed)}; run bridge build"
+    try:
+        files, _ = _generate(out)
+    except BridgeFailed as e:
+        return str(e)
+    for name, text in files.items():
+        if (out / name).read_text("utf-8") != text:
+            return f"{name} is not what bridge generates; run bridge build"
+    if target is not None:
+        spec = json.loads((out / BRIDGE_FILE).read_text("utf-8"))
+        answer = describe_unit(target, sorted(spec["functions"]), load_timeout)
+        if answer["functions"] != spec["functions"]:
+            differ = sorted(n for n in set(answer["functions"]) | set(spec["functions"]) if answer["functions"].get(n) != spec["functions"].get(n))
+            return f"{BRIDGE_FILE} no longer describes {target} ({', '.join(differ)}): run bridge new again (port.mojo is kept)"
+    return None
+
+
+def stale(out: Path) -> str | None:
+    """`check` without describing the original again."""
+    return check(out)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -355,6 +514,9 @@ def main(argv: list[str] | None = None) -> int:
     for name, help_text in (("refresh", "regenerate the bindings and shim from port.mojo"), ("build", "refresh, then build the extension")):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("dir", type=Path)
+    p_check = sub.add_parser("check", help="say whether the built folder can be trusted")
+    p_check.add_argument("dir", type=Path)
+    p_check.add_argument("--target", help="also check bridge.json against the original")
     args = parser.parse_args(argv)
     try:
         if args.command == "new":
@@ -364,15 +526,23 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"kept the existing {PORT_FILE}; bindings and shim regenerated from it")
             for fn, why in sorted(result["skipped"].items()):
                 print(f"  left out {fn}: {why}")
+            for w in result["warnings"]:
+                print(f"warning: {w}")
         elif args.command == "refresh":
             for w in refresh(args.dir):
                 print(f"warning: {w}")
             print(f"Regenerated the bindings and shim in {args.dir}")
-        else:
+        elif args.command == "build":
             info = build(args.dir)
             for w in info["warnings"]:
                 print(f"warning: {w}")
             print(f"Built {args.dir / info['extension']}")
+        else:
+            problem = check(args.dir, args.target)
+            if problem:
+                print(f"bridge check failed: {problem}", file=sys.stderr)
+                return 1
+            print(f"{args.dir} matches its last build")
     except BridgeFailed as e:
         print(f"bridge failed: {e}", file=sys.stderr)
         return 1

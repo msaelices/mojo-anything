@@ -60,6 +60,8 @@ CALLS = [
     ("anything", (21,), {}),
     ("only_pos", (5,), {}),
     ("only_pos", (5, 1), {}),
+    ("main", (1,), {}),
+    ("quoted", ("a",), {}),
 ]
 
 
@@ -80,6 +82,26 @@ def test_wrong_calls_fail_as_in_the_original(ported):
         assert str(ours.value) == str(theirs.value)
 
 
+def test_changes_before_an_error_reach_the_caller_as_in_the_original(ported):
+    _, _, port, original = ported
+    theirs, ours = [0], [0]
+    with pytest.raises(ValueError):
+        original.push_then_fail(theirs)
+    with pytest.raises(ValueError):
+        port.push_then_fail(ours)
+    assert ours == theirs == [0, 1]
+
+
+def test_the_same_list_for_two_parameters_is_refused(ported):
+    _, _, port, _ = ported
+    xs = [0]
+    with pytest.raises(PortCannotTake, match="same list for xs and ys"):
+        port.twice(xs, xs)
+    ys = [0]
+    port.twice(xs, ys)
+    assert (xs, ys) == ([0, 1], [0, 2])
+
+
 def test_a_mutated_argument_reaches_the_callers_object(ported):
     _, _, port, _ = ported
     xs = [1, 2]
@@ -97,6 +119,7 @@ def test_a_mutated_argument_reaches_the_callers_object(ported):
         ("stats", ([1, 2.0],), "item 0 is an int, not a float"),
         ("stats", ((1.0,),), "a tuple, not a list"),
         ("describe", ("a",), "an int, not a str"),
+        ("quoted", ("\udc80",), "lone surrogates"),
     ],
 )
 def test_values_the_ports_types_cannot_hold_are_refused_not_converted(ported, fn, args, why):
@@ -117,14 +140,75 @@ def test_an_existing_port_is_never_overwritten(ported):
     assert (out / "port.mojo").read_text() == (FIXTURES / "bridgekit" / "port.mojo").read_text()
 
 
-def test_the_build_is_stale_when_a_source_changes(ported, tmp_path):
+def _edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        (lambda d: open(d / "port.mojo", "a").write("\n# changed\n"), "changed since the last build: port.mojo"),
+        (lambda d: (d / "helpers").mkdir() or (d / "helpers" / "h.mojo").write_text("def h(): pass\n"), "helpers/h.mojo"),
+        (lambda d: (d / "hp.mojoc").write_bytes(b"precompiled"), "hp.mojoc"),
+        (lambda d: _edit(d / "bridgekit_port.py", "def maybe(flag):", "def maybe(flag):\n    return 1 if flag else None"), "bridgekit_port.py"),
+        (lambda d: _edit(d / "bridge.json", '"default": "\'-\'"', '"default": "\'+\'"'), "bridge.json"),
+        (lambda d: (d / "_mojo_bridgekit.so").write_bytes(b"not it"), "_mojo_bridgekit.so is missing or was not made"),
+        (lambda d: (d / "build.json").unlink(), "not built"),
+    ],
+    ids=["port", "new-helper", "precompiled", "shim", "bridge.json", "extension", "no-build"],
+)
+def test_check_refuses_a_folder_that_is_not_what_was_built(ported, tmp_path, tamper, message):
     out, _, _, _ = ported
     copy = tmp_path / "copy"
     shutil.copytree(out, copy)
-    assert bridge.stale(copy) is None
-    with open(copy / "port.mojo", "a") as f:
-        f.write("\n# changed\n")
-    assert "port.mojo" in bridge.stale(copy)
+    assert bridge.check(copy) is None
+    tamper(copy)
+    assert message in bridge.check(copy)
+
+
+def test_check_refuses_a_shim_edited_and_rehashed(ported, tmp_path):
+    out, _, _, _ = ported
+    copy = tmp_path / "copy"
+    shutil.copytree(out, copy)
+    _edit(copy / "bridgekit_port.py", "def maybe(flag):", "def maybe(flag):\n    return 1 if flag else None")
+    info = json.loads((copy / "build.json").read_text())
+    info["sources"] = bridge.sources(copy, info["extension"])
+    (copy / "build.json").write_text(json.dumps(info))
+    assert "bridgekit_port.py is not what bridge generates" in bridge.check(copy)
+
+
+def test_check_with_the_target_sees_a_changed_original(ported, tmp_path):
+    out, _, _, _ = ported
+    copy = tmp_path / "copy"
+    shutil.copytree(out, copy)
+    unit = tmp_path / "bridgekit.py"
+    unit.write_text(BRIDGEKIT.read_text().replace('sep: str = "-"', 'sep: str = "+"'))
+    assert bridge.check(copy, str(BRIDGEKIT)) is None
+    assert "no longer describes" in bridge.check(copy, str(unit))
+
+
+def test_only_the_built_extension_is_loaded(ported, tmp_path):
+    out, _, _, _ = ported
+    copy = tmp_path / "copy"
+    shutil.copytree(out, copy)
+    shutil.copy(copy / "_mojo_bridgekit.so", copy / "_mojo_bridgekit.cpython-313-x86_64-linux-gnu.so")
+    (copy / "_mojo_bridgekit.so").unlink()
+    with pytest.raises(ImportError, match="_mojo_bridgekit.so is not built"):
+        load(copy / "bridgekit_port.py", "bridgekit_port_planted")
+
+
+def test_direct_calls_into_python_are_reported(tmp_path):
+    out = tmp_path / "textkit"
+    bridge.new(str(TEXTKIT), out, functions=["divide"])
+    _edit(out / "port.mojo", '    raise Error("NotImplementedError: divide is not ported yet")',
+          '    var m = Python.import_module("textkit")  # "Python.evaluate" in a comment is not a call\n    return Float64(py=m.divide(a, b))')
+    _edit(out / "port.mojo", "# Other .mojo files", "from std.python import Python\n# Other .mojo files")
+    info = bridge.build(out)
+    line = next(i for i, text in enumerate((out / "port.mojo").read_text().splitlines(), start=1) if "import_module" in text)
+    assert info["python_calls"] == [f"port.mojo:{line}: Python.import_module"]
+    assert any("calls Python directly" in w for w in info["warnings"])
 
 
 def test_stubs_fail_loudly_and_name_the_function(tmp_path):
@@ -146,6 +230,7 @@ def test_refresh_follows_a_signature_changed_in_the_port(tmp_path):
     port = (out / "port.mojo").read_text()
     port = port.replace("def divide(a: Int, b: Int) raises -> Float64:", "def divide(a: PythonObject, b: PythonObject) raises -> PythonObject:")
     port = port.replace('    raise Error("NotImplementedError: divide is not ported yet")', "    return a / b")
+    port = "from std.python import PythonObject\n" + port
     (out / "port.mojo").write_text(port)
     bridge.build(out)
     shim = load(out / "textkit_port.py", "textkit_port_refreshed")
@@ -171,6 +256,33 @@ def test_refresh_refuses_a_port_that_does_not_match(tmp_path, change, message):
         bridge.refresh(out)
 
 
+def test_a_parameter_named_like_the_shims_helpers_is_refused(tmp_path):
+    unit = tmp_path / "shadow.py"
+    unit.write_text("def shadow(_mojo_anything_rt: int) -> int:\n    return 1\n")
+    with pytest.raises(BridgeFailed, match="cannot be used"):
+        bridge.new(str(unit), tmp_path / "out")
+
+
+def test_a_default_the_ports_type_cannot_hold_warns(tmp_path):
+    unit = tmp_path / "big.py"
+    unit.write_text("def big(x: int = 2**70) -> int:\n    return x\n")
+    result = bridge.new(str(unit), tmp_path / "out")
+    assert any("default of x" in w and "int-beyond-i64" in w for w in result["warnings"])
+
+
+def test_parse_port_reads_odd_but_valid_signatures():
+    port = bridge.parse_port(
+        'def one(x: Int) -> Int: return x\n'
+        'def two(sep: String = "#(", n: Int = 1) raises -> String:\n    return sep\n'
+        'comptime doc = """\ndef three(x: Int) -> Int:\n"""\n'
+        "def four[T: AnyType](x: T) raises -> Int:\n    return 1\n"
+    )
+    assert port["one"]["params"] == [("x", False, "Int")] and port["one"]["returns"] == "Int"
+    assert port["two"]["params"] == [("sep", False, "String"), ("n", False, "Int")]
+    assert "three" not in port
+    assert port["four"]["parametric"]
+
+
 def test_a_function_named_that_cannot_be_bridged_fails(tmp_path):
     with pytest.raises(BridgeFailed, match="apply calls its parameter"):
         bridge.new(str(TEXTKIT), tmp_path / "x", functions=["apply"])
@@ -181,8 +293,13 @@ def test_a_function_named_that_cannot_be_bridged_fails(tmp_path):
     [
         ("ValueError: bad", ValueError("bad")),
         ("ZeroDivisionError", ZeroDivisionError()),
-        ("KeyError: 'k'", KeyError("'k'")),
+        ("KeyError: k", KeyError("k")),
         ("something broke", PortError("something broke")),
+        ("SystemExit: 0", PortError("SystemExit: 0")),
+        ("KeyboardInterrupt", PortError("KeyboardInterrupt")),
+        ("UnicodeDecodeError: x", PortError("UnicodeDecodeError: x")),
+        ("ExceptionGroup: x", PortError("ExceptionGroup: x")),
+        ("PortCannotTake: x", PortError("PortCannotTake: x")),
         ("NotAnException: x", PortError("NotAnException: x")),
         ("print: x", PortError("print: x")),
     ],
