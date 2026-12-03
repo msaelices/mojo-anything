@@ -24,7 +24,7 @@ Schema id: `mojo-anything/recording@1`. A change to either file's shape bumps it
 | `crash` | The signal name (`SIGSEGV`), when a C original crashed. |
 | `timeout` | `true` when the call did not finish in time. |
 | `stdout` | What the call printed. Always present. |
-| `args_after`, `kwargs_after` | The arguments after the call, so a function that mutates them is checked on that too. Always present, and always written by whoever ran the call: there is no default. `record` must snapshot the arguments *before* the call and pass that as `args`; passing the post-call objects as both would record a mutated input and let a no-op port pass. `Case.returned` and `Case.raised` snapshot every argument when the case is built, so later mutation of the caller's objects cannot leak into the recorded input. |
+| `args_after`, `kwargs_after` | The arguments after the call, so a function that mutates them is checked on that too. For a `timeout` or `crash` there is nothing to read back: they repeat `args` and are not compared. Always present, and always written by whoever ran the call: there is no default. `record` must snapshot the arguments *before* the call and pass that as `args`; passing the post-call objects as both would record a mutated input and let a no-op port pass. `Case.returned` and `Case.raised` snapshot every argument when the case is built, so later mutation of the caller's objects cannot leak into the recorded input. |
 | `src` | Where the case came from: `generated`, `inputs`, `tests` or `fuzz`. |
 
 Exactly one of `ok`, `err`, `crash`, `timeout` is present. A line is refused when a field is

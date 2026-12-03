@@ -8,7 +8,9 @@ from mojo_anything import generate
 from mojo_anything.cases import CASES_FILE, SIDECAR_FILE, read_recording
 from mojo_anything.record import RecordFailed, record
 
-FIXTURE = str(Path(__file__).parent / "fixtures" / "textkit" / "textkit.py")
+FIXTURES = Path(__file__).parent / "fixtures" / "textkit"
+FIXTURE = str(FIXTURES / "textkit.py")
+TRAPS = str(FIXTURES / "traps.py")
 RECORDABLE = ["slugify", "add", "divide", "sort_in_place", "shout", "pick_separator"]
 
 
@@ -66,6 +68,7 @@ def test_kwargs_and_defaults_are_exercised(tmp_path):
     assert any("max_length" in c.kwargs for c in slug)
     assert any("max_length" not in c.kwargs for c in slug)
     assert any(len(c.args) == 1 for c in slug), "the default for sep was never used"
+    assert any(len(c.args) == 2 and "max_length" not in c.kwargs for c in slug), "max_length was never left out on its own"
 
 
 def test_unhinted_numbers_get_ints_too(tmp_path):
@@ -180,3 +183,98 @@ def test_inference_only_says_number_for_arithmetic(tmp_path, body, expected, mon
     mod = importlib.import_module("m")
     importlib.reload(mod)
     assert generate.infer_shape(mod.f, inspect.signature(mod.f).parameters["x"]) == expected
+
+
+# Traps found in review -----------------------------------------------------------------------
+
+
+def traps(tmp_path, *functions, **kw):
+    report = record(TRAPS, tmp_path / "traps", functions=list(functions), count=kw.pop("count", 12), **kw)
+    return report, read_recording(tmp_path / "traps")
+
+
+@pytest.mark.parametrize(
+    ("fn", "reason"),
+    [
+        ("home_via_name", "environment"),
+        ("env_via_helper", "environment (through _helper_env)"),
+    ],
+)
+def test_statically_detected_traps(tmp_path, fn, reason):
+    report, _ = traps(tmp_path, fn, "same")
+    assert reason in report.skipped[fn]
+
+
+@pytest.mark.parametrize("fn", ["clock_via_name", "clock_via_helper", "via_method", "via_count"])
+def test_order_or_time_dependent_functions_are_left_out_by_the_double_run(tmp_path, fn):
+    report, rec = traps(tmp_path, fn, "same")
+    assert "different results" in report.skipped[fn]
+    assert fn not in {c.fn for c in rec.cases}
+
+
+def test_recorder_failure_is_not_recorded_as_a_crash(tmp_path):
+    with pytest.raises(RecordFailed, match="bug in mojo-anything"):
+        traps(tmp_path, "selfref", count=2)
+
+
+def test_slow_import_has_its_own_deadline(tmp_path):
+    out = tmp_path / "slow"
+    report = record(str(FIXTURES / "slow_import.py"), out, count=3, timeout=1.0)
+    assert report.per_fn["f"]["ok"] == 3
+    with pytest.raises(RecordFailed, match="could not import"):
+        record(str(FIXTURES / "slow_import.py"), out, count=3, timeout=1.0, load_timeout=1.0)
+
+
+def test_the_original_cannot_read_the_recorders_stdin(tmp_path):
+    import subprocess
+    import sys
+
+    out = tmp_path / "stdin"
+    code = f"from mojo_anything.record import main; raise SystemExit(main([{TRAPS!r}, '--out', {str(out)!r}, '--fn', 'read_stdin', '--cases', '2']))"
+    subprocess.run([sys.executable, "-c", code], input=b"PARENT-STDIN-DATA", check=True, cwd=Path(__file__).parent.parent)
+    assert all(c.ok == b"" for c in read_recording(out).cases)
+
+
+def test_lazy_imports_are_fingerprinted(tmp_path):
+    _, rec = traps(tmp_path, "lazy")
+    assert {"traps.py", "lazy_dep.py", "lazy_helper_marker.py"} <= set(rec.fingerprint["files"])
+
+
+def test_recording_holds_no_absolute_paths(tmp_path):
+    run(tmp_path, functions=["slugify"])
+    text = (tmp_path / "rec" / SIDECAR_FILE).read_text()
+    assert str(Path.home()) not in text and str(Path(__file__).parent) not in text
+
+
+def test_escaped_secret_is_still_found(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_TOKEN", '"quoted"')
+    with pytest.raises(RecordFailed, match="secret"):
+        run(tmp_path, functions=["shout"], count=64)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {"fn": "add", "arg": [1, 2]},
+        {"fn": "slugify", "args": [], "kwargs": {"text": "x", "nope": 1}},
+        {"fn": "slugify", "args": ["x", "-", 3]},
+    ],
+)
+def test_bad_inputs_lines_are_refused(tmp_path, line):
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text(json.dumps(line) + "\n")
+    with pytest.raises(RecordFailed):
+        run(tmp_path, functions=["slugify", "add"], inputs=inputs)
+
+
+def test_parameters_of_the_same_type_sometimes_get_equal_values(tmp_path):
+    _, rec = traps(tmp_path, "same", count=64)
+    assert sum(1 for c in rec.cases if c.args[0] == c.args[1]) >= 4
+
+
+def test_unknown_parameters_reach_every_edge_int():
+    from mojo_anything.generate import EDGE_INTS, Generator, MIXED
+
+    gen = Generator(0)
+    seen = {gen.value("unknown", i, 0) for i in range(64) if MIXED[i % len(MIXED)] == "int"}
+    assert len(seen & set(EDGE_INTS)) >= 10

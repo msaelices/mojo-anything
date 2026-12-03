@@ -6,7 +6,9 @@ Deterministic: the same function, seed and count give the same calls.
 from __future__ import annotations
 
 import ast
+import copy
 import inspect
+import os
 import random
 import textwrap
 import types
@@ -166,7 +168,8 @@ class Generator:
         if shape == "none":
             return None
         if shape == "unknown":
-            return self.value(MIXED[(i + slot) % len(MIXED)], i, slot, depth)
+            # Walk the types, and within each type its edge values, so every edge value is reached.
+            return self.value(MIXED[(i + slot) % len(MIXED)], i // len(MIXED) if edge else i, slot, depth)
         if shape == "list" or (isinstance(shape, tuple) and shape[0] in ("list", "set", "list-as-tuple")):
             inner = shape[1] if isinstance(shape, tuple) else "unknown"
             n = 0 if depth > 2 else (i + slot) % 5 if edge else self.rng.randint(0, 6)
@@ -207,8 +210,16 @@ class Generator:
 CLOCK_AND_RANDOM = {"time", "random", "datetime", "uuid", "secrets"}
 
 
+ENV_READERS = {"getenv", "getenvb", "environ", "environb"}
+
+
 def check_recordable(fn, module) -> None:
-    """Raise `Unrecordable` for a function whose behavior a recording cannot capture."""
+    """Raise `Unrecordable` for a function whose behavior a recording cannot capture.
+
+    The body is checked statically, together with the module's own functions it calls. This
+    catches what a recording cannot see at all (the environment); state and the clock are also
+    caught by `record` running every call twice in opposite orders.
+    """
     if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
         raise Unrecordable("is a generator")
     if inspect.iscoroutinefunction(fn):
@@ -217,27 +228,45 @@ def check_recordable(fn, module) -> None:
     for p in sig.parameters.values():
         if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
             raise Unrecordable(f"takes *{p.name}" if p.kind == p.VAR_POSITIONAL else f"takes **{p.name}")
+    _check_body(fn, module, mutated_module_names(module), set(), top=True)
+
+
+def _check_body(fn, module, mutable_globals: set[str], seen: set, top: bool) -> None:
+    if fn in seen:
+        return
+    seen.add(fn)
+    where = "" if top else f" (through {fn.__name__})"
+    sig = inspect.signature(fn)
+    for p in sig.parameters.values():
         if p.default is not inspect.Parameter.empty and isinstance(p.default, (list, dict, set, bytearray)):
-            raise Unrecordable(f"has a mutable default for {p.name}: results depend on earlier calls")
+            raise Unrecordable(f"has a mutable default for {p.name}: results depend on earlier calls{where}")
     try:
         tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
     except (OSError, TypeError, SyntaxError):
-        raise Unrecordable("has no readable source") from None
+        raise Unrecordable(f"has no readable source{where}") from None
     params = set(sig.parameters)
-    mutable_globals = mutated_module_names(module)
+    names = vars(module)
     for node in ast.walk(tree):
         if isinstance(node, (ast.Global, ast.Nonlocal)):
-            raise Unrecordable(f"assigns module state ({', '.join(node.names)})")
+            raise Unrecordable(f"assigns module state ({', '.join(node.names)}){where}")
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in params:
-            raise Unrecordable(f"calls its parameter {node.func.id} (a callback)")
+            raise Unrecordable(f"calls its parameter {node.func.id} (a callback){where}")
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             base = node.value.id
-            if base == "os" and node.attr in ("environ", "getenv"):
-                raise Unrecordable("reads the environment")
-            if base in CLOCK_AND_RANDOM and getattr(module, base, None) is not None:
-                raise Unrecordable(f"reads the clock or random ({base}.{node.attr}); --pin-clock is not available yet")
-        if isinstance(node, ast.Name) and node.id in mutable_globals and node.id not in params:
-            raise Unrecordable(f"reads mutable module state ({node.id})")
+            value = names.get(base)
+            if value is os and node.attr in ENV_READERS:
+                raise Unrecordable(f"reads the environment{where}")
+            if base in CLOCK_AND_RANDOM and inspect.ismodule(value):
+                raise Unrecordable(f"reads the clock or random ({base}.{node.attr}); --pin-clock is not available yet{where}")
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in params:
+            value = names.get(node.id)
+            if value is os.environ or value is getattr(os, "environb", None) or value is os.getenv:
+                raise Unrecordable(f"reads the environment ({node.id}){where}")
+            if node.id in mutable_globals:
+                raise Unrecordable(f"reads mutable module state ({node.id}){where}")
+            # Follow calls into the module's own functions.
+            if inspect.isfunction(value) and value.__module__ == module.__name__ and value is not fn:
+                _check_body(value, module, mutable_globals, seen, top=False)
 
 
 MUTATING_METHODS = {"append", "extend", "insert", "remove", "pop", "clear", "update", "setdefault", "add", "discard", "popitem", "sort", "reverse"}
@@ -300,10 +329,17 @@ def calls_for(fn, count: int, seed: int) -> list[tuple[list[Any], dict[str, Any]
         # defaults are exercised. Once a positional one is left out, every later positional one is
         # too, or the next value would land in its place.
         omit_from = optional[(i // 3) % len(optional)] if optional and i % 3 == 2 else len(params)
+        chosen: dict[str, Any] = {}
         for slot, p in enumerate(params):
             if slot >= omit_from and p.has_default:
                 continue
             value = gen.value(p.shape, i, slot)
+            # One call in eight gives parameters of the same type equal values (equal sides,
+            # grey colors, a == b branches), as a copy so they are not the same object.
+            key = repr(p.shape)
+            if i % 8 == 5 and key in chosen:
+                value = copy.deepcopy(chosen[key])
+            chosen.setdefault(key, value)
             if p.kind == "keyword":
                 kwargs[p.name] = value
             else:

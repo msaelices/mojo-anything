@@ -19,6 +19,7 @@ pixi run python -m mojo_anything.record colorsys --out recordings/colorsys      
 | `--cases N` | Generated cases per function (default 200). |
 | `--seed S` | Generator seed (default 0). The same unit, seed and count give the same `cases.jsonl`. |
 | `--timeout SECONDS` | Limit per call (default 5). A call that runs longer is recorded as a timeout and the original is restarted. |
+| `--load-timeout SECONDS` | Limit for importing the unit in each process (default 60), counted apart from the calls. |
 | `--messages` | Compare exception messages too, not only their types. |
 | `--float-tolerance X` | Accepted relative float difference, decided by the user. Above 1e-6 it also needs `--allow-large-tolerance`. |
 
@@ -29,6 +30,8 @@ unions, `list`, `tuple`, `set`, `dict`, `Literal`). Edge values come first: 0, �
 boundaries and beyond; ±0.0, halves, thirds, the smallest and largest floats, NaN and infinities;
 empty, non-ASCII, combining, Turkish, Arabic-Indic digit and emoji strings. Then seeded random draws.
 Parameters with defaults are left out in a third of the calls, so defaults are exercised too.
+One call in eight gives parameters of the same type equal values (as copies), so `a == b`
+branches and grey colors are reached.
 
 Without a hint, a parameter takes its default's type, or is treated as a number when the body
 only does arithmetic and comparisons with it; every fourth numeric case passes a real int, which
@@ -38,16 +41,22 @@ is what exposes float-only ports. Anything else gets a mix of types (`int(s)`, `
 
 ## What it leaves out, and why
 
-A function whose behavior a recording cannot capture is left out and listed with its reason:
+A function whose behavior a recording cannot capture is left out and listed with its reason. The
+body is checked, together with the module's own functions it calls:
 
 - generators, async functions, `*args` or `**kwargs`;
 - a parameter that is called (a callback), or typed `Callable`;
-- reading the environment (`os.environ`, `os.getenv`), the clock or random (`time`, `random`,
-  `datetime`, `uuid`, `secrets`) — `--pin-clock` will come later;
+- reading the environment (`os.environ`, `os.getenv`, also imported by name), the clock or random
+  through their modules (`time.time()`, `random.random()`, ...) — `--pin-clock` will come later;
 - module state that changes after import: a name some function in the module rebinds through
   `global`, assigns into or mutates with `append`, `update` and the like. A module-level table
   that is only read is fine;
 - a mutable default argument.
+
+Then **every call runs twice**, in two fresh processes, in opposite orders. A function whose
+results differ between the runs reads something besides its arguments (`from time import time`,
+an object or counter kept at module level, a cache) and is left out too. A timeout that happens
+in only one of the runs counts as a difference.
 
 ## When it refuses to write
 
@@ -58,18 +67,30 @@ recording when it fails. It fails when:
   dropped silently;
 - the same call gave two different outcomes (the original is nondeterministic);
 - a case would contain the value of a secret-named environment variable (`*TOKEN*`, `*SECRET*`,
-  `*PASSW*`, `*API_KEY*`, ...);
-- an `--inputs` line names a function that is not recorded, or is malformed.
+  `*PASSW*`, `*API_KEY*`, ...), anywhere in its decoded values;
+- an `--inputs` line is malformed, has keys other than `fn`, `args` and `kwargs`, names a
+  function that is not recorded, or does not fit the function's signature;
+- the unit cannot be imported within `--load-timeout`;
+- the recorder itself fails on a call: that is a bug in mojo-anything, never behavior of the
+  original.
 
 ## How it runs the original
 
-In a separate Python process started fresh, with stdin from `/dev/null`. Calls get fresh copies of
-their arguments, so the recorded input is the value before the call. Output is captured from
-`sys.stdout` (not from file descriptor 1, so output written by C extensions directly is not
-seen). A process that dies is recorded as a crash with its signal.
+In separate Python processes started fresh, with file descriptor 0 on `/dev/null`. Each process
+imports the unit under `--load-timeout` before any call. Calls get fresh copies of their
+arguments, so the recorded input is the value before the call. A process that dies is recorded as
+a crash with its signal or exit code; a timed-out or crashed call has no arguments to read back,
+so its `args_after` repeats the input and `diff` does not compare it.
 
-The fingerprint covers the unit's file, every module it imported outside Python's standard
-library (by content), the Python version, platform, time zone and locale.
+Output is captured from `sys.stdout` while the call runs. Not recorded: standard error, output
+written to file descriptor 1 directly (C extensions), and output from threads after the call
+returned.
+
+The fingerprint covers the unit's file and every module it imported outside Python's standard
+library, by content, including compiled extensions and modules imported lazily during the calls;
+plus the Python version, platform, time zone and locale. Paths are stored relative to the unit's
+folder, or to the Python environment as `{python}/...`, so the recording holds no home
+directory and matches on another clone.
 
 ## Limits for now
 
