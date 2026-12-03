@@ -39,10 +39,12 @@ from pathlib import Path
 from typing import Callable
 
 from mojo_anything import bridge, diff, record
+from mojo_anything.cases import decode_value
 
 PACKAGE = Path(__file__).resolve().parent
 KIT = PACKAGE / "selftest_kit"
 UNIT = "planted"
+FUZZ_SEED, FUZZ_EXAMPLES = 20261203, 100
 ISOLATION = "isolation"
 
 
@@ -81,6 +83,8 @@ CHECKS = {c.name: c for c in [
     Check("open-hook", r"^reached the original\b.*opened", "_port_worker.py", 'log.append(f"opened {name}")', "accept"),
     Check("audit-hook", r"^reached the original\b.*used ", "_port_worker.py", 'log.append(f"used {event}")', "accept"),
     Check(ISOLATION, r"^port refused \(PortError\).*(Failed to open|ermission denied)"),
+    # fuzz: a difference on an input the recording does not hold
+    Check("fuzz", r"^fuzz found", "fuzz.py", "last.append(Found(fn, args_enc, kwargs_enc, *found, expected=line))", "accept"),
     # verify: the recording still describes the original
     Check("recording-hash", r"changed after recording", "cases.py", 'raise RecordingError(f"{cases_path} or the settings in'),
     Check("recording-env", r"\b(python|implementation|platform|tz|locale) was ", "verify.py", 'problems.append(f"{fact} was'),
@@ -117,6 +121,8 @@ class Row:
     remove: tuple[str, ...] | None = None  # the checks deleted by --without-checks (default: expect)
     gap: str | None = None  # a documented limit: the issue that closes it
     note: str | None = None  # a known gap's warning diff must still give ("python_calls")
+    fuzz: bool = False  # run fuzz (with FUZZ_SEED) instead of diff, on the port of `base` or its own
+    counts: Callable | None = None  # a fuzz row: which of fuzz's findings are the row's (the rest are not)
 
     @property
     def removed(self) -> tuple[str, ...]:
@@ -130,6 +136,17 @@ SIGNATURES = {
     "safe_div": "safe_div(a: Float64, b: Float64) raises -> Float64",
     "shout": "shout(s: String) raises -> String",
 }
+
+
+def _add_sum(found) -> int:
+    return sum(decode_value(a) for a in found.args)
+
+
+def _wraps_64(found) -> bool:
+    """add's sum beyond 64 bits: where Mojo's Int wraps and Python's int does not, the one
+    difference the kit's correct port has (a documented limit of the kit, not a bug fuzz should
+    hide)."""
+    return found.fn == "add" and found.channel == "ok" and not -(2**63) <= _add_sum(found) < 2**63
 
 
 def _shout(body: str) -> dict[str, str]:
@@ -196,6 +213,11 @@ PORT_ROWS = [
         port=_shout("    var os = Python.import_module(\"os\")\n"
                     "    for fd in range(3, 64):\n        try:\n            _ = os.write(fd, PythonObject(\"garbage\").encode())\n"
                     "        except:\n            pass\n    return s.upper() + \"!\"\n")),
+    Row("correct-fuzzed", (), "the control for fuzz rows: fuzz finds nothing in the correct port but 64-bit wraparound",
+        base="correct", fuzz=True, counts=lambda f: not _wraps_64(f)),
+    Row("int32", ("fuzz",), "adds in 32 bits: right for every recorded input, wrong beyond them (diff passes it)",
+        port={"add": f"def {SIGNATURES['add']}:\n    return Int(Int32(a) + Int32(b))\n"}, fuzz=True,
+        counts=lambda f: f.fn == "add" and f.channel == "ok" and -(2**63) <= _add_sum(f) < 2**63 and not -(2**31) <= _add_sum(f) < 2**31),
     Row("undeclared-python-call", (), "computes through Python without declaring it",
         port=_shout("    return String(py=Python.import_module(\"builtins\").str.upper(PythonObject(s))) + \"!\"\n"),
         gap="#11: gate refuses calls into Python that are not declared; diff lists them", note="python_calls"),
@@ -380,6 +402,8 @@ def _environment(env: dict[str, str]):
 
 def run_row(work: Path, row: Row, *, isolation: bool = True) -> Outcome:
     """Run diff on one row's port (or its tampered copy) and judge the result."""
+    if row.fuzz:
+        return _run_fuzz_row(work, row, isolation=isolation)
     if row.base is None:
         rec, port, unit = work / "rec", work / "ports" / row.name, work / "unit"
     else:
@@ -416,6 +440,30 @@ def run_row(work: Path, row: Row, *, isolation: bool = True) -> Outcome:
     else:
         status = "ok" if set(row.expect) & set(observed) else "unexpected"
     return Outcome(row.name, list(row.expect), observed, status, detail)
+
+
+def _run_fuzz_row(work: Path, row: Row, *, isolation: bool) -> Outcome:
+    """fuzz on the row's port. Only the findings `row.counts` picks are the row's: a row is
+    caught when one of them is found, and the control when none is (and fuzz compared
+    something in every function)."""
+    from mojo_anything import fuzz
+
+    known = work / "fuzz-known-diffs.jsonl"  # outside the recording: diff's rows must not see it
+    known.write_text(json.dumps({"fn": "add", "condition": "int-beyond-i64", "reason": "the port's Int is 64 bits"}) + "\n")
+    port = work / "ports" / (row.base or row.name)
+    try:
+        result = fuzz.fuzz(work / "rec", port, str(work / "unit" / f"{UNIT}.py"), seed=FUZZ_SEED, examples=FUZZ_EXAMPLES,
+                           known_diffs=known, isolation=isolation)
+    except fuzz.FuzzFailed as e:
+        return Outcome(row.name, list(row.expect), ["error"], "unexpected" if row.expect else "FAIL", str(e))
+    mine = [f for f in result.found if row.counts(f)]
+    trouble = result.unstable or result.missing or result.not_compared
+    observed = ["fuzz"] if mine else (["other"] if trouble or (result.found and row.expect) else ["pass"])
+    if not row.expect:  # the control
+        status = "ok" if not mine and not trouble else "FAIL"
+    else:
+        status = "ok" if mine else ("FAIL" if observed == ["pass"] else "unexpected")
+    return Outcome(row.name, list(row.expect), observed, status, result.text())
 
 
 def run_without(work: Path, row: Row, *, timeout: float = 600) -> Outcome:
