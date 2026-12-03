@@ -34,8 +34,8 @@ never a pass.
 ## What it reports
 
 A difference is shrunk by Hypothesis to a minimal input, run on the original again in a fresh
-process, and printed with a line ready for `inputs.jsonl`. When the original does something else
-in the fresh process (it depends on more than its arguments, such as the order of a set), the
+process (twice), and printed with a line ready for `inputs.jsonl`. When the original does something else
+in a fresh process (it depends on more than its arguments, such as the order of a set), the
 input is **inconclusive**: fuzz cannot tell whether the port is right there, so the verdict fails,
 and fuzz goes on looking for differences of the same kind on other inputs.
 
@@ -57,7 +57,7 @@ add: ok
 (A port that adds in 32 bits. Shrinking prefers the edge values, here 2**53, over arbitrary
 ints, so the input is small in Hypothesis's terms rather than the smallest failing number.)
 
-The first line names everything that loosened the verdict: accepted known differences, inputs
+The first line names everything that loosened the verdict: accepted known differences (distinct inputs), inputs
 not compared because the original crashed or timed out, a float tolerance, exception messages
 not compared, a `--timeout` override, and `--no-isolation`. Then come the counts per function;
 one where the original crashed or timed out on most inputs is flagged, since fuzz then says
@@ -77,16 +77,15 @@ and `warnings`.
 ## Seeds
 
 The seed is random unless `--seed` is given, and always printed on the first line: pass it back to
-repeat a run, input for input, with the same Hypothesis version (pinned in `pixi.lock`). Tests and
-`gate` pin it.
+repeat a run, input for input, with the same Hypothesis version (pinned in `pixi.lock`). The tests pin it.
 
 ## Adding what it found to the recording
 
 `--append` adds each confirmed difference to the recording as a case with `"src": "fuzz"`: the
-original's behavior on that input, from the run fuzz made. A case whose call read a file, or
-tried to import a module, that the recording's fingerprint does not cover is left out (and the
-reason printed): it would not go stale when that file changes. Record again with the input in
-`inputs.jsonl` instead. `diff` replays it from then on. A call
+original's behavior on that input, from the run fuzz made. `diff` replays it from then on. A case
+whose call read a file, or tried to import a module, that the recording's fingerprint does not
+cover is left out (and the reason printed): it would not go stale when that file changes. Record
+again with the input in `inputs.jsonl` instead. A call
 already in the recording is not added again. The recording's sidecar accounts for appended cases
 apart from recorded ones ([cases-schema.md](cases-schema.md)), so they cannot be edited later
 either.

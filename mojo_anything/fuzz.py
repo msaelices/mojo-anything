@@ -165,7 +165,8 @@ class Result:
     known_name: str = KNOWN_DIFFS_FILE
     compared: dict[str, int] = field(default_factory=dict)  # per function
     undefined: dict[str, int] = field(default_factory=dict)  # the original crashed or timed out
-    accepted: dict[str, int] = field(default_factory=dict)  # differences known-diffs accepted
+    accepted: dict[str, int] = field(default_factory=dict)  # distinct inputs whose difference known-diffs accepted
+    accepted_inputs: set = field(default_factory=set, repr=False)
     found: list[Found] = field(default_factory=list)
     unstable: list[Found] = field(default_factory=list)  # the original did something else again
     missing: list[str] = field(default_factory=list)  # recorded, but not in the port
@@ -294,7 +295,9 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
         if found is None or _kind_of(found[0]) in skip:
             return
         if _accepted_by(known, Case(fn, [decode_value(a) for a in args_enc], {k: decode_value(v) for k, v in kwargs_enc.items()}, [], {}), got):
-            result.accepted[fn] += 1
+            if (fn, _key(args_enc, kwargs_enc)) not in result.accepted_inputs:  # shrinking replays inputs
+                result.accepted_inputs.add((fn, _key(args_enc, kwargs_enc)))
+                result.accepted[fn] += 1
             return
         last.append(Found(fn, args_enc, kwargs_enc, *found, expected=line))
         raise _Differs()
@@ -308,16 +311,23 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
     return None
 
 
+CONFIRMATIONS = 2  # fresh processes the original must agree in, like record's two runs
+
+
 def confirm(target: str, found: Found, settings: dict, per_call: float, load_timeout: float) -> bool:
-    """Whether the original, in a fresh process, does the same again on the input: a difference
-    counts only if it is the original's behavior and not state left by earlier calls."""
-    again = Original(target, per_call, load_timeout)
-    try:
-        status, line = again.request(("call", found.fn, found.args, found.kwargs))
-    finally:
-        again.close()
-    return (status == "ok" and "dropped" not in line
-            and _comparable(line, settings["compare_messages"]) == _comparable(found.expected, settings["compare_messages"]))
+    """Whether the original does the same again on the input, in each of CONFIRMATIONS fresh
+    processes: a difference counts only if it is the original's behavior and not state left by
+    earlier calls or the process (such as the order of a set)."""
+    for _ in range(CONFIRMATIONS):
+        again = Original(target, per_call, load_timeout)
+        try:
+            status, line = again.request(("call", found.fn, found.args, found.kwargs))
+        finally:
+            again.close()
+        if not (status == "ok" and "dropped" not in line
+                and _comparable(line, settings["compare_messages"]) == _comparable(found.expected, settings["compare_messages"])):
+            return False
+    return True
 
 
 def unrecorded_reads(line: dict, fingerprint: dict, unit_file: str) -> list[str]:
