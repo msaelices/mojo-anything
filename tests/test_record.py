@@ -205,6 +205,12 @@ def traps(tmp_path, *functions, **kw):
         ("where", "environment (os.getcwd)"),
         ("tilde", "environment (os.path.expanduser)"),
         ("clock_via_name", "clock or random (time)"),
+        ("user_name", "machine or the user (getpass.getuser)"),
+        ("host", "machine or the user (platform.node)"),
+        ("uid", "environment (os.getuid)"),
+        ("computed_lookup", "computed name"),
+        ("via_static_method", "environment (os.environ) (through Cfg.user)"),
+        ("outside", "reads a file outside the unit's folder"),
         ("clock_via_helper", "--pin-clock is not available yet (through _helper_clock)"),
     ],
 )
@@ -313,3 +319,8 @@ def test_unknown_parameters_reach_every_edge_int():
     gen = Generator(0)
     seen = {gen.value("unknown", i, 0) for i in range(64) if MIXED[i % len(MIXED)] == "int"}
     assert len(seen & set(EDGE_INTS)) >= 10
+
+
+def test_data_files_the_calls_read_are_fingerprinted(tmp_path):
+    _, rec = traps(tmp_path, "data", count=3)
+    assert "data.txt" in rec.fingerprint["files"]

@@ -213,7 +213,12 @@ CLOCK_AND_RANDOM = {"time", "random", "datetime", "uuid", "secrets", "_random", 
 CLOCK_HARMLESS = {"sleep", "struct_time", "timedelta", "timezone", "tzinfo", "MINYEAR", "MAXYEAR"}
 # Class methods of datetime's classes that read the clock.
 CLOCK_METHODS = {"now", "today", "utcnow", "fromtimestamp", "utcfromtimestamp"}
-ENV_READERS = {"getenv", "getenvb", "environ", "environb", "getcwd", "getcwdb", "getlogin", "getpid", "uname"}
+ENV_READERS = {"getenv", "getenvb", "environ", "environb", "getcwd", "getcwdb", "getlogin", "getpid", "getppid",
+               "uname", "getuid", "geteuid", "getgid", "getegid", "getgroups", "cpu_count", "times", "urandom"}
+# Other modules whose functions describe the machine or the user rather than the arguments.
+MACHINE_MODULES = {"getpass", "socket", "_socket", "pwd", "grp", "platform", "resource", "subprocess", "shutil", "posix", "nt"}
+# ...except these, which only compute.
+MACHINE_HARMLESS = {"platform": {"python_version", "python_implementation"}}
 
 
 def check_recordable(fn, module) -> None:
@@ -284,11 +289,23 @@ def _check_body(fn, module, seen: set, top: bool) -> None:
             raise Unrecordable(f"assigns module state ({', '.join(node.names)}){where}")
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in params:
             raise Unrecordable(f"calls its parameter {node.func.id} (a callback){where}")
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr" and len(node.args) >= 2
+                and not (isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str))):
+            raise Unrecordable(f"looks up an attribute by a computed name, which record cannot check{where}")
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id not in params:
             base = node.value.id
             value = names.get(base)
             if value is os and node.attr in ENV_READERS:
                 raise Unrecordable(f"reads the environment (os.{node.attr}){where}")
+            if inspect.ismodule(value) and value.__name__ in MACHINE_MODULES and node.attr not in MACHINE_HARMLESS.get(value.__name__, ()):
+                raise Unrecordable(f"reads the machine or the user ({base}.{node.attr}){where}")
+            # A method of a class of the project: `Config.user()`.
+            if isinstance(value, type) and getattr(sys.modules.get(value.__module__), "__file__", None) and _is_project_code(sys.modules[value.__module__]):
+                member = inspect.getattr_static(value, node.attr, None)
+                if isinstance(member, (staticmethod, classmethod)):
+                    member = member.__func__
+                if member is not None:
+                    _follow(member, fn, seen)
             if value is os.path and node.attr in ("expanduser", "expandvars", "abspath", "realpath"):
                 raise Unrecordable(f"reads the environment (os.path.{node.attr}){where}")
             reason = _clock_reason(base, value, node.attr)
@@ -306,6 +323,8 @@ def _check_body(fn, module, seen: set, top: bool) -> None:
             value = names.get(node.id)
             if value is os.environ or value is getattr(os, "environb", None) or value in (os.getenv, os.getcwd, os.path.expanduser):
                 raise Unrecordable(f"reads the environment ({node.id}){where}")
+            if callable(value) and getattr(value, "__module__", None) in MACHINE_MODULES and getattr(value, "__name__", "") not in MACHINE_HARMLESS.get(value.__module__, ()):
+                raise Unrecordable(f"reads the machine or the user ({node.id}){where}")
             if not isinstance(value, type) and not inspect.ismodule(value):
                 reason = _clock_reason(node.id, value, None)
                 if reason:

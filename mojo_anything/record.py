@@ -9,12 +9,15 @@ at test resources.
 from __future__ import annotations
 
 import argparse
+import getpass
+import hashlib
 import json
 import multiprocessing
 import os
 import random
 import re
 import signal
+import socket
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -131,6 +134,13 @@ def _read_inputs(path: Path) -> list[dict]:
     return calls
 
 
+def _user() -> str:
+    try:
+        return getpass.getuser()
+    except Exception:  # noqa: BLE001 - no user name on this machine
+        return ""
+
+
 def _secrets() -> list[str]:
     return [v for k, v in os.environ.items() if SECRET_NAME.search(k) and len(v) >= 8]
 
@@ -159,7 +169,7 @@ def _case_strings(case: Case):
 
 def _comparable(line: dict, compare_messages: bool) -> str:
     """What two runs of the same call must agree on: what `diff` will compare."""
-    key = {k: v for k, v in line.items() if k != "src"}
+    key = {k: v for k, v in line.items() if k not in ("src", "_opened")}
     if "err" in key and not compare_messages:
         key["err"] = {"type": key["err"]["type"]}
     return json.dumps(key, sort_keys=True)
@@ -274,7 +284,23 @@ def record(
             for fn in sorted(changing - slow):
                 report.skipped[fn] = ("gives different results when the same call runs again or after other calls: "
                                       "it reads the clock, random, the environment or state left by earlier calls")
-            unstable = sorted(slow | changing)
+            # Files the calls read: data next to the unit is fingerprinted (a change makes the
+            # recording stale); anything else outside Python means the function depends on the
+            # machine it runs on.
+            unit_root = Path(target).resolve().parent if Path(target).suffix == ".py" else None
+            python_dirs = [Path(p).resolve() for p in {sys.prefix, sys.base_prefix}]
+            reads_outside = {}
+            for i, runs in forward.items():
+                for path in sorted({p for line in runs + again[i] for p in line.get("_opened", [])}):
+                    p = Path(path)
+                    if unit_root is not None and p.is_relative_to(unit_root) and p.is_file():
+                        fingerprint["files"][str(p.relative_to(unit_root))] = hashlib.sha256(p.read_bytes()).hexdigest()
+                    elif not any(p.is_relative_to(d) for d in python_dirs):
+                        reads_outside.setdefault(calls[i]["fn"], path)
+            for fn, path in sorted(reads_outside.items()):
+                report.skipped[fn] = f"reads a file outside the unit's folder ({Path(path).name}): it depends on the machine"
+            fingerprint["files"] = dict(sorted(fingerprint["files"].items()))
+            unstable = sorted(slow | changing | set(reads_outside))
             if any(c["src"] == "inputs" and c["fn"] in unstable for c in calls):
                 raise RecordFailed(f"{inputs}: " + ", ".join(sorted({c['fn'] for c in calls if c['src'] == 'inputs' and c['fn'] in unstable})) + " " + report.skipped[unstable[0]])
 
@@ -282,7 +308,7 @@ def record(
             for index, call in enumerate(calls):
                 if call["fn"] in unstable:
                     continue
-                line = forward[index][0]
+                line = {k: v for k, v in forward[index][0].items() if k != "_opened"}
                 if "dropped" in line:
                     dropped.append(f"{call['fn']}{tuple(call['args'])}: {line['dropped']}")
                     continue
@@ -307,9 +333,9 @@ def record(
                 if counts["timeout"] == sum(counts.values()):
                     raise RecordFailed(f"every call to {fn} timed out: the recording would hold no behavior. Raise --timeout, or check what it does on first use")
 
-            places = [p for p in (os.path.expanduser("~"), os.getcwd()) if len(p) > 4]
+            places = [p for p in (os.path.expanduser("~"), os.getcwd(), _user(), socket.gethostname()) if p and len(p) > 3]
             if any(place in text for case in cases for text in _case_strings(case) for place in places):
-                raise RecordFailed("a recorded case contains your home or working directory: the function reads the environment; nothing was written")
+                raise RecordFailed("a recorded case contains your home or working directory, user name or host name: the function reads the environment; nothing was written")
             secrets = _secrets()
             if secrets and any(secret in text for case in cases for text in _case_strings(case) for secret in secrets):
                 raise RecordFailed("a recorded case contains the value of a secret-named environment variable; nothing was written. Unset it or record with test credentials")

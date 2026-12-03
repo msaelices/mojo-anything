@@ -2,8 +2,10 @@
 slip past a naive check."""
 
 import functools
+import getpass
 import itertools
 import os
+import platform
 import time as time_module
 from datetime import date
 from os import environ
@@ -141,3 +143,39 @@ def slowish(x: int) -> int:
 
 def warm(x: int) -> int:
     return _expensive_setup() + x
+
+
+def user_name(x: int) -> str:
+    return getpass.getuser() + str(x)
+
+
+def host(x: int) -> str:
+    return platform.node() + str(x)
+
+
+def uid(x: int) -> int:
+    return os.getuid() + x
+
+
+def computed_lookup(x: int) -> str:
+    return getattr(os, "env" + "iron").get("USER", "") + str(x)
+
+
+class Cfg:
+    @staticmethod
+    def user() -> str:
+        return os.environ.get("USER", "")
+
+
+def via_static_method(x: int) -> str:
+    return Cfg.user() + str(x)
+
+
+def data(x: int) -> str:
+    with open(os.path.join(os.path.dirname(__file__), "data.txt")) as f:
+        return f.read() + str(x)
+
+
+def outside(x: int) -> str:
+    with open("/etc/hostname" if os.path.exists("/etc/hostname") else "/etc/hosts") as f:
+        return f.read()[:0] + str(x)

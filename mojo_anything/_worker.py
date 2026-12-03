@@ -158,16 +158,36 @@ def handle(state: State, target: str, request) -> object:
     raise RuntimeError(f"unknown request {kind!r}")
 
 
+class Opened:
+    """Files opened while a call runs, seen through an audit hook (imports excluded)."""
+
+    active = False
+    paths: set[str] = set()
+
+    @classmethod
+    def hook(cls, event: str, args: tuple) -> None:
+        if cls.active and event == "open" and args and isinstance(args[0], (str, bytes, os.PathLike)):
+            path = os.fsdecode(args[0])
+            if not path.endswith((".py", ".pyc")):
+                cls.paths.add(os.path.realpath(path))
+
+
 def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
-    """Run one call and describe it as a case line (without `src`)."""
+    """Run one call and describe it as a case line (without `src`), plus `_opened`: the files it
+    opened."""
     # Decoding gives fresh objects: the call cannot mutate the recorded input.
     args = [decode_value(a) for a in args_enc]
     kwargs = {k: decode_value(v) for k, v in kwargs_enc.items()}
     out = io.StringIO()
     line = {"fn": fn_name, "args": args_enc, "kwargs": kwargs_enc}
+    Opened.paths = set()
     try:
         with contextlib.redirect_stdout(out):
-            result = getattr(module, fn_name)(*args, **kwargs)
+            Opened.active = True
+            try:
+                result = getattr(module, fn_name)(*args, **kwargs)
+            finally:
+                Opened.active = False
     except BaseException as e:  # noqa: BLE001 - SystemExit and KeyboardInterrupt are behavior too
         line["err"] = {"type": exception_type_name(e), "message": str(e)}
     else:
@@ -181,6 +201,7 @@ def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
         line["kwargs_after"] = {k: encode_value(v) for k, v in kwargs.items()}
     except UnencodableValue as e:
         return {"dropped": f"left an argument record cannot hold: {e}"}
+    line["_opened"] = sorted(Opened.paths)
     return line
 
 
@@ -191,6 +212,7 @@ def main(conn, target: str) -> None:
     os.dup2(devnull, 0)
     os.close(devnull)
     sys.stdin = open(0, closefd=False)
+    sys.addaudithook(Opened.hook)
     state = State()
     while True:
         try:
