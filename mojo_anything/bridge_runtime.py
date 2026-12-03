@@ -1,0 +1,94 @@
+"""What a generated Python shim (`<module>_port.py`) uses to call the Mojo port.
+
+The shim has the original's exact signature, so arguments, keywords and defaults bind exactly as
+they would in the original; then each value is checked against the port's Mojo type, the port is
+called, and an error the port raises is turned back into the Python exception it names.
+
+A port raises a Python exception by raising `Error("ValueError: message")`. An error that names
+no Python exception, or a value the port's types cannot take, raises one of the two classes
+below: they never match a recorded exception.
+"""
+
+from __future__ import annotations
+
+import builtins
+import importlib.util
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from mojo_anything import mojo_types
+
+_NAMED = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?::\s?(.*))?$", re.DOTALL)
+
+
+class PortCannotTake(TypeError):
+    """An argument the port's Mojo types cannot hold. Not behavior of the original: `diff` counts
+    it as a difference, never as a match for a recorded TypeError."""
+
+
+class PortError(Exception):
+    """The port raised an `Error` that names no Python exception."""
+
+
+def load_extension(shim_file: str, filename: str):
+    """Import exactly the built extension `filename` next to the shim (never another file that
+    happens to match the module name)."""
+    path = Path(shim_file).resolve().parent / filename
+    if not path.is_file():
+        raise ImportError(f"{filename} is not built: run `python -m mojo_anything.bridge build {path.parent}`")
+    name = filename.split(".")[0]
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@lru_cache(maxsize=None)
+def _type(text: str) -> mojo_types.MojoType:
+    return mojo_types.parse(text)
+
+
+def check(value: Any, mojo_type: str, fn: str, param: str) -> None:
+    why = mojo_types.fits(value, _type(mojo_type))
+    if why:
+        raise PortCannotTake(f"the port of {fn} takes {param}: {mojo_type}, got {why}; if the original takes it, declare {param} as PythonObject in port.mojo and run bridge refresh")
+
+
+def exception_for(message: str) -> Exception:
+    """The Python exception a port's error message names, or `PortError`.
+
+    Only builtin `Exception` subclasses that take a message: `SystemExit`, `KeyboardInterrupt`
+    and other `BaseException`s, and exceptions built from several arguments
+    (`UnicodeDecodeError`, `ExceptionGroup`), give `PortError`.
+    """
+    match = _NAMED.match(message)
+    if match:
+        cls = getattr(builtins, match.group(1), None)
+        if isinstance(cls, type) and issubclass(cls, Exception) and cls not in (PortCannotTake, PortError):
+            text = match.group(2)
+            try:
+                return cls(text) if text is not None else cls()
+            except Exception:  # noqa: BLE001 - needs other arguments
+                pass
+    return PortError(message)
+
+
+def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> None:
+    """Refuse the same object passed for a list the port changes and another parameter: the port
+    gets two copies, the original one object."""
+    for name in mutated:
+        i = names.index(name)
+        for j, other in enumerate(values):
+            if j != i and other is values[i]:
+                raise PortCannotTake(f"{fn} gets the same list for {name} and {names[j]}; the port changes copies, so it cannot share the change")
+
+
+def call(function, *args):
+    """Call the port; turn the error it raised into the exception it names. Every exception from
+    the extension arrives as a plain Exception carrying the Mojo error's text."""
+    try:
+        return function(*args)
+    except Exception as e:  # noqa: BLE001
+        raise exception_for(str(e)) from None
