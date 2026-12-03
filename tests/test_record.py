@@ -245,7 +245,11 @@ def test_sleeping_is_not_reading_the_clock(tmp_path):
 
 
 def test_call_close_to_the_timeout_gets_its_own_reason(tmp_path):
-    report = record(TRAPS, tmp_path / "t", functions=["slowish", "same"], count=4, timeout=0.4, require_named=False)
+    import shutil
+
+    unit = tmp_path / "unit"
+    shutil.copytree(FIXTURES, unit, ignore=shutil.ignore_patterns("__pycache__", "*.marker"))
+    report = record(str(unit / "traps.py"), tmp_path / "t", functions=["slowish", "same"], count=1, timeout=1.0, require_named=False)
     assert "close to --timeout" in report.skipped["slowish"]
 
 

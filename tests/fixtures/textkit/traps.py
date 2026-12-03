@@ -137,7 +137,12 @@ def naps(x: int) -> int:
 
 
 def slowish(x: int) -> int:
-    time_module.sleep(0.4)
+    # Slow only the first time it ever runs (a marker next to the unit), so it times out in
+    # one run and finishes in the other on any machine.
+    marker = os.path.join(os.path.dirname(__file__), "slowish.marker")
+    if not os.path.exists(marker):
+        open(marker, "w").close()
+        time_module.sleep(30)
     return x
 
 
