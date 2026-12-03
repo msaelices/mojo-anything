@@ -491,7 +491,7 @@ ASSERTION = re.compile(r"\bassert_\w+\s*\(")
 
 MAIN_DEF = re.compile(r"^def\s+main\s*\(.*?(?=^\S|\Z)", re.S | re.M)
 GATE_MAIN = "\n\ndef main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n"
-PASSED = re.compile(r"^\s*PASS\s*\[[^\]]*\]\s*(\w+)\s*$", re.M)
+PASSED = re.compile(r"^\s*PASS\s*\[[^\]]*\]\s*(\w+)\s*$", re.M | re.I)  # "PASS" on 1.2, "pass" on nightly
 
 
 def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT) -> dict:
@@ -534,7 +534,7 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
             total["failed"] += failed
             total["skipped"] += skipped
             if failed or skipped or run.returncode != 0:
-                failing = [line.strip() for line in output.splitlines() if line.strip().startswith(("FAIL", "SKIP"))]
+                failing = [line.strip() for line in output.splitlines() if line.strip().upper().startswith(("FAIL", "SKIP"))]
                 total["failures"].append(f"{path.name}: " + ("; ".join(failing) or output.strip()[-300:]))
     return total
 
