@@ -77,9 +77,17 @@ A `str` with lone surrogates cannot become a Mojo `String` and is refused too.
 ## Calls back into Python
 
 A `PythonObject` value is a declared call back into Python: operations on it run Python code.
-A port that reaches Python any other way (`Python.import_module`, `Python.evaluate`, ...) is
-not declared by any type: `build` lists each place in `build.json` (`python_calls`) and warns,
-and `gate` refuses it. The stubs import `PythonObject` only when a type needs it.
+A port that reaches Python, or native code, any other way is not declared by any type. `build`
+reads the port's own Mojo files and lists in `build.json` (`python_calls`), with a warning:
+any import from `std.python` other than `PythonObject` (so also `Python as P`), `import
+std.python`, `Python.<anything>`, `external_call` and `DLHandle`; and every precompiled
+`.mojoc` or `.mojopkg`, which cannot be read. `check` recomputes the list, so editing
+`build.json` does not hide it, and `gate` refuses a port with any. The stubs import
+`PythonObject` only when a type needs it.
+
+The scan is a heuristic: a `PythonObject` argument can reach any Python module through its
+attributes. So `diff` and `gate` also run the port in a process where the original cannot be
+imported.
 
 ## Raising Python exceptions
 

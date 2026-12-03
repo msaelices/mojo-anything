@@ -1,5 +1,5 @@
 # A correct port of bridgekit, for bridge's tests.
-from std.python import Python, PythonObject
+from std.python import PythonObject
 
 
 def describe(name: String, sep: String, times: Optional[Int]) raises -> String:

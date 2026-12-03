@@ -156,8 +156,9 @@ def _edit(path: Path, old: str, new: str) -> None:
         (lambda d: _edit(d / "bridge.json", '"default": "\'-\'"', '"default": "\'+\'"'), "bridge.json"),
         (lambda d: (d / "_mojo_bridgekit.so").write_bytes(b"not it"), "_mojo_bridgekit.so is missing or was not made"),
         (lambda d: (d / "build.json").unlink(), "not built"),
+        (lambda d: (d / "bridgekit_port.py").unlink(), "bridgekit_port.py"),
     ],
-    ids=["port", "new-helper", "precompiled", "shim", "bridge.json", "extension", "no-build"],
+    ids=["port", "new-helper", "precompiled", "shim", "bridge.json", "extension", "no-build", "deleted"],
 )
 def test_check_refuses_a_folder_that_is_not_what_was_built(ported, tmp_path, tamper, message):
     out, _, _, _ = ported
@@ -177,6 +178,16 @@ def test_check_refuses_a_shim_edited_and_rehashed(ported, tmp_path):
     info["sources"] = bridge.sources(copy, info["extension"])
     (copy / "build.json").write_text(json.dumps(info))
     assert "bridgekit_port.py is not what bridge generates" in bridge.check(copy)
+
+
+def test_check_recomputes_the_calls_into_python(ported, tmp_path):
+    out, _, _, _ = ported
+    copy = tmp_path / "copy"
+    shutil.copytree(out, copy)
+    info = json.loads((copy / "build.json").read_text())
+    info["python_calls"] = ["port.mojo:1: made up"]
+    (copy / "build.json").write_text(json.dumps(info))
+    assert "calls into Python" in bridge.check(copy)
 
 
 def test_check_with_the_target_sees_a_changed_original(ported, tmp_path):
@@ -206,9 +217,32 @@ def test_direct_calls_into_python_are_reported(tmp_path):
           '    var m = Python.import_module("textkit")  # "Python.evaluate" in a comment is not a call\n    return Float64(py=m.divide(a, b))')
     _edit(out / "port.mojo", "# Other .mojo files", "from std.python import Python\n# Other .mojo files")
     info = bridge.build(out)
-    line = next(i for i, text in enumerate((out / "port.mojo").read_text().splitlines(), start=1) if "import_module" in text)
-    assert info["python_calls"] == [f"port.mojo:{line}: Python.import_module"]
+    lines = (out / "port.mojo").read_text().splitlines()
+    imp = next(i for i, text in enumerate(lines, start=1) if "import Python" in text)
+    call = next(i for i, text in enumerate(lines, start=1) if "import_module" in text)
+    assert info["python_calls"] == [f"port.mojo:{imp}: from std.python import", f"port.mojo:{call}: Python.import_module"]
     assert any("calls Python directly" in w for w in info["warnings"])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "from std.python import Python as P",
+        "from std.python import PythonObject, Python",
+        "import std.python",
+        "from std import python",
+        'var f = external_call["getenv", Int]()',
+        "var h = OwnedDLHandle()",
+    ],
+)
+def test_other_ways_into_python_or_native_code_are_reported(tmp_path, line):
+    (tmp_path / "helper.mojo").write_text(f"# a helper\n{line}\n")
+    assert len(bridge.python_calls(tmp_path, set())) == 1
+
+
+def test_compiled_mojo_cannot_be_scanned_and_is_reported(tmp_path):
+    (tmp_path / "hp.mojoc").write_bytes(b"precompiled")
+    assert bridge.python_calls(tmp_path, set()) == ["hp.mojoc: compiled Mojo, which cannot be checked for calls into Python"]
 
 
 def test_stubs_fail_loudly_and_name_the_function(tmp_path):

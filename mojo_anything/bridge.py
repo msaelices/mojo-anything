@@ -48,8 +48,16 @@ MOJO_RESERVED = {"var", "ref", "imm", "read", "mut", "out", "deinit", "def", "st
                  "alias", "owned", "inout", "borrowed", "raises", "self", "Self", "std", "main", "port"}
 # Names the shim uses itself; a parameter cannot take them.
 SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}
-# Calls that reach Python from Mojo code without going through a declared PythonObject value.
-PYTHON_CALLS = re.compile(r"\bPython\s*\.\s*(\w+)|\bcpython\b|\bCPython\b")
+# Ways Mojo code reaches Python, or native code, other than through a declared PythonObject
+# value. A heuristic: it reads the port's source, so `gate` also runs the port where the
+# original cannot be imported (#8, #11).
+PYTHON_CALLS = re.compile(
+    r"\bPython\s*\.\s*\w+|\bcpython\b|\bCPython\b|\bexternal_call\b|\b(?:Owned)?DLHandle\b"
+    r"|\bimport\s+std\.python\b|\bfrom\s+std\.python(?:\.\w+)*\s+import\b(?!\s+PythonObject\s*$)"
+    r"|\bfrom\s+std\s+import\b.*\bpython\b|\bstd\s*\.\s*python\s*\.\s*Python\b"
+)
+# Compiled Mojo the scan cannot read.
+UNSCANNABLE = (".mojoc", ".mojopkg")
 
 
 class BridgeFailed(Exception):
@@ -415,14 +423,19 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
     """Places in the port's own Mojo code that call Python directly (`Python.import_module`,
     `Python.evaluate`, ...): calls back into Python no type declares. `gate` refuses them."""
     hits = []
-    for path in sorted(Path(out).rglob("*.mojo")):
+    for path in sorted(p for p in Path(out).rglob("*") if p.is_file()):
         rel = str(path.relative_to(out))
-        if rel in generated:
+        if rel in generated or "__mojocache__" in path.parts:
+            continue
+        if path.suffix in UNSCANNABLE:
+            hits.append(f"{rel}: compiled Mojo, which cannot be checked for calls into Python")
+            continue
+        if path.suffix != ".mojo":
             continue
         code = _code_only(path.read_text("utf-8"))
         for number, line in enumerate(code.splitlines(), start=1):
-            for match in PYTHON_CALLS.finditer(line):
-                hits.append(f"{rel}:{number}: {match.group(0)}")
+            for match in PYTHON_CALLS.finditer(line.strip()):
+                hits.append(f"{rel}:{number}: {' '.join(match.group(0).split())}")
     return hits
 
 
@@ -489,6 +502,9 @@ def check(out: Path, target: str | None = None, *, load_timeout: float = 60.0) -
     for name, text in files.items():
         if (out / name).read_text("utf-8") != text:
             return f"{name} is not what bridge generates; run bridge build"
+    spec_module = json.loads((out / BRIDGE_FILE).read_text("utf-8"))["module"]
+    if python_calls(out, {f"{ext_name(spec_module)}.mojo"}) != info.get("python_calls"):
+        return f"{BUILD_FILE} does not list the port's calls into Python as they are; run bridge build"
     if target is not None:
         spec = json.loads((out / BRIDGE_FILE).read_text("utf-8"))
         answer = describe_unit(target, sorted(spec["functions"]), load_timeout)
