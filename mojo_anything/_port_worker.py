@@ -14,8 +14,10 @@ match every case without porting anything. Two layers, installed before the shim
    as a difference. These run in the port's own interpreter and can be worked around; they never
    call the port's code (a path object other than str, bytes or pathlib's is refused unread).
 
-Requests: ("load",), ("call", seq, fn, args, kwargs). Answers are ("ok", payload) or
-("error", message), as in `_worker`.
+Requests: ["load"], ["call", seq, fn, args, kwargs]. Answers are ["ok", payload] or
+["error", message]. Both ways they are JSON, never pickle: the parent runs outside the sandbox,
+and unpickling what this process sends would run the port's code there. The parent checks every
+answer's shape and treats anything else as the port writing to its channel.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import sys
@@ -208,7 +211,7 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
         refused = str(e)
     while True:
         try:
-            request = conn.recv()
+            request = json.loads(conn.recv_bytes())
         except EOFError:
             return
         try:
@@ -224,6 +227,6 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
         except BaseException as e:  # noqa: BLE001 - report every failure to the parent
             answer = ("error", f"{exception_type_name(e)}: {e}\n{traceback.format_exc(limit=5)}")
         try:
-            conn.send(answer)
+            conn.send_bytes(json.dumps(answer).encode())  # ASCII: lone surrogates escaped
         except BaseException as e:  # noqa: BLE001
-            conn.send(("error", f"could not send the answer: {exception_type_name(e)}: {e}"))
+            conn.send_bytes(json.dumps(["error", f"could not send the answer: {exception_type_name(e)}: {e}"]).encode())

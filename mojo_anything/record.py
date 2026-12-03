@@ -109,19 +109,29 @@ class Original:
         self.proc = self.conn = None
 
     def _send(self, message, timeout: float) -> tuple[str, Any]:
-        self.conn.send(message)
+        self._write(message)
         if not self.conn.poll(timeout):
             self._stop()
             return "timeout", None
         try:
-            return self.conn.recv()
+            return self._read()
         except EOFError:
-            self.proc.join()
-            code = self.proc.exitcode
-            self._stop()
-            if code is not None and code < 0:
-                return "crash", signal.Signals(-code).name
-            return "crash", f"exit {code}"
+            return self._died()
+
+    def _write(self, message) -> None:
+        self.conn.send(message)
+
+    def _read(self) -> tuple[str, Any]:
+        """The child's answer. The original's own process is trusted: it runs the user's code."""
+        return self.conn.recv()
+
+    def _died(self) -> tuple[str, Any]:
+        self.proc.join()
+        code = self.proc.exitcode
+        self._stop()
+        if code is not None and code < 0:
+            return "crash", signal.Signals(-code).name
+        return "crash", f"exit {code}"
 
     def request(self, message, timeout: float | None = None) -> tuple[str, Any]:
         """Send one request. Returns ("ok", answer), ("error", message) when the recorder itself

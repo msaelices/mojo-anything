@@ -455,3 +455,61 @@ def test_the_port_and_the_recording_must_live_apart(kit, tmp_path):
     shutil.copytree(root / "rec", port / "rec")
     with pytest.raises(DiffFailed, match="the recording .* is inside the port folder"):
         diff(port / "rec", port, target)
+
+
+class _Payload:
+    """A pickle frame that would create a file in whatever process unpickled it."""
+
+    def __init__(self, marker):
+        self.marker = marker
+
+    def __reduce__(self):
+        return (Path.touch, (self.marker,))
+
+
+def _port_reading(*frames: bytes):
+    import multiprocessing
+
+    from mojo_anything.diff import Port
+
+    ours, theirs = multiprocessing.Pipe()
+    port = Port.__new__(Port)
+    port.conn, port.proc = ours, None
+    for frame in frames:
+        theirs.send_bytes(frame)
+    port.other_end = theirs  # kept open, as a live process keeps it
+    return port
+
+
+def test_the_parent_never_unpickles_what_the_ports_process_sends(tmp_path):
+    import pickle
+
+    marker = tmp_path / "ran-in-the-parent"
+    assert _port_reading(pickle.dumps(_Payload(marker)))._read()[0] == "channel"
+    assert not marker.exists()
+    assert _port_reading(b'{"not": "a list"}')._read() == ("channel", "an answer of the wrong shape")
+    assert _port_reading(b'["ok", null]', b'["ok", null]')._read() == ("channel", "more than one answer to one call")
+    assert _port_reading(b'["ok", {"seq": 3}]')._read() == ("ok", {"seq": 3})
+
+
+@pytest.mark.parametrize(
+    ("answer", "problem"),
+    [
+        ({"seq": 4, "ok": 1, "stdout": "", "args_after": [], "kwargs_after": {}}, "another call"),
+        ({"seq": 5, "ok": 1, "stdout": "", "args_after": [], "kwargs_after": {}, "verdict": "pass"}, "wrong shape"),
+        ({"seq": 5, "stdout": "", "args_after": [], "kwargs_after": {}}, "without an outcome"),
+        ({"seq": 5, "err": {"type": "X"}, "stdout": "", "args_after": [], "kwargs_after": {}}, "malformed exception"),
+        ({"seq": 5, "ok": {"$int": "5"}, "stdout": "", "args_after": [], "kwargs_after": {}}, "canonical"),
+        ({"seq": 5, "ok": 1, "stdout": 3, "args_after": [], "kwargs_after": {}}, "without output"),
+    ],
+)
+def test_answers_of_the_ports_process_are_checked(answer, problem):
+    from mojo_anything.diff import answer_problem
+
+    assert problem in answer_problem(answer, 5)
+    assert answer_problem({"seq": 5, "ok": 1, "stdout": "", "args_after": [], "kwargs_after": {}}, 5) is None
+
+
+def test_writing_to_diffs_channel_never_matches():
+    found = compare(line(ok=1), {"channel": "an answer of the wrong shape"}, compare_messages=False, tolerance=None)
+    assert found[0] == "wrote to diff's channel"

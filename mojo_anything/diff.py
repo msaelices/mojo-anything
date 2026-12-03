@@ -39,6 +39,8 @@ KNOWN_DIFFS_FILE = "known-diffs.jsonl"
 KNOWN_DIFFS_CAP = 0.10  # at most this share of the cases can be accepted differences (V5)
 CONDITIONS = ("int-beyond-i64",)
 EXAMPLES_PER_GROUP = 3
+MAX_ANSWER = 64 * 1024 * 1024
+ANSWER_FIELDS = {"seq", "ok", "err", "stdout", "args_after", "kwargs_after", "refused", "unencodable", "stdout_not_utf8", "reached_original"}
 
 
 class DiffFailed(Exception):
@@ -135,6 +137,8 @@ def _describe(line: dict) -> str:
 def compare(expected: dict, got: dict, *, compare_messages: bool, tolerance: float | None) -> tuple[str, str, str] | None:
     """None when the port's call matches the recorded one; else (channel, where, how) of the
     first difference. `channel` groups differences: it never holds a value."""
+    if "channel" in got:
+        return "wrote to diff's channel", "", f"the port's process sent {got['channel']}"
     if got.get("reached_original"):
         return "reached the original", "", "the port tried to reach the original: " + ", ".join(got["reached_original"])
     if "unencodable" in got:
@@ -173,6 +177,37 @@ def compare(expected: dict, got: dict, *, compare_messages: bool, tolerance: flo
 # ---------------------------------------------------------------------------------------------
 # Known differences
 # ---------------------------------------------------------------------------------------------
+
+
+def answer_problem(answer: Any, seq: int) -> str | None:
+    """Why a call's answer from the port's process is not one `_port_worker.call` writes, or
+    None. The port controls that process, so the answer is checked like any untrusted input."""
+    if type(answer) is not dict or not set(answer) <= ANSWER_FIELDS:
+        return "an answer of the wrong shape"
+    if answer.get("seq") != seq or type(answer.get("seq")) is not int:
+        return f"an answer to another call than call {seq}"
+    if type(answer.get("stdout")) is not str or type(answer.get("args_after")) is not list or type(answer.get("kwargs_after")) is not dict:
+        if "unencodable" not in answer:
+            return "an answer without output or arguments"
+    outcomes = [k for k in ("ok", "err", "unencodable") if k in answer]
+    if not outcomes:
+        return "an answer without an outcome"
+    if "err" in answer:
+        err = answer["err"]
+        if type(err) is not dict or set(err) != {"type", "message"} or not all(type(v) is str for v in err.values()):
+            return "a malformed exception"
+    if "refused" in answer and (answer["refused"] not in ("PortCannotTake", "PortError") or "err" not in answer):
+        return "a malformed refusal"
+    if "reached_original" in answer and (type(answer["reached_original"]) is not list or not all(type(x) is str for x in answer["reached_original"])):
+        return "a malformed report"
+    if "unencodable" in answer and type(answer["unencodable"]) is not str:
+        return "a malformed report"
+    try:
+        for value in (answer.get("ok"), *answer.get("args_after", []), *answer.get("kwargs_after", {}).values()):
+            decode_value(value)
+    except Exception:  # noqa: BLE001 - anything decode_value refuses
+        return "a value that is not a canonical recorded value"
+    return None
 
 
 @dataclass
@@ -236,7 +271,7 @@ def _beyond_i64(value: Any) -> bool:
 def _accepted_by(entries: list[KnownDiff], case: Case, got: dict) -> KnownDiff | None:
     """The entry accepting this difference. Reaching the original, a value diff cannot read
     and a function missing from the port are never accepted."""
-    if got.get("reached_original") or "unencodable" in got or got.get("missing"):
+    if got.get("reached_original") or "unencodable" in got or got.get("missing") or "channel" in got:
         return None
     key = _call_key(case)
     for entry in entries:
@@ -267,6 +302,28 @@ class Port(Original):
 
     def _entry(self, child) -> tuple:
         return _port_worker.main, (child, *self.args)
+
+    # The port's process is untrusted: its answers are JSON, read as data and checked, never
+    # unpickled (that would run the port's code here, outside the sandbox).
+    def _write(self, message) -> None:
+        self.conn.send_bytes(json.dumps(message).encode())
+
+    def _read(self) -> tuple[str, Any]:
+        try:
+            raw = self.conn.recv_bytes(MAX_ANSWER)
+            data = json.loads(raw)
+        except (OSError, ValueError) as e:
+            if isinstance(e, EOFError):
+                raise
+            self._stop()
+            return "channel", f"an answer diff cannot read ({type(e).__name__})"
+        if self.conn.poll(0):  # more than one answer to one request
+            self._stop()
+            return "channel", "more than one answer to one call"
+        if type(data) is not list or len(data) != 2 or data[0] not in ("ok", "error"):
+            self._stop()
+            return "channel", "an answer of the wrong shape"
+        return data[0], data[1]
 
 
 def denied_paths(unit_file: str, fingerprint: dict, recording_dir: Path) -> list[str]:
@@ -449,11 +506,20 @@ def diff(
                     status, answer = port.request(("call", seq, case.fn, expected["args"], expected["kwargs"]))
                 except RecordFailed as e:
                     raise DiffFailed(f"the port cannot be loaded: {e}") from None
+                if status == "ok":
+                    problem = answer_problem(answer, seq)
+                    if problem:
+                        port.close()  # whatever else it wrote must not be read as the next answer
+                        status, answer = "channel", problem
                 if status == "error":
-                    raise DiffFailed(f"diff failed running {case.fn}; this is a bug in mojo-anything, not behavior of the port:\n{answer}")
-                if status == "ok" and answer.get("seq") != seq:
-                    raise DiffFailed(f"the port answered case {answer.get('seq')} when asked for case {seq}")
-                got = answer if status == "ok" else ({"timeout": True} if status == "timeout" else {"crash": answer})
+                    # The worker failed outside the port's call; the port controls that process,
+                    # so this is never taken as a pass, and never blamed only on mojo-anything.
+                    status, answer = "channel", f"an error from its harness: {str(answer).splitlines()[0] if answer else ''}"
+                    port.close()
+                if status == "channel":
+                    got = {"channel": answer}
+                else:
+                    got = answer if status == "ok" else ({"timeout": True} if status == "timeout" else {"crash": answer})
                 found = compare(expected, got, compare_messages=rec.settings["compare_messages"], tolerance=rec.settings["float_tolerance"])
             answered.add(seq)
             if found is None:

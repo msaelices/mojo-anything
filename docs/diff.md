@@ -72,6 +72,12 @@ it:
    (DECISIONS.md S3). `gate`'s held-out inputs (#11) then catch a port that memorized the
    recording.
 
+The only thing that crosses from the port's process to diff is its answers, and diff runs
+outside the sandbox: they are JSON, read as data and checked against the shape the harness
+writes, never unpickled. An answer of another shape, to another call, or more than one answer
+to a call, is reported as **wrote to diff's channel** (never a match, never accepted) and the
+port's process is replaced.
+
 What isolation does not cover: copies of the original's code outside its folder and history
 (an agent can copy it into the port folder before `bridge build`, or anywhere else), and the
 modules the original imports from outside its folder, which are dependencies a port may also
@@ -99,7 +105,7 @@ Never a match, whatever the recording says:
 - `PortCannotTake`, an argument the port's Mojo types cannot hold (such as an int beyond 64
   bits for an `Int`), even against a recorded `TypeError`;
 - `PortError`, an error the port raised that names no Python exception;
-- a port that reached the original.
+- a port that reached the original, or wrote to diff's channel anything but its answer.
 
 A recorded crash of the original is undefined behavior: those cases are counted apart and never
 make a port look more correct than it is.
