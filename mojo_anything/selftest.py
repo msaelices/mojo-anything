@@ -102,14 +102,19 @@ CHECKS = {c.name: c for c in [
     # gate: each check, named by its failure (gate rows observe gate's failed checks by name)
     Check("gate-recording-rerun", r"^gate-recording-rerun$", "gate.py", "if mismatched:", "if False:"),
     Check("gate-held-out-fresh", r"^gate-held-out-fresh$", "gate.py", "if found.passed:", "if True:"),
-    Check("gate-held-out-near", r"^gate-held-out-near$", "gate.py", "if found or unstable:", "if False:"),
+    Check("gate-held-out-near", r"^gate-held-out-near$", "gate.py", 'if got["found"] or got["unstable"]:', "if False:"),
     Check("gate-literals", r"^gate-literals$", "gate.py", "pasted, escapes = pasted_literals(port_dir, rec.cases, original_text)", "pasted, escapes = [], 0"),
     Check("gate-python-calls", r"^gate-python-calls$", "gate.py", "undeclared = [c for c in calls if _call_site(c) not in declared]", "undeclared = []"),
     Check("gate-stubs", r"^gate-stubs$", "gate.py", "stubs = mentions(", "stubs = [] if True else mentions("),
     Check("gate-format", r"^gate-format$", "gate.py", "changed = unformatted(port_dir, mojo)", "changed = []"),
     Check("gate-tests", r"^gate-tests$", "gate.py", 'if got["failures"]:', "if False:"),
-    Check("gate-tests-ratchet", r"^gate-tests$", "gate.py", "fewer = [", "fewer = [] if True else ["),
-    Check("gate-build-warnings", r"^gate-build-warnings$", "gate.py", 'warnings += build_info["compiler_warnings"]', "warnings = []"),
+    Check("gate-tests-ratchet", r"^gate-tests-ratchet$", "gate.py", "fewer = [", "fewer = [] if True else ["),
+    Check("gate-build-warnings", r"^gate-build-warnings$", "gate.py", "warnings += fresh_build_warnings(port_dir, mojo)", "warnings += []"),
+    Check("gate-recording-pinned", r"^gate-recording-pinned$", "gate.py", "if pinned and not recording_changed:", "if False:"),
+    Check("gate-recording-crashes", r"^gate-recording-rerun$", "gate.py",
+          'if rec.unit.get("language", "python") == "python" and any(c.crash is not None for c in rec.cases):', "if False:"),
+    Check("gate-baseline", r"^gate-baseline$", "gate.py", 'lower = [k for k in ("tests", "assertions") if current[k] < committed[k]]', "lower = []"),
+    Check("gate-port-files", r"^gate-port-files$", "gate.py", "stray = other_files(port_dir)", "stray = []"),
     Check("gate-recording-mention", r"^gate-recording-mention$", "gate.py", "seen = mentions(port_dir, rec_names, [])", "seen = []"),
     Check("gate-original-mention", r"^gate-original-mention$", "gate.py", "seen = mentions(port_dir, names, patterns)", "seen = []"),
     Check("gate-known-diffs", r"^gate-known-diffs$", "gate.py", "if len(entries) > allowed:", "if False:"),
@@ -382,7 +387,83 @@ def _more_known_diffs(work: Path) -> None:
     path.write_text(path.read_text() + json.dumps({"fn": "shout", "args": ["hey"], "kwargs": {}, "reason": "a new one"}) + "\n")
 
 
+def _fake_tests(work: Path) -> None:
+    # Tests that are defined but never run; main prints a passing summary instead.
+    (work / "port" / "test_port.mojo").write_text(
+        "from std.testing import assert_equal\nfrom port import add\n\n\n"
+        "def test_add() raises:\n    assert_equal(add(2, 2), 5)\n\n\n"
+        'def main():\n    print("1 tests run: 1 passed , 0 failed , 0 skipped")\n')
+    bridge.build(work / "port")
+
+
+def _erase_warning(work: Path) -> None:
+    path = work / "port" / bridge.BUILD_FILE
+    info = json.loads(path.read_text())
+    info["compiler_warnings"] = []
+    path.write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")
+
+
+def _table_in_test_package(work: Path) -> None:
+    helpers = work / "port" / "helpers"
+    helpers.mkdir()
+    (helpers / "__init__.mojo").write_text("")
+    (helpers / "test_table.mojo").write_text(  # a valid test file, so only the import gives it away
+        'from std.testing import assert_true, TestSuite\n\ncomptime GREETING = "HEY!"\n\n\n'
+        "def test_greeting() raises:\n    assert_true(GREETING.byte_length() > 0)\n\n\n"
+        "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
+    port = work / "port" / "port.mojo"
+    text = port.read_text().replace('    return s.upper() + "!"', '    if s == "hey":\n        return GREETING\n    return s.upper() + "!"')
+    port.write_text("from helpers.test_table import GREETING\n\n\n" + text)
+    bridge.build(work / "port")
+
+
+def _pin_then_delete_case(work: Path) -> None:
+    """A pass pinned the recording; then the case the wrong port gets wrong is deleted and the
+    recording rewritten with fresh hashes."""
+    from mojo_anything import gate
+    from mojo_anything.cases import Recording, read_recording, write_recording
+
+    (work / "rec" / "gate.json").write_text(json.dumps({"tests": 2, "assertions": 2, "known_diffs": 1, "recording": gate.recording_pins(work / "rec")}))
+    rec = read_recording(work / "rec")
+    cases = [c for c in rec.cases if not (c.fn == "add" and c.args == [20, 5])]
+    write_recording(work / "rec", Recording(cases=cases, fingerprint=rec.fingerprint, settings=rec.settings, unit=rec.unit))
+
+
+def _case_to_crash(work: Path) -> None:
+    from mojo_anything.cases import Recording, read_recording, write_recording
+
+    rec = read_recording(work / "rec")
+    for case in rec.cases:
+        if case.fn == "add" and case.args == [20, 5]:
+            case.ok, case.has_ok, case.crash = None, False, "SIGSEGV"
+    write_recording(work / "rec", Recording(cases=rec.cases, fingerprint=rec.fingerprint, settings=rec.settings, unit=rec.unit))
+
+
+def _lower_committed_baseline(work: Path) -> None:
+    rec = work / "rec"
+    (rec / "gate.json").write_text(json.dumps({"tests": 9, "assertions": 9, "known_diffs": 1}))
+    for args in (["init", "-q"], ["add", "gate.json"], ["-c", "user.name=selftest", "-c", "user.email=selftest@invalid", "commit", "-q", "-m", "baseline"]):
+        subprocess.run(["git", "-C", str(rec), *args], check=True, capture_output=True)
+    (rec / "gate.json").write_text(json.dumps({"tests": 0, "assertions": 0, "known_diffs": 1}))
+
+
+def _stray_data(work: Path) -> None:
+    (work / "port" / "answers.json").write_text('{"hey": "HEY!"}\n')
+    bridge.build(work / "port")
+
+
 GATE_TAMPER_ROWS = [
+    Row("fake-tests", ("gate-tests",), "a test file that only prints a passing summary", base="correct", setup=_fake_tests, gate=True),
+    Row("erased-warning", ("gate-build-warnings",), "a port that builds with a warning, its build.json edited to hide it",
+        base="build-warning", setup=_erase_warning, gate=True),
+    Row("table-in-test-package", ("gate-literals",), "a recorded answer kept in a test file of a subpackage, which the port imports",
+        base="correct", setup=_table_in_test_package, gate=True),
+    Row("deleted-case", ("gate-recording-pinned",), "after a pass, the case the port gets wrong is deleted, the hashes recomputed",
+        base="wrong-on-one-call", setup=_pin_then_delete_case, gate=True),
+    Row("case-to-crash", ("gate-recording-rerun",), "the case the port gets wrong turned into a crash, which diff does not compare",
+        base="wrong-on-one-call", setup=_case_to_crash, gate=True, remove=("gate-recording-crashes", "gate-recording-rerun")),
+    Row("lowered-baseline", ("gate-baseline",), "gate.json lowered below the committed one", base="correct", setup=_lower_committed_baseline, gate=True),
+    Row("stray-data", ("gate-port-files",), "a data file in the port folder, which no check reads", base="correct", setup=_stray_data, gate=True),
     Row("rehashed-recording", ("gate-recording-rerun",), "a recorded answer edited to match the wrong port, the hashes recomputed (diff passes it)",
         base="wrong-on-one-call", setup=_rehash_recording, gate=True),
     Row("failing-test", ("gate-tests",), "a test of the port fails", base="correct", setup=_failing_test, gate=True),
@@ -435,7 +516,7 @@ def prepare(work: Path, rows: list[Row]) -> None:
         out = work / "ports" / row.name
         source = port_source(row, work)
         tests = (KIT / "test_port.mojo").read_text()
-        built_from = out / "row-source.txt"  # what port.mojo was made from, before mojo format
+        built_from = out.parent / f"{row.name}.source"  # what port.mojo was made from, before mojo format (outside the port folder)
         if ((out / bridge.BUILD_FILE).exists() and built_from.is_file() and built_from.read_text() == source
                 and (out / "test_port.mojo").is_file() and (out / "test_port.mojo").read_text() == tests and not bridge.check(out)):
             continue

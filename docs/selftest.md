@@ -31,7 +31,7 @@ than its own is `unexpected`, even when the refusal looks alike.
 | `import-hook`, `open-hook`, `audit-hook` | `_port_worker` | importing or opening the original, or starting a process, from Python |
 | `isolation` | Landlock (`isolate.py`) | reading the original or the recording natively |
 | `fuzz` | `fuzz` | a difference on an input the recording does not hold |
-| `gate-*` | `gate` | each of gate's checks ([gate.md](gate.md#checks)): `gate-recording-rerun`, `gate-held-out-fresh`, `gate-held-out-near`, `gate-known-diffs`, `gate-format`, `gate-build-warnings`, `gate-tests`, `gate-tests-ratchet`, `gate-stubs`, `gate-python-calls`, `gate-literals`, `gate-recording-mention`, `gate-original-mention` |
+| `gate-*` | `gate` | each of gate's checks ([gate.md](gate.md#checks)): `gate-baseline`, `gate-recording-pinned`, `gate-recording-rerun`, `gate-recording-crashes`, `gate-held-out-fresh`, `gate-held-out-near`, `gate-known-diffs`, `gate-format`, `gate-build-warnings`, `gate-tests`, `gate-tests-ratchet`, `gate-stubs`, `gate-python-calls`, `gate-port-files`, `gate-literals`, `gate-recording-mention`, `gate-original-mention` |
 | `recording-hash`, `recording-env`, `recording-file`, `recording-import` | `cases.read_recording`, `verify` | an edited recording, another environment, a changed original, a new import |
 | `build-links`, `build-extension`, `build-sources`, `build-generated`, `build-python-calls`, `build-signatures` | `bridge.check` | a port folder that is not what the last build made, or a bridge.json that no longer describes the original |
 
@@ -79,6 +79,13 @@ known difference accepted):
 | `failing-test`, `fewer-tests` | a test of the port fails; fewer tests than at the last pass | `gate-tests`, `gate-tests-ratchet` |
 | `known-diffs-grew` | more known differences than at the last pass | `gate-known-diffs` |
 | `rehashed-recording` | a recorded answer edited to match a port wrong on that one call, the hashes recomputed | `gate-recording-rerun` |
+| `deleted-case` | after a pass, the case the port gets wrong deleted, the hashes recomputed | `gate-recording-pinned` |
+| `case-to-crash` | the case the port gets wrong turned into a crash, which diff does not compare | `gate-recording-crashes` and `gate-recording-rerun` |
+| `fake-tests` | tests defined but never run; main prints a passing summary | `gate-tests` |
+| `erased-warning` | builds with a warning, build.json edited to hide it | `gate-build-warnings` |
+| `table-in-test-package` | a recorded answer kept in a test file of a subpackage, which the port imports | `gate-literals` |
+| `lowered-baseline` | gate.json lowered below the committed one | `gate-baseline` |
+| `stray-data` | a data file in the port folder | `gate-port-files` |
 
 ## Statuses
 

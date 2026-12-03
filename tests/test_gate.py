@@ -42,8 +42,10 @@ def test_the_correct_port_passes_and_sets_the_baseline(copy):
     assert first.passed, first.text()
     assert first.updated and json.loads((copy / "rec" / gate.BASELINE_FILE).read_text())["tests"] == 2
     assert "no gate.json yet" in first.first_line() and "--accept-known-diffs 1" in first.first_line()
-    assert {c.name for c in first.checks} == {"recording", "recording-rerun", "known-diffs", "held-out-fresh", "held-out-near", "format", "build-warnings",
-                                              "tests", "stubs", "python-calls", "literals", "recording-mention", "original-mention"}
+    assert {c.name for c in first.checks} == {"baseline", "recording", "recording-pinned", "recording-rerun", "known-diffs", "held-out-fresh",
+                                              "held-out-near", "format", "build-warnings", "tests", "tests-ratchet", "stubs", "python-calls",
+                                              "port-files", "literals", "recording-mention", "original-mention"}
+    assert json.loads((copy / "rec" / gate.BASELINE_FILE).read_text())["recording"]["recorded"] == 14
     # With the baseline, the one known difference no longer needs the flag.
     second = _gate(copy)
     assert second.passed and "no gate.json yet" not in second.first_line(), second.text()
@@ -95,8 +97,8 @@ def test_a_stale_recording_stops_the_gate_at_the_first_check(copy):
     path = copy / "unit" / "planted.py"
     path.write_text(path.read_text() + "\n# changed\n")
     result = _gate(copy, accept_known_diffs=1)
-    assert [c.name for c in result.checks] == ["recording"] and not result.passed
-    assert "could not run" in result.checks[0].detail and "the recording cannot be trusted" in result.checks[0].detail
+    assert [c.name for c in result.checks] == ["baseline", "recording"] and not result.passed
+    assert "could not run" in result.checks[1].detail and "the recording cannot be trusted" in result.checks[1].detail
 
 
 def test_a_check_that_cannot_run_fails(copy):
@@ -111,6 +113,30 @@ def test_a_broken_baseline_fails(copy):
     (copy / "rec" / gate.BASELINE_FILE).write_text('{"tests": "many"}')
     result = _gate(copy)
     assert result.failed == ["baseline"]
+
+
+def test_comments_may_name_the_original_and_the_recording(copy):
+    port = copy / "ports" / "correct"
+    (port / "port.mojo").write_text("# A port of planted.py, checked against its cases.jsonl.\n" + (port / "port.mojo").read_text())
+    bridge.build(port)
+    result = _gate(copy, accept_known_diffs=1)
+    assert result.passed, result.text()
+
+
+def test_numbers_compare_by_magnitude_in_any_spelling():
+    text = "def f() -> Int:\n    return -150\n\n\ndef g() -> Int:\n    return 0x96 + 1_500\n"
+    assert [(n, v) for n, _, v in gate.numeric_literals(text)] == [(2, 150), (6, 150), (6, 1500)]
+
+
+def test_a_recording_appended_to_by_fuzz_stays_pinned(copy):
+    first = _gate(copy, accept_known_diffs=1)
+    assert first.passed
+    from mojo_anything.cases import append_fuzz_cases
+
+    append_fuzz_cases(copy / "rec", [Case.returned("add", [7, 8], {}, 15, args_after=[7, 8], kwargs_after={}, src="fuzz")])
+    assert _gate(copy).passed  # cases only added: still the pinned recording
+    (copy / "rec" / "cases.jsonl").write_text((copy / "rec" / "cases.jsonl").read_text())  # unchanged rewrite is fine
+    assert _gate(copy).passed
 
 
 def test_near_calls_change_one_argument_and_keep_its_type():
@@ -135,5 +161,4 @@ def test_cli_exit_codes_and_held_out_cannot_be_off(copy, capsys):
     assert data["verdict"] == "fail" and [c["name"] for c in data["checks"] if not c["ok"]] == ["known-diffs"]
     assert gate.main(args + ["--accept-known-diffs", "1"]) == 0
     assert capsys.readouterr().out.startswith("gate: PASS")
-    with pytest.raises(SystemExit):
-        gate.main(args[:-1] + ["0"])
+    assert gate.main(args[:-1] + ["0"]) == 1  # held-out inputs cannot be turned off

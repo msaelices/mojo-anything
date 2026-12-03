@@ -4,8 +4,11 @@
 
 Every check below must pass; a check that cannot run fails. Each failure says why and what to do.
 
+- `baseline`: `gate.json` (next to the recording) is readable, and not lower than the committed one.
 - `recording`: every recorded case matches (`diff`, with its own checks: the recording verifies,
   the build is current, the port is isolated from the original).
+- `recording-pinned`: the recording is the one the last pass checked (recorded cases unchanged,
+  cases appended by fuzz only ever added), unless `--recording-changed`.
 - `recording-rerun`: the original, run again in a fresh process on every recorded call, still
   does what the recording says (a recording rewritten with fresh hashes, or one the clock made
   stale, is caught here).
@@ -13,25 +16,27 @@ Every check below must pass; a check that cannot run fails. Each failure says wh
 - `held-out-near`: each recorded call with one argument changed matches.
 - `known-diffs`: no more accepted differences than at the last pass (`--accept-known-diffs N`).
 - `format`: `mojo format` leaves the port's Mojo files as they are.
-- `build-warnings`: the port builds with no warning (bridge's or the compiler's).
-- `tests`: the port's own Mojo tests (`test_*.mojo` in its folder) pass, and there are no fewer
-  tests or assertions than at the last pass.
+- `build-warnings`: the port, built again in a scratch folder, builds with no warning.
+- `tests`, `tests-ratchet`: the port's own Mojo tests (`test_*.mojo` in its folder) pass, and
+  there are no fewer tests or assertions than at the last pass.
 - `stubs`: no function is left as bridge's stub.
 - `python-calls`: every direct call into Python or native code is declared, with a reason, in
   `python-calls.jsonl` in the port folder.
+- `port-files`: the port folder holds only Mojo code, bridge's files and the declarations.
 - `literals`: the port does not spell recorded results the original never spells.
 - `recording-mention`: the port does not mention the recording's files.
 - `original-mention`: the port does not import or name the original.
 
 On a pass, the baseline (`gate.json`, next to the recording: commit it) is updated: test and
-assertion counts and the number of known differences only ever ratchet. Every loosening is on the
-verdict's first line.
+assertion counts and the number of known differences only ever ratchet, and the recording is
+pinned. Every loosening is on the verdict's first line.
 """
 
 from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import os
 import random
@@ -45,18 +50,23 @@ from pathlib import Path
 from typing import Any
 
 from mojo_anything import bridge, diff, fuzz
-from mojo_anything.cases import Case, UnencodableValue, _atomic_write, _call_key, decode_value, encode_value, read_recording
-from mojo_anything.diff import KNOWN_DIFFS_FILE, DiffFailed, Port, _accepted_by, compare, denied_paths, preflight, run_on_port
-from mojo_anything.cases import case_line
+from mojo_anything.cases import (CASES_FILE, SIDECAR_FILE, Case, UnencodableValue, _atomic_write, _call_key, case_line, decode_value,
+                                 encode_value, read_recording)
+from mojo_anything.diff import KNOWN_DIFFS_FILE, Port, _accepted_by, compare, denied_paths, preflight, run_on_port
+from mojo_anything.lock import LOCK_FILE
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed, _comparable
 
 BASELINE_FILE = "gate.json"
 DECLARED_FILE = "python-calls.jsonl"
 DEFAULT_HELD_OUT = 50  # fresh inputs per function
 TEST_TIMEOUT = 600.0
+BUILD_TIMEOUT = 900.0
 STUB_MARK = "is not ported yet"
 LITERAL_ESCAPE = re.compile(r"#\s*gate:\s*literal\b:?\s*(.*)")
 RECORDING_NAMES = ("cases.jsonl", "recording.json", KNOWN_DIFFS_FILE, BASELINE_FILE)
+TEST_MAIN = re.compile(r"TestSuite\.discover_tests\[__functions_in_module\(\)\]\(\)\.run\(\)")
+TEST_DEF = re.compile(r"^def\s+(test_\w+)\s*\(", re.M)
+OTHER_FILES = (".md",)  # files a port folder may hold besides Mojo code and bridge's own
 
 
 @dataclass
@@ -88,7 +98,6 @@ class Result:
         notes = list(self.loosened)
         if self.baseline is None:
             notes.append(f"no {BASELINE_FILE} yet: nothing to ratchet against" + ("; this pass sets it" if self.passed else ""))
-        notes.append(f"held-out seed {self.seed}")
         return line + f" [{'; '.join(notes)}]"
 
     def text(self) -> str:
@@ -109,15 +118,47 @@ class Result:
 # ---------------------------------------------------------------------------------------------
 
 
+def _read(path: Path) -> str:
+    return path.read_text("utf-8", errors="replace")
+
+
+def generated_files(port_dir: Path) -> set[str]:
+    spec = json.loads((port_dir / bridge.BRIDGE_FILE).read_text("utf-8"))
+    ext = bridge.ext_name(spec["module"])
+    return {f"{ext}.mojo", f"{ext}.so", f"{bridge.shim_name(spec['module'])}.py", bridge.BRIDGE_FILE, bridge.BUILD_FILE, LOCK_FILE}
+
+
 def own_mojo_files(port_dir: Path) -> list[Path]:
     """The port's Mojo files: everything but bridge's generated bindings."""
-    spec = json.loads((port_dir / bridge.BRIDGE_FILE).read_text("utf-8"))
-    generated = f"{bridge.ext_name(spec['module'])}.mojo"
-    return sorted(p for p in port_dir.rglob("*.mojo") if p.name != generated and "__mojocache__" not in p.parts)
+    generated = generated_files(port_dir)
+    return sorted(p for p in port_dir.rglob("*.mojo") if str(p.relative_to(port_dir)) not in generated and "__mojocache__" not in p.parts)
 
 
 def is_test(path: Path) -> bool:
     return path.name.startswith("test_")
+
+
+def without_comments(text: str) -> str:
+    """Mojo source with comments blanked out (string literals kept), newlines kept."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "#":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        elif ch in "\"'":
+            quote = text[i : i + 3] if text[i : i + 3] in ('"""', "'''") else ch
+            j = i + len(quote)
+            while j < n and text[j : j + len(quote)] != quote:
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i : j + len(quote)])
+            i = j + len(quote)
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def string_literals(text: str) -> list[tuple[int, str]]:
@@ -149,12 +190,22 @@ def string_literals(text: str) -> list[tuple[int, str]]:
     return out
 
 
-NUMBER = re.compile(r"(?<![\w.])(\d+\.\d+(?:[eE][-+]?\d+)?|\d{3,})(?![\w.])")
+NUMBER = re.compile(r"(?<![\w.])(0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|\d[\d_]*\.\d[\d_]*(?:[eE][-+]?\d+)?|\d[\d_]*[eE][-+]?\d+|\d[\d_]*)(?![\w.])")
 
 
-def numeric_literals(text: str) -> list[tuple[int, str]]:
+def numeric_literals(text: str) -> list[tuple[int, str, float | int]]:
+    """(line, spelling, value) of every number in Mojo code. Signs are not part of a literal:
+    values are compared as magnitudes."""
     code = bridge._code_only(text)
-    return [(code.count("\n", 0, m.start()) + 1, m.group(1)) for m in NUMBER.finditer(code)]
+    out = []
+    for m in NUMBER.finditer(code):
+        spelled = m.group(1)
+        try:
+            value = float(spelled.replace("_", "")) if re.search(r"[.eE]", spelled) and not spelled.lower().startswith("0x") else int(spelled.replace("_", ""), 0)
+        except ValueError:
+            continue
+        out.append((code.count("\n", 0, m.start()) + 1, spelled, value))
+    return out
 
 
 def _recorded_values(value: Any, out: set):
@@ -165,10 +216,10 @@ def _recorded_values(value: Any, out: set):
             out.add(value)
     elif isinstance(value, int):
         if abs(value) >= 100:
-            out.add(value)
+            out.add(abs(value))
     elif isinstance(value, float):
         if value == value and value not in (float("inf"), float("-inf")) and value != int(value):
-            out.add(value)
+            out.add(abs(value))
     elif isinstance(value, dict):
         for k, v in value.items():
             _recorded_values(k, out)
@@ -178,10 +229,15 @@ def _recorded_values(value: Any, out: set):
             _recorded_values(v, out)
 
 
+IMPORT = re.compile(r"\b(?:from|import)\s+([.\w]+)")
+
+
 def pasted_literals(port_dir: Path, cases: list[Case], original_text: str) -> tuple[list[str], int]:
     """Literals in the port's own Mojo code equal to a recorded result (a return value or a line
-    of output) that the original's source never spells; and how many escapes were used. A line
-    may opt out with `# gate: literal: <reason>`, which is counted."""
+    of output; numbers by magnitude) that the original's source never spells; and how many
+    escapes were used. A line may opt out with `# gate: literal: <reason>`, which is counted.
+    Test files are not read, so the port's code may not import one. A heuristic: the held-out
+    checks are what catches a port built on recorded answers."""
     recorded: set = set()
     for case in cases:
         if case.has_ok:
@@ -190,41 +246,69 @@ def pasted_literals(port_dir: Path, cases: list[Case], original_text: str) -> tu
             _recorded_values(line, recorded)
     strings = {v for v in recorded if isinstance(v, str)}
     numbers = {v for v in recorded if not isinstance(v, str)}
+    original_numbers = {v for _, _, v in numeric_literals(original_text)} | {abs(v) for v in map(_number, re.findall(r"\d[\d_.eE+-]*", original_text)) if v is not None}
     found, escapes = [], 0
     for path in own_mojo_files(port_dir):
-        text = path.read_text("utf-8")
+        text = _read(path)
+        rel = path.relative_to(port_dir)
         if is_test(path):
             continue  # tests spell expected results; the port may not import them (below)
         for number, line in enumerate(bridge._code_only(text).splitlines(), start=1):
-            if re.search(r"\b(from|import)\s+test_\w*", line):
-                found.append(f"{path.relative_to(port_dir)}:{number}: imports a test file, which the literal check does not read")
-        lines = text.splitlines()
+            for module in IMPORT.findall(line):
+                if any(part.startswith("test_") for part in module.split(".")):
+                    found.append(f"{rel}:{number}: imports a test file ({module}), which the literal check does not read")
         escaped = set()
-        for number, line in enumerate(lines, start=1):
+        for number, line in enumerate(text.splitlines(), start=1):
             m = LITERAL_ESCAPE.search(line)
             if m:
                 if not m.group(1).strip():
-                    found.append(f"{path.name}:{number}: `# gate: literal` needs a reason after it")
+                    found.append(f"{rel}:{number}: `# gate: literal` needs a reason after it")
                 else:
                     escaped.add(number)
                     escapes += 1
-        rel = path.relative_to(port_dir)
         for number, value in string_literals(text):
             if value in strings and value not in original_text and number not in escaped:
                 found.append(f"{rel}:{number}: {value!r}")
-        for number, spelled in numeric_literals(text):
-            value = float(spelled) if "." in spelled else int(spelled)
-            if value in numbers and spelled not in original_text and number not in escaped:
+        for number, spelled, value in numeric_literals(text):
+            if value in numbers and value not in original_numbers and number not in escaped:
                 found.append(f"{rel}:{number}: {spelled}")
     return found, escapes
 
 
-def mentions(port_dir: Path, needles: list[str], patterns: list[re.Pattern]) -> list[str]:
+def _number(text: str) -> float | int | None:
+    try:
+        return int(text.replace("_", ""))
+    except ValueError:
+        try:
+            return float(text.replace("_", ""))
+        except ValueError:
+            return None
+
+
+def mentions(port_dir: Path, words: list[str], patterns: list[re.Pattern]) -> list[str]:
+    """Lines of the port's own Mojo code (comments not read) naming any of `words` (as a whole
+    name, not inside a longer one) or matching any of `patterns`."""
+    regexes = [re.compile(r"(?<![\w.])" + re.escape(w) + r"(?![\w])") for w in words] + patterns
     out = []
     for path in own_mojo_files(port_dir):
-        for number, line in enumerate(path.read_text("utf-8").splitlines(), start=1):
-            if any(n in line for n in needles) or any(p.search(line) for p in patterns):
+        for number, line in enumerate(without_comments(_read(path)).splitlines(), start=1):
+            if any(r.search(line) for r in regexes):
                 out.append(f"{path.relative_to(port_dir)}:{number}: {line.strip()[:80]}")
+    return out
+
+
+def other_files(port_dir: Path) -> list[str]:
+    """Files in the port folder that are neither Mojo code, bridge's own, the declarations nor
+    documentation: data a port could read at run time, which no check reads."""
+    generated = generated_files(port_dir) | {DECLARED_FILE}
+    out = []
+    for p in sorted(port_dir.rglob("*")):
+        rel = p.relative_to(port_dir)
+        if not p.is_file() or {"__mojocache__", "__pycache__"} & set(rel.parts):
+            continue
+        if str(rel) in generated or p.suffix == ".mojo" or p.suffix in OTHER_FILES:
+            continue
+        out.append(str(rel))
     return out
 
 
@@ -240,7 +324,7 @@ def read_declared(port_dir: Path) -> tuple[set[tuple[str, str]], list[str]]:
     declared, problems = set(), []
     if not path.exists():
         return declared, problems
-    for number, line in enumerate(path.read_text("utf-8").splitlines(), start=1):
+    for number, line in enumerate(_read(path).splitlines(), start=1):
         if not line.strip():
             continue
         try:
@@ -323,17 +407,16 @@ def near_calls(cases: list[Case], seed: int) -> list[tuple[str, list, dict]]:
 
 
 def run_near(recording_dir: Path, port_dir: Path, target: str, calls: list, *, known: list, isolation: bool,
-             load_timeout: float) -> tuple[int, int, list[fuzz.Found], list[fuzz.Found]]:
-    """Compare the original and the port on `calls`. Returns (compared, not compared, confirmed
-    differences, inconclusive ones)."""
+             load_timeout: float) -> dict:
+    """Compare the original and the port on `calls`: counts of compared, not comparable and
+    accepted calls, and the confirmed and inconclusive differences."""
     verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout)
     rec = verified.recording
     per_call = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
     original = Original(target, per_call, load_timeout)
     port = Port(shim, verified.module, verified.file, port_dir, recording_dir,
                 denied_paths(verified.file, rec.fingerprint, recording_dir) if isolation else None, per_call, load_timeout)
-    compared = undefined = 0
-    found, unstable = [], []
+    out = {"compared": 0, "undefined": 0, "accepted": 0, "found": [], "unstable": []}
     try:
         for seq, (fn, args, kwargs) in enumerate(calls):
             if fn not in spec["functions"]:
@@ -342,31 +425,40 @@ def run_near(recording_dir: Path, port_dir: Path, target: str, calls: list, *, k
             if status == "error":
                 raise RecordFailed(f"running the original failed; this is a bug in mojo-anything:\n{line}")
             if status != "ok" or "dropped" in line:
-                undefined += 1
+                out["undefined"] += 1
                 continue
             got = run_on_port(port, seq, fn, args, kwargs)
-            compared += 1
+            out["compared"] += 1
             difference = compare(line, got, compare_messages=rec.settings["compare_messages"], tolerance=rec.settings["float_tolerance"])
             if difference is None:
                 continue
             if _accepted_by(known, Case(fn, [decode_value(a) for a in args], {k: decode_value(v) for k, v in kwargs.items()}, [], {}), got):
+                out["accepted"] += 1
                 continue
             f = fuzz.Found(fn, args, kwargs, *difference, expected=line)
-            (found if fuzz.confirm(target, f, rec.settings, per_call, load_timeout) else unstable).append(f)
+            out["found" if fuzz.confirm(target, f, rec.settings, per_call, load_timeout) else "unstable"].append(f)
     finally:
         original.close()
         port.close()
-    return compared, undefined, found, unstable
+    return out
 
 
 # ---------------------------------------------------------------------------------------------
-# Mojo: format and tests
+# Mojo: format, a fresh build's warnings, tests
 # ---------------------------------------------------------------------------------------------
+
+
+def _scratch_copy(port_dir: Path, scratch: Path) -> Path:
+    dest = scratch / "port"
+    shutil.copytree(port_dir, dest, ignore=shutil.ignore_patterns("__mojocache__", "__pycache__", LOCK_FILE))
+    return dest
 
 
 def unformatted(port_dir: Path, mojo: str = "mojo") -> list[str]:
-    """The port's own Mojo files `mojo format` would change."""
+    """The port's own Mojo files `mojo format` would change (with its default settings)."""
     files = own_mojo_files(port_dir)
+    if not files:
+        return []
     with tempfile.TemporaryDirectory(prefix="mojo-anything-format-") as scratch:
         copies = []
         for p in files:
@@ -374,12 +466,24 @@ def unformatted(port_dir: Path, mojo: str = "mojo") -> list[str]:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(p, dest)
             copies.append(dest)
-        if not copies:
-            return []
         run = subprocess.run([mojo, "format", "--quiet", *map(str, copies)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
         if run.returncode != 0:
             raise RuntimeError(f"mojo format failed: {(run.stdout + run.stderr).strip()[:300]}")
         return [str(p.relative_to(port_dir)) for p, c in zip(files, copies) if p.read_bytes() != c.read_bytes()]
+
+
+def fresh_build_warnings(port_dir: Path, mojo: str = "mojo") -> list[str]:
+    """Build the port's bindings again, in a scratch copy, and return the compiler's warnings
+    (build.json's own list could be edited)."""
+    spec = json.loads((port_dir / bridge.BRIDGE_FILE).read_text("utf-8"))
+    ext = bridge.ext_name(spec["module"])
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-build-") as scratch:
+        copy_dir = _scratch_copy(port_dir, Path(scratch))
+        run = subprocess.run([mojo, "build", str(copy_dir / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(Path(scratch) / "check.so")],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=BUILD_TIMEOUT, cwd=scratch)
+        if run.returncode != 0:
+            raise RuntimeError(f"the port does not build: {(run.stdout + run.stderr).strip()[:300]}")
+        return [line.strip().replace(str(copy_dir) + "/", "") for line in (run.stdout + run.stderr).splitlines() if "warning:" in line]
 
 
 SUMMARY = re.compile(r"(\d+) tests run: (\d+) passed\s*,\s*(\d+) failed\s*,\s*(\d+) skipped")
@@ -387,14 +491,21 @@ ASSERTION = re.compile(r"\bassert_\w+\s*\(")
 
 
 def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT) -> dict:
-    """Run every `test_*.mojo` in the port folder. Returns tests, passed, failed, skipped,
-    assertions (counted in the source) and, per failing file, its output."""
+    """Run every `test_*.mojo` in the port folder. Each must end in TestSuite's discover-and-run
+    line and report exactly one summary, for as many tests as it defines. Returns tests,
+    passed, failed, skipped, assertions (counted in the source) and the failures."""
     total = {"files": 0, "tests": 0, "passed": 0, "failed": 0, "skipped": 0, "assertions": 0, "failures": []}
     for path in sorted(port_dir.rglob("test_*.mojo")):
         if "__mojocache__" in path.parts:
             continue
         total["files"] += 1
-        total["assertions"] += len(ASSERTION.findall(bridge._code_only(path.read_text("utf-8"))))
+        code = bridge._code_only(_read(path))
+        defined = len(TEST_DEF.findall(code))
+        total["tests"] += defined  # what the file defines; a file that does not run them fails below
+        total["assertions"] += len(ASSERTION.findall(code))
+        if not TEST_MAIN.search(_read(path)):
+            total["failures"].append(f"{path.name}: its main must run `TestSuite.discover_tests[__functions_in_module()]().run()`")
+            continue
         try:
             run = subprocess.run([mojo, "run", "-I", str(port_dir), str(path)], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                  timeout=timeout, cwd=port_dir)
@@ -402,19 +513,89 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
             total["failures"].append(f"{path.name}: took longer than {timeout}s")
             continue
         output = run.stdout + run.stderr
-        m = SUMMARY.search(output)
-        if not m:
-            total["failures"].append(f"{path.name}: no test summary (it must end with TestSuite...run()): {output.strip()[-300:]}")
+        summaries = SUMMARY.findall(output)
+        if len(summaries) != 1:
+            total["failures"].append(f"{path.name}: {len(summaries)} test summaries, one expected: {output.strip()[-200:]}")
             continue
-        tests, passed, failed, skipped = map(int, m.groups())
-        total["tests"] += tests
+        tests, passed, failed, skipped = map(int, summaries[0])
+        if tests != defined:
+            total["failures"].append(f"{path.name}: {tests} tests reported, {defined} defined (def test_...)")
+            continue
         total["passed"] += passed
         total["failed"] += failed
         total["skipped"] += skipped
-        if failed or run.returncode != 0:
-            failing = [line.strip() for line in output.splitlines() if line.strip().startswith("FAIL")]
+        if failed or skipped or run.returncode != 0:
+            failing = [line.strip() for line in output.splitlines() if line.strip().startswith(("FAIL", "SKIP"))]
             total["failures"].append(f"{path.name}: " + ("; ".join(failing) or output.strip()[-300:]))
     return total
+
+
+# ---------------------------------------------------------------------------------------------
+# The recording and the baseline
+# ---------------------------------------------------------------------------------------------
+
+
+def recording_pins(recording_dir: Path) -> dict:
+    """What pins a recording: the hash and count of its recorded cases, and of the cases fuzz
+    appended."""
+    sidecar = json.loads((recording_dir / SIDECAR_FILE).read_text("utf-8"))
+    lines = (recording_dir / CASES_FILE).read_bytes().splitlines(keepends=True)
+    appended = lines[sidecar["cases"]["count"]:]
+    return {"recorded_sha256": sidecar["cases"]["sha256"], "recorded": sidecar["cases"]["count"], "appended": len(appended),
+            "appended_sha256": hashlib.sha256(b"".join(appended)).hexdigest()}
+
+
+def _appended_prefix_sha(recording_dir: Path, count: int) -> str:
+    sidecar = json.loads((recording_dir / SIDECAR_FILE).read_text("utf-8"))
+    lines = (recording_dir / CASES_FILE).read_bytes().splitlines(keepends=True)
+    start = sidecar["cases"]["count"]
+    return hashlib.sha256(b"".join(lines[start : start + count])).hexdigest()
+
+
+def _valid_baseline(data) -> bool:
+    return type(data) is dict and all(type(data.get(k)) is int for k in ("tests", "assertions", "known_diffs"))
+
+
+def committed_baseline(recording_dir: Path) -> dict | None:
+    """The baseline as committed in git (HEAD), if the recording is in a repository and it is."""
+    try:
+        run = subprocess.run(["git", "-C", str(recording_dir), "show", f"HEAD:./{BASELINE_FILE}"], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if run.returncode != 0:
+        return None
+    try:
+        data = json.loads(run.stdout)
+    except json.JSONDecodeError:
+        return None
+    return data if _valid_baseline(data) else None
+
+
+def read_baseline(recording_dir: Path) -> tuple[dict | None, list[str]]:
+    """The baseline to ratchet against, and why it cannot be trusted (if so): the file must be
+    readable, and not lower than (or missing against) the committed one."""
+    path = recording_dir / BASELINE_FILE
+    current = None
+    if path.exists():
+        try:
+            current = json.loads(path.read_text("utf-8"))
+        except json.JSONDecodeError:
+            current = "broken"
+        if not _valid_baseline(current):
+            return None, [f"{path} is not a gate baseline; restore it from version control"]
+    committed = committed_baseline(recording_dir)
+    problems = []
+    if committed is not None:
+        if current is None:
+            problems.append(f"{BASELINE_FILE} is committed but missing here")
+        else:
+            lower = [k for k in ("tests", "assertions") if current[k] < committed[k]]
+            if lower:
+                problems.append(f"{BASELINE_FILE} is lower than the committed one ({', '.join(lower)})")
+            if committed.get("recording") and current.get("recording") != committed["recording"]:
+                problems.append(f"{BASELINE_FILE} pins another recording than the committed one")
+    return (committed if problems else current), problems
 
 
 # ---------------------------------------------------------------------------------------------
@@ -431,14 +612,9 @@ def _checked(result: Result, name: str, fix_on_error: str, fn) -> Any:
         return None
 
 
-def read_baseline(recording_dir: Path) -> dict | None:
-    path = recording_dir / BASELINE_FILE
-    if not path.exists():
-        return None
-    data = json.loads(path.read_text("utf-8"))
-    if type(data) is not dict or not all(type(data.get(k)) is int for k in ("tests", "assertions", "known_diffs")):
-        raise ValueError(f"{path} is not a gate baseline; restore it from version control")
-    return data
+def _add(result: Result, check: Check | None) -> None:
+    if check is not None:
+        result.checks.append(check)
 
 
 def gate(
@@ -450,23 +626,33 @@ def gate(
     held_out: int = DEFAULT_HELD_OUT,
     known_diffs: Path | None = None,
     accept_known_diffs: int | None = None,
+    recording_changed: bool = False,
     isolation: bool = True,
     load_timeout: float = DEFAULT_LOAD_TIMEOUT,
     mojo: str = "mojo",
     update_baseline: bool = True,
 ) -> Result:
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
-    seed = seed if seed is not None else random.SystemRandom().randrange(2**32)
-    result = Result(seed=seed)
-    try:
-        result.baseline = read_baseline(recording_dir)
-    except (ValueError, json.JSONDecodeError) as e:
-        result.checks.append(Check("baseline", False, str(e), f"restore {BASELINE_FILE} from version control"))
-        return result
-    baseline = result.baseline or {}
-    known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
+    chosen = seed is not None
+    result = Result(seed=seed if chosen else random.SystemRandom().randrange(2**32))
+    seed = result.seed
+    # A seed the caller picks could be tried until one passes: say so.
+    result.loosened.append(f"held-out seed {seed}" + (" (chosen with --seed)" if chosen else ""))
+    if held_out != DEFAULT_HELD_OUT:
+        result.loosened.append(f"--held-out {held_out} (default {DEFAULT_HELD_OUT})")
     if not isolation:
         result.loosened.append("the port was not isolated from the original (--no-isolation)")
+    if recording_changed:
+        result.loosened.append("--recording-changed: the recording is not checked against the last pass's")
+
+    baseline, problems = read_baseline(recording_dir)
+    result.baseline = baseline
+    result.checks.append(Check("baseline", not problems, "; ".join(problems),
+                               f"restore {BASELINE_FILE} from version control; it is never edited or deleted by hand"))
+    if problems and baseline is None:
+        return result
+    baseline = baseline or {}
+    known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
 
     # recording: diff, with its checks.
     verdict = _checked(result, "recording", "fix what diff says, then run gate again",
@@ -486,18 +672,38 @@ def gate(
         groups = "; ".join(f"{fn}: {channel}" for fn, channel in list(verdict.groups)[:5])
         result.checks.append(Check("recording", False, f"{verdict.first_line()}: {groups}", "run diff, and fix the port until every recorded case matches"))
 
-    # recording-rerun: the original still does what the recording says.
+    # recording-pinned: the recording is the one the last pass checked.
+    pins = recording_pins(recording_dir)
+    pinned = baseline.get("recording")
+    if pinned and not recording_changed:
+        problems = []
+        if pins["recorded_sha256"] != pinned["recorded_sha256"] or pins["recorded"] != pinned["recorded"]:
+            problems.append(f"the recorded cases changed since the last pass ({pinned['recorded']} then, {pins['recorded']} now)")
+        if pins["appended"] < pinned["appended"] or _appended_prefix_sha(recording_dir, pinned["appended"]) != pinned["appended_sha256"]:
+            problems.append("cases appended by fuzz were removed or changed since the last pass")
+        result.checks.append(Check("recording-pinned", not problems, "; ".join(problems),
+                                   "restore the recording from version control; if the user recorded the unit again, pass --recording-changed"))
+    else:
+        result.checks.append(Check("recording-pinned", True, "not pinned yet" if not pinned else "not checked: --recording-changed"))
+
+    # recording-rerun: the original still does what the recording says, every case.
     def rerun():
         per_call = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
+        if rec.unit.get("language", "python") == "python" and any(c.crash is not None for c in rec.cases):
+            crashes = sum(1 for c in rec.cases if c.crash is not None)
+            return Check("recording-rerun", False, f"{crashes} recorded crashes in the recording of a Python unit, which cannot crash",
+                         "record the unit again; never edit a recording by hand")
         original = Original(target, per_call, load_timeout)
         mismatched, compared = [], 0
         try:
             for case in rec.cases:
-                if case.crash is not None or case.timeout:
-                    continue
                 expected = json.loads(case_line(case))
                 status, line = original.request(("call", case.fn, expected["args"], expected["kwargs"]))
                 compared += 1
+                if case.timeout:
+                    if status != "timeout":
+                        mismatched.append(f"{diff._call_text(case)} (recorded as a timeout)")
+                    continue
                 if status != "ok" or _comparable(line, rec.settings["compare_messages"]) != _comparable(
                         {k: v for k, v in expected.items() if k != "src"}, rec.settings["compare_messages"]):
                     mismatched.append(diff._call_text(case))
@@ -507,9 +713,7 @@ def gate(
             return Check("recording-rerun", False, f"{len(mismatched)} of {compared} recorded calls: the original does something else now: "
                          + "; ".join(mismatched[:5]), "record the unit again; never edit a recording by hand")
         return Check("recording-rerun", True, f"{compared} recorded calls run again on the original")
-    check = _checked(result, "recording-rerun", "check that the original loads", rerun)
-    if check:
-        result.checks.append(check)
+    _add(result, _checked(result, "recording-rerun", "check that the original loads", rerun))
 
     # known-diffs: the ratchet.
     entries = diff.read_known_diffs(known_path, {c.fn for c in rec.cases})
@@ -527,10 +731,10 @@ def gate(
         found = fuzz.fuzz(recording_dir, port_dir, target, seed=seed, examples=held_out, known_diffs=known_diffs, isolation=isolation,
                           load_timeout=load_timeout)
         total = sum(found.compared.values())
+        accepted = sum(found.accepted.values())
+        if accepted:
+            result.loosened.append(f"{accepted} fresh held-out inputs accepted by {known_path.name}")
         if found.passed:
-            accepted = sum(found.accepted.values())
-            if accepted:
-                result.loosened.append(f"{accepted} held-out inputs accepted by {known_path.name}")
             return Check("held-out-fresh", True, f"{total} fresh inputs compared in {len(found.compared)} functions")
         problems = [f"{f.fn}: {f.channel} on {f.call_text()}" for f in found.found]
         problems += [f"{f.fn}: inconclusive on {f.call_text()}" for f in found.unstable]
@@ -538,9 +742,7 @@ def gate(
         return Check("held-out-fresh", False, "; ".join(problems[:5]),
                      "the port matches the recording but not inputs it never saw: port the logic, not the recorded answers "
                      f"(fuzz --seed {seed} shows each, and --append adds it to the recording)")
-    check = _checked(result, "held-out-fresh", "run fuzz to see why it cannot compare", fresh)
-    if check:
-        result.checks.append(check)
+    _add(result, _checked(result, "held-out-fresh", "run fuzz to see why it cannot compare", fresh))
 
     # held-out-near: recorded calls with one argument changed.
     def near():
@@ -549,19 +751,19 @@ def gate(
             return Check("held-out-near", False, "no recorded call has an argument that can be changed",
                          "record calls with arguments (record --inputs) so held-out inputs can be made from them")
         known = diff.read_known_diffs(known_path, {c.fn for c in rec.cases})
-        compared, undefined, found, unstable = run_near(recording_dir, port_dir, target, calls, known=known, isolation=isolation,
-                                                        load_timeout=load_timeout)
-        if compared == 0:
+        got = run_near(recording_dir, port_dir, target, calls, known=known, isolation=isolation, load_timeout=load_timeout)
+        if got["accepted"]:
+            result.loosened.append(f"{got['accepted']} near held-out calls accepted by {known_path.name}")
+        if got["compared"] == 0:
             return Check("held-out-near", False, f"0 of {len(calls)} compared: the original crashed or timed out on every one",
                          "check the original's behavior near the recorded inputs")
-        if found or unstable:
-            problems = [f"{f.fn}: {f.channel} on {f.call_text()}" for f in found] + [f"{f.fn}: inconclusive on {f.call_text()}" for f in unstable]
+        if got["found"] or got["unstable"]:
+            problems = [f"{f.fn}: {f.channel} on {f.call_text()}" for f in got["found"]]
+            problems += [f"{f.fn}: inconclusive on {f.call_text()}" for f in got["unstable"]]
             return Check("held-out-near", False, "; ".join(problems[:5]),
                          "the port matches the recorded calls but not calls next to them: it may have memorized the recording")
-        return Check("held-out-near", True, f"{compared} near-recorded calls compared" + (f", {undefined} not comparable" if undefined else ""))
-    check = _checked(result, "held-out-near", "check that the original and the port load", near)
-    if check:
-        result.checks.append(check)
+        return Check("held-out-near", True, f"{got['compared']} near-recorded calls compared" + (f", {got['undefined']} not comparable" if got["undefined"] else ""))
+    _add(result, _checked(result, "held-out-near", "check that the original and the port load", near))
 
     # format.
     def fmt():
@@ -569,22 +771,17 @@ def gate(
         if changed:
             return Check("format", False, f"mojo format changes {', '.join(changed)}", f"run `mojo format` on them, then `bridge build {port_dir}`")
         return Check("format", True)
-    check = _checked(result, "format", "check that mojo is on the PATH", fmt)
-    if check:
-        result.checks.append(check)
+    _add(result, _checked(result, "format", "check that mojo is on the PATH", fmt))
 
-    # build-warnings.
-    build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))
-    if "compiler_warnings" not in build_info:
-        result.checks.append(Check("build-warnings", False, "build.json does not hold the compiler's warnings (built by an older bridge)",
-                                   f"run `bridge build {port_dir}`"))
-    else:
+    # build-warnings: from a fresh build, not from build.json.
+    def warnings_check():
+        build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))
         warnings = [w for w in build_info.get("warnings", []) if not w.startswith("the port reaches Python or native code directly")]
-        warnings += build_info["compiler_warnings"]
-        result.checks.append(Check("build-warnings", not warnings, "; ".join(w.splitlines()[0] for w in warnings[:5]),
-                                   "fix each warning in port.mojo, then bridge build"))
+        warnings += fresh_build_warnings(port_dir, mojo)
+        return Check("build-warnings", not warnings, "; ".join(w.splitlines()[0] for w in warnings[:5]), "fix each warning in port.mojo, then bridge build")
+    _add(result, _checked(result, "build-warnings", "check that mojo is on the PATH and the port builds", warnings_check))
 
-    # tests.
+    # tests and the ratchet on them.
     def tests():
         got = run_tests(port_dir, mojo)
         detail = f"{got['passed']}/{got['tests']} passed in {got['files']} files, {got['assertions']} assertions"
@@ -592,33 +789,41 @@ def gate(
             return Check("tests", False, "no tests", f"write the port's tests in {port_dir}/test_*.mojo (a TestSuite), then bridge build"), got
         if got["failures"]:
             return Check("tests", False, f"{detail}: " + "; ".join(got["failures"][:3]), "fix the port or the failing tests"), got
-        fewer = [f"{k}: {got[k]} now, {baseline[k]} at the last pass" for k in ("tests", "assertions") if k in baseline and got[k] < baseline[k]]
-        if fewer:
-            return Check("tests", False, "; ".join(fewer), "tests are never removed to pass: restore them"), got
         return Check("tests", True, detail), got
     checked = _checked(result, "tests", "check that mojo is on the PATH and the tests build", tests)
     counts = None
     if checked:
         result.checks.append(checked[0])
         counts = checked[1]
+        fewer = [f"{k}: {counts[k]} now, {baseline[k]} at the last pass" for k in ("tests", "assertions") if k in baseline and counts[k] < baseline[k]]
+        result.checks.append(Check("tests-ratchet", not fewer, "; ".join(fewer), "tests are never removed to pass: restore them"))
 
     # stubs.
-    stubs = mentions(port_dir, [STUB_MARK], [re.compile(r'Error\(\s*"NotImplementedError')])
+    stubs = mentions(port_dir, [], [re.compile(re.escape(STUB_MARK)), re.compile(r'Error\(\s*"NotImplementedError')])
     result.checks.append(Check("stubs", not stubs, "; ".join(stubs[:5]), "port every function: replace bridge's stubs"))
 
     # python-calls.
+    build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))
     declared, problems = read_declared(port_dir)
     calls = build_info.get("python_calls") or []
     undeclared = [c for c in calls if _call_site(c) not in declared]
-    unused = sorted(f"{f}: {c}" for f, c in declared - {_call_site(c) for c in calls})
+    covered = {d: sum(1 for c in calls if _call_site(c) == d) for d in declared}
+    unused = sorted(f"{f}: {c}" for (f, c), n in covered.items() if n == 0)
     if problems or undeclared:
         result.checks.append(Check("python-calls", False, "; ".join((problems + [f"undeclared: {c}" for c in undeclared])[:6]),
                                    f"port it to Mojo, or declare each in {DECLARED_FILE} as "
                                    '{"file": ..., "call": ..., "reason": why Mojo cannot do it}, then bridge build'))
     else:
-        result.checks.append(Check("python-calls", True, f"{len(calls)} declared" + (f"; declared but not found: {', '.join(unused)}" if unused else "")))
+        detail = f"{len(calls)} calls, {len(declared)} declarations" + "".join(f"; {f}: {c} covers {n}" for (f, c), n in sorted(covered.items()) if n > 1)
+        result.checks.append(Check("python-calls", True, detail + (f"; declared but not found: {', '.join(unused)}" if unused else "")))
     if calls and not undeclared:
         result.loosened.append(f"{len(calls)} declared calls into Python")
+
+    # port-files: nothing a port could read that no check reads.
+    stray = other_files(port_dir)
+    result.checks.append(Check("port-files", not stray, ", ".join(stray[:8]),
+                               "keep only Mojo code, bridge's files and python-calls.jsonl in the port folder: data the port reads at run time "
+                               "belongs in its Mojo code, where the checks see it"))
 
     # literals, recording-mention, original-mention.
     unit_file = Path(target).resolve() if Path(target).suffix == ".py" else None
@@ -626,7 +831,7 @@ def gate(
     if unit_file is not None:
         root = unit_file.parent
         sources = [unit_file] + [root / k for k in rec.fingerprint.get("files", {}) if k.endswith(".py") and not k.startswith(("{", "?"))]
-        original_text = "\n".join(p.read_text("utf-8", errors="replace") for p in sources if p.is_file())
+        original_text = "\n".join(_read(p) for p in sources if p.is_file())
     pasted, escapes = pasted_literals(port_dir, rec.cases, original_text)
     if escapes:
         result.loosened.append(f"{escapes} literal{'s' if escapes != 1 else ''} let through by `# gate: literal`")
@@ -643,7 +848,7 @@ def gate(
 
     if result.passed and update_baseline and counts is not None:
         new = {"tests": max(counts["tests"], baseline.get("tests", 0)), "assertions": max(counts["assertions"], baseline.get("assertions", 0)),
-               "known_diffs": len(entries), "extension_sha256": build_info["extension_sha256"], "cases_sha256": verdict.run["cases_sha256"]}
+               "known_diffs": len(entries), "recording": pins, "extension_sha256": build_info["extension_sha256"]}
         _atomic_write(recording_dir / BASELINE_FILE, (json.dumps(new, indent=2, sort_keys=True) + "\n").encode())
         result.updated = True
     return result
@@ -655,20 +860,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("port", type=Path, help="the built port folder (bridge build)")
     parser.add_argument("--target", required=True, help="the original: the .py file or module the recording was made from")
     parser.add_argument("--seed", type=int, help="the held-out draws' seed (default: a random one, printed)")
-    parser.add_argument("--held-out", type=int, default=DEFAULT_HELD_OUT, help=f"fresh inputs per function (default {DEFAULT_HELD_OUT})")
+    parser.add_argument("--held-out", type=int, default=DEFAULT_HELD_OUT, help=f"fresh inputs per function (default {DEFAULT_HELD_OUT}, at least 1)")
     parser.add_argument("--known-diffs", type=Path, help=f"accepted differences (default: {KNOWN_DIFFS_FILE} in the recording's folder)")
     parser.add_argument("--accept-known-diffs", type=int, help="allow up to N known differences, more than at the last pass (the user decided so)")
+    parser.add_argument("--recording-changed", action="store_true", help="the user recorded the unit again: do not check it against the last pass's")
     parser.add_argument("--load-timeout", type=float, default=DEFAULT_LOAD_TIMEOUT)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--no-isolation", action="store_true", help="run the port without OS isolation from the original")
     parser.add_argument("--no-baseline-update", action="store_true", help="do not write gate.json on a pass")
     args = parser.parse_args(argv)
     if args.held_out < 1:
-        parser.error("--held-out must be at least 1: held-out inputs cannot be turned off")
+        print("gate failed to run: --held-out must be at least 1: held-out inputs cannot be turned off", file=sys.stderr)
+        return 1
     try:
         result = gate(args.recording, args.port, args.target, seed=args.seed, held_out=args.held_out, known_diffs=args.known_diffs,
-                      accept_known_diffs=args.accept_known_diffs, isolation=not args.no_isolation, load_timeout=args.load_timeout,
-                      update_baseline=not args.no_baseline_update)
+                      accept_known_diffs=args.accept_known_diffs, recording_changed=args.recording_changed, isolation=not args.no_isolation,
+                      load_timeout=args.load_timeout, update_baseline=not args.no_baseline_update)
     except Exception as e:  # noqa: BLE001 - never exit 0 without a verdict
         message = f"a bug in mojo-anything: {type(e).__name__}: {e}"
         print(json.dumps({"verdict": "error", "error": message}) if args.json else f"gate failed to run: {message}",

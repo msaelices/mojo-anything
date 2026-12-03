@@ -2,9 +2,10 @@
 
 
 def add(a: Int, b: Int) raises -> Int:
-    if (b > 0 and a > Int.MAX - b) or (b < 0 and a < Int.MIN - b):
+    var total = a + b  # wraps on overflow: the sign tells
+    if (a > 0 and b > 0 and total < 0) or (a < 0 and b < 0 and total >= 0):
         raise Error("OverflowError: the sum does not fit in 64 bits")
-    return a + b
+    return total
 
 
 def greet(name: String) raises:
