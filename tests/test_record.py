@@ -79,7 +79,7 @@ def test_unhinted_numbers_get_ints_too(tmp_path):
 
 def test_unrecordable_functions_are_left_out_with_a_reason(tmp_path):
     everything_but_failing = ["numbers", "total", "apply", "home", "now", "memo", "remember", "_private", "pick_separator", "add"]
-    report, rec = run(tmp_path, functions=everything_but_failing)
+    report, rec = run(tmp_path, functions=everything_but_failing, require_named=False)
     reasons = report.skipped
     assert reasons["numbers"] == "is a generator"
     assert reasons["total"] == "takes *values"
@@ -127,7 +127,7 @@ def test_inputs_for_unknown_function_fail(tmp_path):
     inputs = tmp_path / "inputs.jsonl"
     inputs.write_text(json.dumps({"fn": "numbers", "args": [3]}) + "\n")
     with pytest.raises(RecordFailed, match="numbers is a generator"):
-        run(tmp_path, functions=["slugify", "numbers"], inputs=inputs)
+        run(tmp_path, functions=["slugify", "numbers"], inputs=inputs, require_named=False)
 
 
 def test_fingerprint_covers_the_import_closure(tmp_path):
@@ -196,20 +196,55 @@ def traps(tmp_path, *functions, **kw):
 @pytest.mark.parametrize(
     ("fn", "reason"),
     [
-        ("home_via_name", "environment"),
-        ("env_via_helper", "environment (through _helper_env)"),
+        ("home_via_name", "environment (environ)"),
+        ("env_via_helper", "environment (os.environ) (through _helper_env)"),
+        ("env_via_sibling", "environment (os.environ) (through home)"),
+        ("env_via_cached_helper", "environment (os.environ) (through _cached_home)"),
+        ("year", "clock or random (datetime.now)"),
+        ("today_text", "clock or random (date.today)"),
+        ("where", "environment (os.getcwd)"),
+        ("tilde", "environment (os.path.expanduser)"),
+        ("clock_via_name", "clock or random (time)"),
+        ("clock_via_helper", "--pin-clock is not available yet (through _helper_clock)"),
     ],
 )
 def test_statically_detected_traps(tmp_path, fn, reason):
-    report, _ = traps(tmp_path, fn, "same")
+    report, _ = record_leaving_out(tmp_path, fn, 12)
     assert reason in report.skipped[fn]
 
 
-@pytest.mark.parametrize("fn", ["clock_via_name", "clock_via_helper", "via_method", "via_count"])
-def test_order_or_time_dependent_functions_are_left_out_by_the_double_run(tmp_path, fn):
-    report, rec = traps(tmp_path, fn, "same")
+@pytest.mark.parametrize("fn", ["via_method", "via_count", "toggle"])
+@pytest.mark.parametrize("count", [12, 17])
+def test_order_or_time_dependent_functions_are_left_out_by_the_double_run(tmp_path, fn, count):
+    report, rec = record_leaving_out(tmp_path, fn, count)
     assert "different results" in report.skipped[fn]
     assert fn not in {c.fn for c in rec.cases}
+
+
+def record_leaving_out(tmp_path, fn, count):
+    """Record `fn` along with `same`, letting `fn` be left out (the CLI always refuses that)."""
+    report = record(TRAPS, tmp_path / "traps", functions=[fn, "same"], count=count, require_named=False)
+    return report, read_recording(tmp_path / "traps")
+
+
+def test_named_function_that_is_left_out_fails(tmp_path):
+    with pytest.raises(RecordFailed, match="cannot record the functions asked for: home_via_name reads the environment"):
+        traps(tmp_path, "home_via_name")
+
+
+def test_sleeping_is_not_reading_the_clock(tmp_path):
+    report, rec = traps(tmp_path, "naps", count=4)
+    assert report.per_fn["naps"]["ok"] == 4
+
+
+def test_call_close_to_the_timeout_gets_its_own_reason(tmp_path):
+    report = record(TRAPS, tmp_path / "t", functions=["slowish", "same"], count=4, timeout=0.4, require_named=False)
+    assert "close to --timeout" in report.skipped["slowish"]
+
+
+def test_function_that_always_times_out_fails(tmp_path):
+    with pytest.raises(RecordFailed, match="every call to warm timed out"):
+        traps(tmp_path, "warm", count=3, timeout=0.5)
 
 
 def test_recorder_failure_is_not_recorded_as_a_crash(tmp_path):

@@ -12,6 +12,7 @@ import argparse
 import json
 import multiprocessing
 import os
+import random
 import re
 import signal
 import sys
@@ -164,25 +165,33 @@ def _comparable(line: dict, compare_messages: bool) -> str:
     return json.dumps(key, sort_keys=True)
 
 
-def _run_pass(original: Original, calls: list[dict], order: list[int]) -> dict[int, dict]:
-    """Run the calls in the given order; return a case line per call index."""
-    lines = {}
+def _run_pass(original: Original, calls: list[dict], order: list[int]) -> dict[int, list[dict]]:
+    """Run the calls in the given order (an index may repeat); return the case lines per index."""
+    lines: dict[int, list[dict]] = defaultdict(list)
     for index in order:
-        call = calls[index]
-        status, answer = original.request(("call", call["fn"], call["args"], call["kwargs"]))
-        # A call that did not finish leaves no arguments to read back: `args_after` repeats the
-        # input and `diff` does not compare it for timeouts and crashes.
-        base = {"fn": call["fn"], "args": call["args"], "kwargs": call["kwargs"], "stdout": "",
-                "args_after": call["args"], "kwargs_after": call["kwargs"]}
-        if status == "timeout":
-            lines[index] = {**base, "timeout": True}
-        elif status == "crash":
-            lines[index] = {**base, "crash": answer}
-        elif status == "error":
-            raise RecordFailed(f"the recorder failed on {call['fn']}; this is a bug in mojo-anything, not behavior of the original:\n{answer}")
-        else:
-            lines[index] = answer
+        lines[index].append(_run_one(original, calls[index]))
     return lines
+
+
+def _run_one(original: Original, call: dict) -> dict:
+    status, answer = original.request(("call", call["fn"], call["args"], call["kwargs"]))
+    # A call that did not finish leaves no arguments to read back: `args_after` repeats the
+    # input and `diff` does not compare it for timeouts and crashes.
+    base = {"fn": call["fn"], "args": call["args"], "kwargs": call["kwargs"], "stdout": "",
+            "args_after": call["args"], "kwargs_after": call["kwargs"]}
+    if status == "timeout":
+        return {**base, "timeout": True}
+    if status == "crash":
+        return {**base, "crash": answer}
+    if status == "error":
+        raise RecordFailed(f"the recorder failed on {call['fn']}; this is a bug in mojo-anything, not behavior of the original:\n{answer}")
+    return answer
+
+
+def _require_named(functions: list[str] | None, skipped: dict[str, str]) -> None:
+    lost = {fn: skipped[fn] for fn in functions or [] if fn in skipped}
+    if lost:
+        raise RecordFailed("cannot record the functions asked for: " + "; ".join(f"{fn} {why}" for fn, why in lost.items()))
 
 
 def _fingerprint_of(original: Original) -> dict:
@@ -205,12 +214,14 @@ def record(
     compare_messages: bool = False,
     float_tolerance: float | None = None,
     allow_large_tolerance: bool = False,
+    require_named: bool = True,
 ) -> Report:
     """Record the unit into `out`. Raises `RecordFailed` instead of writing a partial recording.
 
     Every call runs twice, in two fresh processes, in opposite orders. A function whose results
     differ between the runs depends on the clock, random, the environment or state left by
-    earlier calls; it is left out with that reason.
+    earlier calls; it is left out with that reason. A function named in `functions` that is left
+    out makes the recording fail, unless `require_named` is false.
     """
     if float_tolerance is not None:
         if not (float_tolerance > 0):
@@ -237,20 +248,33 @@ def record(
                     reason = plan["skipped"].get(call["fn"], "is not an exported function of the unit")
                     raise RecordFailed(f"{inputs}: {call['fn']} {reason}")
                 calls.append({**call, "src": "inputs"})
+            _require_named(functions if require_named else None, report.skipped)
             if not calls:
                 raise RecordFailed(f"nothing to record in {target}: " + ("; ".join(f"{k} {v}" for k, v in plan["skipped"].items()) or "no exported functions"))
 
+            # The second run shuffles the order and makes each call twice in a row, so state left
+            # by earlier calls shows up whether its effect depends on order, on count or on both.
+            order = list(range(len(calls)))
+            random.Random(seed).shuffle(order)
             forward = _run_pass(first, calls, list(range(len(calls))))
-            backward = _run_pass(second, calls, list(reversed(range(len(calls)))))
+            again = _run_pass(second, calls, [i for i in order for _ in (0, 1)])
             # Modules imported lazily, inside a call, are only known after the calls ran.
             for original in (first, second):
                 fingerprint["files"].update(_fingerprint_of(original)["files"])
             fingerprint["files"] = dict(sorted(fingerprint["files"].items()))
 
-            unstable = sorted({calls[i]["fn"] for i in forward if _comparable(forward[i], compare_messages) != _comparable(backward[i], compare_messages)})
-            for fn in unstable:
+            slow, changing = set(), set()
+            for i, runs in forward.items():
+                seen = {_comparable(line, compare_messages) for line in runs + again[i]}
+                if len(seen) > 1:
+                    timed_out = ["timeout" in line for line in runs + again[i]]
+                    (slow if any(timed_out) else changing).add(calls[i]["fn"])
+            for fn in sorted(slow):
+                report.skipped[fn] = f"finishes in some runs and times out in others: it takes close to --timeout ({timeout}s); raise it"
+            for fn in sorted(changing - slow):
                 report.skipped[fn] = ("gives different results when the same call runs again or after other calls: "
                                       "it reads the clock, random, the environment or state left by earlier calls")
+            unstable = sorted(slow | changing)
             if any(c["src"] == "inputs" and c["fn"] in unstable for c in calls):
                 raise RecordFailed(f"{inputs}: " + ", ".join(sorted({c['fn'] for c in calls if c['src'] == 'inputs' and c['fn'] in unstable})) + " " + report.skipped[unstable[0]])
 
@@ -258,7 +282,7 @@ def record(
             for index, call in enumerate(calls):
                 if call["fn"] in unstable:
                     continue
-                line = forward[index]
+                line = forward[index][0]
                 if "dropped" in line:
                     dropped.append(f"{call['fn']}{tuple(call['args'])}: {line['dropped']}")
                     continue
@@ -278,6 +302,14 @@ def record(
             if len(cases) != expected:
                 raise RecordFailed(f"recorded {len(cases)} of {expected} calls; nothing was written")
 
+            _require_named(functions if require_named else None, report.skipped)
+            for fn, counts in report.per_fn.items():
+                if counts["timeout"] == sum(counts.values()):
+                    raise RecordFailed(f"every call to {fn} timed out: the recording would hold no behavior. Raise --timeout, or check what it does on first use")
+
+            places = [p for p in (os.path.expanduser("~"), os.getcwd()) if len(p) > 4]
+            if any(place in text for case in cases for text in _case_strings(case) for place in places):
+                raise RecordFailed("a recorded case contains your home or working directory: the function reads the environment; nothing was written")
             secrets = _secrets()
             if secrets and any(secret in text for case in cases for text in _case_strings(case) for secret in secrets):
                 raise RecordFailed("a recorded case contains the value of a secret-named environment variable; nothing was written. Unset it or record with test credentials")

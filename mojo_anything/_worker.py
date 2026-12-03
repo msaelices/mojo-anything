@@ -54,7 +54,14 @@ def _portable(path: Path, root: Path) -> str:
     prefix = Path(sys.prefix).resolve()
     if path.is_relative_to(prefix):
         return "{python}/" + str(path.relative_to(prefix))
-    return os.path.relpath(path, root)
+    if path.is_relative_to(root):
+        return str(path.relative_to(root))
+    # Elsewhere on the import path: name it by its import location, never by where it is.
+    entries = sorted((Path(e or ".").resolve() for e in sys.path), key=lambda e: len(e.parts), reverse=True)
+    for entry in entries:
+        if path.is_relative_to(entry):
+            return "{import}/" + str(path.relative_to(entry))
+    return "{elsewhere}/" + path.name
 
 
 def fingerprint(module, before: set[str]) -> dict:

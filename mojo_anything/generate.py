@@ -10,6 +10,7 @@ import copy
 import inspect
 import os
 import random
+import sys
 import textwrap
 import types
 import typing
@@ -207,18 +208,21 @@ class Generator:
 # Functions
 # ---------------------------------------------------------------------------------------------
 
-CLOCK_AND_RANDOM = {"time", "random", "datetime", "uuid", "secrets"}
-
-
-ENV_READERS = {"getenv", "getenvb", "environ", "environb"}
+CLOCK_AND_RANDOM = {"time", "random", "datetime", "uuid", "secrets", "_random", "_datetime"}
+# Reading these is not reading the clock or random.
+CLOCK_HARMLESS = {"sleep", "struct_time", "timedelta", "timezone", "tzinfo", "MINYEAR", "MAXYEAR"}
+# Class methods of datetime's classes that read the clock.
+CLOCK_METHODS = {"now", "today", "utcnow", "fromtimestamp", "utcfromtimestamp"}
+ENV_READERS = {"getenv", "getenvb", "environ", "environb", "getcwd", "getcwdb", "getlogin", "getpid", "uname"}
 
 
 def check_recordable(fn, module) -> None:
     """Raise `Unrecordable` for a function whose behavior a recording cannot capture.
 
-    The body is checked statically, together with the module's own functions it calls. This
-    catches what a recording cannot see at all (the environment); state and the clock are also
-    caught by `record` running every call twice in opposite orders.
+    The body is checked statically, together with the project's own functions it calls (in this
+    module or a sibling one, cached ones included). This catches what a recording cannot see at
+    all (the environment, a clock that does not change during the run); state and the clock are
+    also caught by `record` running every call again in another order.
     """
     if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
         raise Unrecordable("is a generator")
@@ -228,14 +232,42 @@ def check_recordable(fn, module) -> None:
     for p in sig.parameters.values():
         if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
             raise Unrecordable(f"takes *{p.name}" if p.kind == p.VAR_POSITIONAL else f"takes **{p.name}")
-    _check_body(fn, module, mutated_module_names(module), set(), top=True)
+    _check_body(fn, module, set(), top=True)
 
 
-def _check_body(fn, module, mutable_globals: set[str], seen: set, top: bool) -> None:
+def _is_project_code(module) -> bool:
+    """A module of the project being recorded, as opposed to Python or an installed package."""
+    file = getattr(module, "__file__", None)
+    if not file:
+        return False
+    path = os.path.realpath(file)
+    return not any(path.startswith(os.path.realpath(p) + os.sep) for p in {sys.base_prefix, sys.prefix})
+
+
+def _clock_reason(name: str, value, attr: str | None) -> str | None:
+    """Why `name` (or `name.attr`) reads the clock or random, or None."""
+    if inspect.ismodule(value) and value.__name__ in CLOCK_AND_RANDOM:
+        if attr in CLOCK_HARMLESS:
+            return None
+        return f"{name}.{attr}" if attr else name
+    owner = getattr(value, "__module__", None)
+    if owner in CLOCK_AND_RANDOM:
+        if isinstance(value, type):  # datetime, date: only their clock-reading constructors
+            return f"{name}.{attr}" if attr in CLOCK_METHODS else None
+        if getattr(value, "__name__", name) in CLOCK_HARMLESS:
+            return None
+        return name
+    if isinstance(value, random.Random):
+        return name
+    return None
+
+
+def _check_body(fn, module, seen: set, top: bool) -> None:
+    fn = inspect.unwrap(fn)
     if fn in seen:
         return
     seen.add(fn)
-    where = "" if top else f" (through {fn.__name__})"
+    where = "" if top else f" (through {fn.__qualname__})"
     sig = inspect.signature(fn)
     for p in sig.parameters.values():
         if p.default is not inspect.Parameter.empty and isinstance(p.default, (list, dict, set, bytearray)):
@@ -245,28 +277,72 @@ def _check_body(fn, module, mutable_globals: set[str], seen: set, top: bool) -> 
     except (OSError, TypeError, SyntaxError):
         raise Unrecordable(f"has no readable source{where}") from None
     params = set(sig.parameters)
-    names = vars(module)
+    names = {**vars(module), **_local_imports(tree)}
+    mutable_globals = mutated_module_names(module)
     for node in ast.walk(tree):
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             raise Unrecordable(f"assigns module state ({', '.join(node.names)}){where}")
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in params:
             raise Unrecordable(f"calls its parameter {node.func.id} (a callback){where}")
-        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id not in params:
             base = node.value.id
             value = names.get(base)
             if value is os and node.attr in ENV_READERS:
-                raise Unrecordable(f"reads the environment{where}")
-            if base in CLOCK_AND_RANDOM and inspect.ismodule(value):
-                raise Unrecordable(f"reads the clock or random ({base}.{node.attr}); --pin-clock is not available yet{where}")
+                raise Unrecordable(f"reads the environment (os.{node.attr}){where}")
+            if value is os.path and node.attr in ("expanduser", "expandvars", "abspath", "realpath"):
+                raise Unrecordable(f"reads the environment (os.path.{node.attr}){where}")
+            reason = _clock_reason(base, value, node.attr)
+            if reason:
+                raise Unrecordable(f"reads the clock or random ({reason}); --pin-clock is not available yet{where}")
+            # A function of a sibling module of the project: `helpers.clean(...)`.
+            member = getattr(value, node.attr, None) if inspect.ismodule(value) and _is_project_code(value) else None
+            if member is not None:
+                _follow(member, fn, seen)
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute) and node.value.attr == "path"
+                and isinstance(node.value.value, ast.Name) and names.get(node.value.value.id) is os
+                and node.attr in ("expanduser", "expandvars", "abspath", "realpath")):
+            raise Unrecordable(f"reads the environment (os.path.{node.attr}){where}")
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in params:
             value = names.get(node.id)
-            if value is os.environ or value is getattr(os, "environb", None) or value is os.getenv:
+            if value is os.environ or value is getattr(os, "environb", None) or value in (os.getenv, os.getcwd, os.path.expanduser):
                 raise Unrecordable(f"reads the environment ({node.id}){where}")
+            if not isinstance(value, type) and not inspect.ismodule(value):
+                reason = _clock_reason(node.id, value, None)
+                if reason:
+                    raise Unrecordable(f"reads the clock or random ({reason}); --pin-clock is not available yet{where}")
             if node.id in mutable_globals:
                 raise Unrecordable(f"reads mutable module state ({node.id}){where}")
-            # Follow calls into the module's own functions.
-            if inspect.isfunction(value) and value.__module__ == module.__name__ and value is not fn:
-                _check_body(value, module, mutable_globals, seen, top=False)
+            _follow(value, fn, seen)
+
+
+def _follow(value, fn, seen: set) -> None:
+    """Check the body of a function of the project (this module or a sibling), unwrapping caches."""
+    target = inspect.unwrap(value) if callable(value) and hasattr(value, "__wrapped__") else value
+    if inspect.isfunction(target) and target is not fn:
+        owner = sys.modules.get(target.__module__)
+        if owner is not None and _is_project_code(owner):
+            _check_body(target, owner, seen, top=False)
+
+
+def _local_imports(tree: ast.AST) -> dict:
+    """Names bound by `import` statements inside a function body, resolved."""
+    import importlib
+
+    names = {}
+    for node in ast.walk(tree):
+        try:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    module = importlib.import_module(alias.name)
+                    names[alias.asname or alias.name.split(".")[0]] = module if alias.asname else importlib.import_module(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                module = importlib.import_module(node.module)
+                for alias in node.names:
+                    if hasattr(module, alias.name):
+                        names[alias.asname or alias.name] = getattr(module, alias.name)
+        except ImportError:
+            continue
+    return names
 
 
 MUTATING_METHODS = {"append", "extend", "insert", "remove", "pop", "clear", "update", "setdefault", "add", "discard", "popitem", "sort", "reverse"}

@@ -42,21 +42,26 @@ is what exposes float-only ports. Anything else gets a mix of types (`int(s)`, `
 ## What it leaves out, and why
 
 A function whose behavior a recording cannot capture is left out and listed with its reason. The
-body is checked, together with the module's own functions it calls:
+body is checked, together with the project's own functions it calls (in the unit or a sibling
+module, through `functools.cache` and `lru_cache` too), and names imported inside the body:
 
 - generators, async functions, `*args` or `**kwargs`;
 - a parameter that is called (a callback), or typed `Callable`;
-- reading the environment (`os.environ`, `os.getenv`, also imported by name), the clock or random
-  through their modules (`time.time()`, `random.random()`, ...) — `--pin-clock` will come later;
+- reading the environment: `os.environ`, `os.getenv` (also imported by name), `os.getcwd`,
+  `os.path.expanduser` and the like;
+- reading the clock or random: anything from `time` (except `sleep`), `random`, `uuid`, `secrets`,
+  and `datetime.now()`, `date.today()` and their kin — `--pin-clock` will come later;
 - module state that changes after import: a name some function in the module rebinds through
   `global`, assigns into or mutates with `append`, `update` and the like. A module-level table
   that is only read is fine;
 - a mutable default argument.
 
-Then **every call runs twice**, in two fresh processes, in opposite orders. A function whose
-results differ between the runs reads something besides its arguments (`from time import time`,
-an object or counter kept at module level, a cache) and is left out too. A timeout that happens
-in only one of the runs counts as a difference.
+Then **every call runs again** in a second fresh process, in a shuffled order and twice in a row.
+A function whose results differ between the runs reads something besides its arguments (an
+object or counter kept at module level, a cache) and is left out too. A function that finishes
+in some runs and times out in others is left out with its own reason: raise `--timeout`.
+
+A function named with `--fn` is never left out silently: `record` fails and says why.
 
 ## When it refuses to write
 
@@ -70,6 +75,9 @@ recording when it fails. It fails when:
   `*PASSW*`, `*API_KEY*`, ...), anywhere in its decoded values;
 - an `--inputs` line is malformed, has keys other than `fn`, `args` and `kwargs`, names a
   function that is not recorded, or does not fit the function's signature;
+- a case contains your home directory or working directory (the function read the
+  environment in a way the checks above missed);
+- every call to a function timed out (the recording would hold no behavior);
 - the unit cannot be imported within `--load-timeout`;
 - the recorder itself fails on a call: that is a bug in mojo-anything, never behavior of the
   original.

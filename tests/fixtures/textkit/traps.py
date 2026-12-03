@@ -1,10 +1,15 @@
 """Functions whose behavior depends on something besides their arguments, written the ways that
 slip past a naive check."""
 
+import functools
 import itertools
 import os
+import time as time_module
+from datetime import date
 from os import environ
 from time import time
+
+import sibling
 
 import lazy_helper_marker  # noqa: F401  (imported at load time; the lazy one is below)
 
@@ -19,6 +24,17 @@ class _Counter:
 
 
 _state = _Counter()
+
+
+@functools.lru_cache
+def _cached_home() -> str:
+    return os.environ.get("HOME", "")
+
+
+@functools.cache
+def _expensive_setup() -> int:
+    time_module.sleep(1.0)
+    return 0
 _ticks = itertools.count()
 
 
@@ -72,3 +88,56 @@ def read_stdin(x: int) -> bytes:
 
 def same(a: int, b: int) -> bool:
     return a == b
+
+
+class _Toggle:
+    n = 0
+
+
+def _flip() -> int:
+    _Toggle.n += 1
+    return _Toggle.n % 2
+
+
+def toggle(x: int) -> int:
+    return _flip() + x
+
+
+def year(x: int) -> int:
+    from datetime import datetime
+
+    return datetime.now().year + x
+
+
+def today_text(x: int) -> str:
+    return str(date.today()) + str(x)
+
+
+def env_via_sibling(x: int) -> str:
+    return sibling.home() + str(x)
+
+
+def env_via_cached_helper(x: int) -> str:
+    return _cached_home() + str(x)
+
+
+def where(x: int) -> str:
+    return os.getcwd() + str(x)
+
+
+def tilde(x: int) -> str:
+    return os.path.expanduser("~") + str(x)
+
+
+def naps(x: int) -> int:
+    time_module.sleep(0.001)
+    return x
+
+
+def slowish(x: int) -> int:
+    time_module.sleep(0.4)
+    return x
+
+
+def warm(x: int) -> int:
+    return _expensive_setup() + x
