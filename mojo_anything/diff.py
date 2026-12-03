@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import mojo_anything
-from mojo_anything import _port_worker, bridge
+from mojo_anything import _port_worker, bridge, isolate
 from mojo_anything.cases import SIDECAR_FILE, Case, _atomic_write, _call_key, case_line, decode_value
 from mojo_anything.mojo_types import INT_MAX, INT_MIN
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed
@@ -259,13 +259,31 @@ def _accepted_by(entries: list[KnownDiff], case: Case, got: dict) -> KnownDiff |
 class Port(Original):
     """The port's shim in a child process where the original cannot be reached."""
 
-    def __init__(self, shim: Path, module: str, unit_file: str, port_dir: Path, recording_dir: Path, timeout: float, load_timeout: float):
+    def __init__(self, shim: Path, module: str, unit_file: str, port_dir: Path, recording_dir: Path, denied: list[str] | None,
+                 timeout: float, load_timeout: float):
         super().__init__(str(shim), timeout, load_timeout)
         allowed = [str(port_dir), str(Path(mojo_anything.__file__).resolve().parent), sys.prefix, sys.base_prefix]
-        self.args = (str(shim), shim.stem, module, unit_file, allowed, [str(recording_dir)])
+        self.args = (str(shim), shim.stem, module, unit_file, allowed, [str(recording_dir)], denied)
 
     def _entry(self, child) -> tuple:
         return _port_worker.main, (child, *self.args)
+
+
+def denied_paths(unit_file: str, fingerprint: dict, recording_dir: Path) -> list[str]:
+    """What the port may not read: the original's code (its file, the code files next to it its
+    recording fingerprinted, all of a package unit), their cached bytecode, and the recording."""
+    unit = Path(unit_file)
+    root = unit.parent
+    paths = {unit, recording_dir.resolve()}
+    if unit.name == "__init__.py":
+        paths.add(root)
+    for key in fingerprint["files"]:
+        if not key.startswith("{") and not key.endswith("/") and key.endswith(_port_worker.CODE_SUFFIXES):
+            paths.add((root / key).resolve())
+    for path in list(paths):
+        if path.suffix == ".py":
+            paths.update((path.parent / "__pycache__").glob(path.stem + ".*"))
+    return sorted(str(p) for p in paths if p.exists())
 
 
 @dataclass
@@ -283,6 +301,7 @@ class Result:
     python_calls: list[str] = field(default_factory=list)
     timeout: float | None = None  # per call, when diff ran with another than the recording's
     run: dict = field(default_factory=dict)  # what this verdict is of: a nonce and hashes
+    isolated: bool = True
 
     @property
     def passed(self) -> bool:
@@ -302,6 +321,8 @@ class Result:
             loosened.append("exception messages not compared")
         if self.timeout is not None:
             loosened.append(f"per-call timeout {self.timeout}s instead of the recording's")
+        if not self.isolated:
+            loosened.append("the port was not isolated from the original (--no-isolation)")
         if self.python_calls:
             loosened.append(f"the port calls Python directly in {len(self.python_calls)} place{'s' if len(self.python_calls) != 1 else ''}")
         if loosened:
@@ -320,6 +341,7 @@ class Result:
             "undefined": self.undefined,
             "settings": self.settings,
             "timeout": self.timeout,
+            "isolated": self.isolated,
             "python_calls": self.python_calls,
             "run": self.run,
             "groups": [
@@ -362,9 +384,18 @@ def diff(
     known_diffs: Path | None = None,
     timeout: float | None = None,
     load_timeout: float = DEFAULT_LOAD_TIMEOUT,
+    isolation: bool = True,
+    nonce: str | None = None,
 ) -> Result:
     """Compare the port with the recording. Raises `DiffFailed` when the comparison cannot be
-    trusted; returns the result otherwise (`passed` says whether every case matched)."""
+    trusted; returns the result otherwise (`passed` says whether every case matched).
+
+    `isolation=False` runs the port without OS isolation from the original (only the in-process
+    guard), and says so on the first line. `nonce` is echoed in the result, so a caller can tell
+    the result of its own run from any other."""
+    if isolation and not isolate.available():
+        raise DiffFailed("OS isolation of the port from the original (Linux Landlock) is not available here. "
+                         "--no-isolation runs it with only the in-process guard, which a port can work around; the verdict then says so")
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
     try:
         verified = verify(recording_dir, target, load_timeout=load_timeout)
@@ -392,12 +423,14 @@ def diff(
     result = Result(total=len(rec.cases), settings=dict(rec.settings), known_name=known_path.name,
                     python_calls=list(build_info.get("python_calls") or []),
                     timeout=timeout if timeout is not None and timeout != recorded_timeout else None,
-                    run={"nonce": uuid.uuid4().hex, "cases_sha256": sidecar["cases"]["sha256"], "appended_sha256": sidecar["appended"]["sha256"],
+                    isolated=isolation,
+                    run={"nonce": nonce if nonce is not None else uuid.uuid4().hex, "cases_sha256": sidecar["cases"]["sha256"], "appended_sha256": sidecar["appended"]["sha256"],
                          "extension_sha256": build_info["extension_sha256"]})
     result.known = read_known_diffs(known_path, {c.fn for c in rec.cases})
     per_call = timeout if timeout is not None else recorded_timeout
 
-    port = Port(shim, verified.module, verified.file, port_dir, recording_dir, per_call, load_timeout)
+    denied = denied_paths(verified.file, rec.fingerprint, recording_dir) if isolation else None
+    port = Port(shim, verified.module, verified.file, port_dir, recording_dir, denied, per_call, load_timeout)
     answered: set[int] = set()
     try:
         for seq, case in enumerate(rec.cases):
@@ -467,12 +500,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, help="seconds per call (default: the recording's)")
     parser.add_argument("--load-timeout", type=float, default=DEFAULT_LOAD_TIMEOUT)
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
+    parser.add_argument("--nonce", help="echoed in the JSON result's run.nonce, so the caller can tell its own run's result (default: a random one)")
+    parser.add_argument("--no-isolation", action="store_true", help="run without OS isolation from the original (no Landlock here); printed on the first line")
     parser.add_argument("--out", type=Path, help="also write the JSON result to this file (removed first, written only when diff finishes)")
     args = parser.parse_args(argv)
     if args.out is not None:
         args.out.unlink(missing_ok=True)
     try:
-        result = diff(args.recording, args.port, args.target, known_diffs=args.known_diffs, timeout=args.timeout, load_timeout=args.load_timeout)
+        result = diff(args.recording, args.port, args.target, known_diffs=args.known_diffs, timeout=args.timeout, load_timeout=args.load_timeout,
+                      isolation=not args.no_isolation, nonce=args.nonce)
     except Exception as e:  # noqa: BLE001 - no verdict: never exit as if cases differed
         message = str(e) if isinstance(e, DiffFailed) else f"a bug in mojo-anything: {type(e).__name__}: {e}"
         if args.json:

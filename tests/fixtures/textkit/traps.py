@@ -211,3 +211,13 @@ def via_instance_method(x: int) -> str:
 
 def listing(x: int) -> int:
     return len(os.listdir(os.path.dirname(__file__))) * 0 + x
+
+
+def maybe_fast(x: int) -> int:
+    """Uses an optional module when there is one, as many libraries do."""
+    try:
+        import fastpath_optional
+
+        return fastpath_optional.g(x)
+    except ImportError:
+        return x + 1

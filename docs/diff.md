@@ -42,30 +42,34 @@ next case gets a fresh one. Output is captured from file descriptor 1, so Mojo's
 compared as well as Python's; output that is not UTF-8 is a difference.
 
 A port that calls the original instead of porting it would match every case. Three layers stop
-it, none enough alone:
+it:
 
-1. **The guard in the port's process** (`_port_worker.py`). The original's module name cannot
-   be imported (also through `Python.import_module`). Its file, its cached bytecode, any Python
-   source, bytecode or extension in its folder (all of a package unit, wherever it is) and any
-   file in the recording's folder cannot be opened. Linking files, renaming the original's
-   files, starting processes, loading libraries with ctypes and walking the garbage collector's
-   objects are refused. The guard's state lives only in its audit hook's closure. A case where
-   the port tried any of these is reported as **reached the original**: it never matches and is
-   never accepted as a known difference, whatever the port returned. diff refuses to run when
-   its own process already imported the unit (a unit named like a module the harness uses).
-   Data files next to the original stay readable.
-2. **`build.json`'s `python_calls`**, recomputed by `bridge check`: every direct use of Python in
-   the port's own Mojo code, including attribute walks from a value to the interpreter's
-   internals (`.__class__`, `.__subclasses__`, `.__globals__`, ...). diff prints how many on
-   the first line and lists them; `gate` refuses the ones not declared (DECISIONS.md S3).
-3. **`gate`'s held-out inputs** (#11): a port that memorized the recording fails on inputs it
-   has never seen.
+1. **OS isolation** (`mojo_anything/isolate.py`, Linux Landlock). The kernel refuses the port's
+   process, every process it starts and any native code it runs reading the original's code: its
+   file, the code files next to it that the recording fingerprinted (the helpers it imports), all
+   of a package unit, their cached bytecode, and the recording's folder. Everything else stays
+   readable, data files next to the original included. This is the barrier: it does not depend
+   on what the port's code looks like. Where Landlock is not available (macOS, old kernels), diff
+   fails unless run with `--no-isolation`, which the verdict's first line then states; isolation
+   on macOS is future work.
+2. **Hooks in the port's interpreter** (`_port_worker.py`), for clear reports. The original's
+   module name cannot be imported; opening the files above, linking files, starting processes,
+   ctypes, garbage-collector walks and tracing are refused. A case where the port tried one of
+   these is reported as **reached the original**: it never matches and is never accepted as a
+   known difference, whatever the port returned. The hooks run inside the port's own interpreter
+   and can be worked around, which is why the first layer exists; then the read fails at the OS
+   level and the case is a plain difference. diff refuses to run when its own process already
+   imported the unit (a unit named like a module the harness uses).
+3. **`build.json`'s `python_calls`**, recomputed by `bridge check`: every direct use of Python in
+   the port's own Mojo code, including any dunder attribute (`.__class__`, `.__getattr__`, ...).
+   diff prints how many on the first line and lists them; `gate` refuses the ones not declared
+   (DECISIONS.md S3). `gate`'s held-out inputs (#11) then catch a port that memorized the
+   recording.
 
-The guard is best-effort, not a sandbox: it runs inside the port's own interpreter and sees
-only what Python sees. Native code is outside it: a port can read the original's file with
-Mojo's own `open` and run it through Python. Running Python needs a call the second layer
-lists, so the verdict says so on its first line. OS-level isolation (Landlock, a mount
-namespace) is tracked in #33.
+What isolation does not cover: copies of the original's code elsewhere (an agent can copy it
+into the port folder before `bridge build`; the port then needs a direct Python call to run it,
+which layer 3 lists), and the modules the original imports from outside its folder, which are
+dependencies a port may also call.
 
 ## What matches
 
@@ -121,13 +125,17 @@ difference is: the channel, the path into the value (`args_after[0][2]`, `ok.key
 text, the character.
 
 `--json` prints the same as data: `verdict` (`pass`, `fail`), `total`, `matched`, `accepted`,
-`differ`, `undefined`, the recording's `settings`, `timeout` (when overridden), `python_calls`,
-`run` (a nonce for this run, and the hashes of the recorded cases and of the extension compared,
-so a result file can be tied to what produced it), `groups` (with `fn`, `channel`, `count`,
+`differ`, `undefined`, the recording's `settings`, `timeout` (when overridden), `isolated`,
+`python_calls`, `run` (a nonce, and the hashes of the recorded cases and of the extension
+compared), `groups` (with `fn`, `channel`, `count`,
 `examples`), `known_diffs` (each with how many cases it accepted) and `warnings`. If diff cannot
 run it prints `{"verdict": "error", "error": ...}`. `--out FILE` also writes the JSON there: the
 file is removed when diff starts and written only when it finishes, so an old result is never
 read as a new one. Every case is compared exactly once and the totals must add up, or diff fails.
+
+The nonce is random unless the caller passes its own with `--nonce`. A random one only tells
+runs apart; a caller that reads the result file (as `gate` will) passes its own and checks it
+comes back, so a file left by another run, or written by hand, is not taken for its result.
 
 ## Known differences
 
@@ -155,7 +163,8 @@ the user accepted. Each line needs a `reason`:
 
 ## Limits
 
-- The guard is best-effort; see [Where the port runs](#where-the-port-runs).
+- Without Landlock the port is guarded only inside its own interpreter; see
+  [Where the port runs](#where-the-port-runs).
 - The original's output is recorded from `sys.stdout`; an original that writes to file
   descriptor 1 directly (`os.write(1, ...)`) records nothing there, and a faithful port then
   shows a stdout difference.

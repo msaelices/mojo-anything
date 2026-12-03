@@ -55,10 +55,9 @@ PYTHON_CALLS = re.compile(
     r"\bPython\s*\.\s*\w+|\bcpython\b|\bCPython\b|\bexternal_call\b|\b(?:Owned)?DLHandle\b"
     r"|\bimport\s+std\.python\b|\bfrom\s+std\.python(?:\.\w+)*\s+import\b(?!\s+PythonObject\s*$)"
     r"|\bfrom\s+std\s+import\b.*\bpython\b|\bstd\s*\.\s*python\s*\.\s*Python\b"
-    # Attribute walks from any Python value to the interpreter's internals (its class, the
-    # subclasses of object, a function's globals, ...), which need no `Python.` at all.
-    r"|\.\s*__(?:class|subclasses|mro|bases|base|globals|builtins|dict|self|func|code|closure|import|loader|spec"
-    r"|getattribute|reduce|reduce_ex|frame|traceback|init_subclass|subclasshook|weakref)__\b"
+    # Any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...): the walks from a
+    # value to the interpreter's internals need no `Python.` at all.
+    r"|\.\s*__\w+__"
 )
 # Compiled Mojo the scan cannot read.
 UNSCANNABLE = (".mojoc", ".mojopkg")

@@ -187,7 +187,7 @@ def _case_strings(case: Case):
 
 def _comparable(line: dict, compare_messages: bool) -> str:
     """What two runs of the same call must agree on: what `diff` will compare."""
-    key = {k: v for k, v in line.items() if k not in ("src", "_opened")}
+    key = {k: v for k, v in line.items() if k not in ("src", "_opened", "_absent")}
     if "err" in key and not compare_messages:
         key["err"] = {"type": key["err"]["type"]}
     return json.dumps(key, sort_keys=True)
@@ -403,6 +403,10 @@ def record(
                         fingerprint["files"][(str(p.relative_to(unit_root)) or ".") + "/"] = hashlib.sha256(listing.encode()).hexdigest()
                     elif not any(p.is_relative_to(d) for d in python_dirs):
                         reads_outside.setdefault(calls[i]["fn"], path)
+            # Modules a call tried to import and could not: one appearing later is a change.
+            for runs in forward.values():
+                for name in sorted({n for line in runs for n in line.get("_absent", [])}):
+                    fingerprint["files"]["?" + name] = _worker.ABSENT
             for fn, path in sorted(reads_outside.items()):
                 report.skipped[fn] = f"reads a file outside the unit's folder ({Path(path).name}): it depends on the machine"
             fingerprint["files"] = dict(sorted(fingerprint["files"].items()))
@@ -414,7 +418,7 @@ def record(
             for index, call in enumerate(calls):
                 if call["fn"] in unstable:
                     continue
-                line = {k: v for k, v in forward[index][0].items() if k != "_opened"}
+                line = {k: v for k, v in forward[index][0].items() if k not in ("_opened", "_absent")}
                 if "dropped" in line:
                     dropped.append(f"{call['fn']}{tuple(call['args'])}: {line['dropped']}")
                     continue

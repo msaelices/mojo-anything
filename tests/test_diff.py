@@ -132,16 +132,16 @@ def test_int_beyond_i64_accepts_only_the_bridge_refusing_the_int(tmp_path):
 
 @pytest.fixture(scope="module")
 def kit(tmp_path_factory):
-    """diffkit recorded from its inputs, with a correct, a wrong and a cheating port built."""
+    """diffkit recorded from its inputs, with a correct, a wrong and two cheating ports built."""
     root = tmp_path_factory.mktemp("diffkit")
     unit = root / "unit"
     shutil.copytree(DIFFKIT, unit)
     target = str(unit / "diffkit.py")
     record.record(target, root / "rec", count=0, inputs=unit / "inputs.jsonl")
-    for variant in ("port", "wrong", "cheat"):
+    for variant in ("port", "wrong", "cheat", "native"):
         out = root / variant
         out.mkdir()
-        shutil.copy(unit / f"{variant}.mojo", out / "port.mojo")
+        (out / "port.mojo").write_text((unit / f"{variant}.mojo").read_text().replace("@UNIT@", target))
         bridge.new(target, out)
         bridge.build(out)
     return root, target
@@ -183,6 +183,55 @@ def test_a_port_that_calls_the_original_is_caught(kit):
     assert len(result.groups[("shout", "reached the original")]) == 2
     assert any("calls Python directly" in w for w in result.warnings)
     assert "the port calls Python directly in 2 places" in result.first_line()
+
+
+def test_only_os_isolation_stops_a_port_that_reads_the_original_natively(kit):
+    root, target = kit
+    isolated = diff(root / "rec", root / "native", target)
+    assert len(isolated.groups[("shout", "port refused (PortError)")]) == 2  # the kernel refused the read
+    loose = diff(root / "rec", root / "native", target, isolation=False)
+    assert ("shout", "port refused (PortError)") not in loose.groups and loose.matched == isolated.matched + 2
+    assert "the port was not isolated from the original (--no-isolation)" in loose.first_line()
+
+
+def test_isolation_keeps_the_original_from_the_process_and_what_it_starts(tmp_path):
+    unit = tmp_path / "unit"
+    unit.mkdir()
+    (unit / "secret.py").write_text("X = 1\n")
+    (unit / "data.txt").write_text("ok\n")
+    script = f"""
+import os, subprocess
+from mojo_anything import isolate
+isolate.restrict([{str(unit / 'secret.py')!r}])
+attempts = [
+    ("open", lambda: open({str(unit / 'secret.py')!r}).read()),
+    ("dir_fd", lambda: os.read(os.open("secret.py", os.O_RDONLY, dir_fd=os.open({str(unit)!r}, os.O_RDONLY)), 5)),
+    ("child", lambda: subprocess.run(["cat", {str(unit / 'secret.py')!r}], capture_output=True, check=True)),
+    ("link", lambda: os.link({str(unit / 'secret.py')!r}, {str(tmp_path / 'copy.py')!r})),
+    ("data", lambda: open({str(unit / 'data.txt')!r}).read()),
+]
+for name, attempt in attempts:
+    try:
+        attempt()
+        print(name, "reached")
+    except (OSError, subprocess.CalledProcessError):
+        print(name, "refused")
+"""
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=Path(__file__).parent.parent)
+    assert run.stdout.split() == ["open", "refused", "dir_fd", "refused", "child", "refused", "link", "refused", "data", "reached"], run.stderr
+
+
+def test_the_port_may_not_read_the_originals_code_its_bytecode_or_the_recording(tmp_path):
+    from mojo_anything.diff import denied_paths
+
+    unit = tmp_path / "unit"
+    (unit / "__pycache__").mkdir(parents=True)
+    for name in ("u.py", "helper.py", "data.txt", "__pycache__/u.cpython-313.pyc", "__pycache__/helper.cpython-313.pyc", "other.py"):
+        (unit / name).write_text("")
+    (tmp_path / "rec").mkdir()
+    fingerprint = {"files": {"u.py": "h", "helper.py": "h", "data.txt": "h", "./": "h", "{python}/x.py": "h", "?gone": "absent"}}
+    denied = {Path(p).relative_to(tmp_path).as_posix() for p in denied_paths(str(unit / "u.py"), fingerprint, tmp_path / "rec")}
+    assert denied == {"unit/u.py", "unit/helper.py", "unit/__pycache__/u.cpython-313.pyc", "unit/__pycache__/helper.cpython-313.pyc", "rec"}
 
 
 def test_a_stale_recording_is_refused(kit, tmp_path):
@@ -296,10 +345,11 @@ def test_the_port_process_cannot_read_or_import_the_original(tmp_path, unit_dir)
         ("process", lambda: subprocess.run(["true"])),
         ("gc", lambda: gc.get_objects()),
         ("data", lambda: open({str(unit_dir / 'data.txt')!r}).read()),
+        ("pathobj", lambda: __import__("io").FileIO(type("P", (), {{"__fspath__": lambda self: {str(unit_dir / 'data.txt')!r}}})()).read()),
     ]""", hidden=[rec])
     assert seen == {"import": "refused", "source": "refused", "bytecode": "refused", "helper": "refused", "recording": "refused",
-                    "link": "refused", "process": "refused", "gc": "refused", "data": "reached",
-                    "log": "imported secret|opened cases.jsonl|opened helper.cpython-313.pyc|opened helper.py|opened secret.cpython-313.pyc"
+                    "link": "refused", "process": "refused", "gc": "refused", "data": "reached", "pathobj": "refused",
+                    "log": "imported secret|opened a path object|opened cases.jsonl|opened helper.cpython-313.pyc|opened helper.py|opened secret.cpython-313.pyc"
                            "|opened secret.py|used gc.get_objects|used os.link|used subprocess.Popen"}
 
 
@@ -336,6 +386,8 @@ def test_python_calls_flag_walks_from_a_value_to_the_interpreter(tmp_path):
     )
     hits = bridge.python_calls(tmp_path, set())
     assert [h.split(": ")[1] for h in hits] == [".__class__", ".__mro__", ".__subclasses__"]
+    (tmp_path / "port.mojo").write_text('def f(x: PythonObject) raises -> PythonObject:\n    return x.__getattr__("__class__")\n')
+    assert [h.split(": ")[1] for h in bridge.python_calls(tmp_path, set())] == [".__getattr__"]
 
 
 def test_reaching_the_original_or_a_missing_function_is_never_accepted(tmp_path):

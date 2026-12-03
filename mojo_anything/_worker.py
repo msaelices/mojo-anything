@@ -27,6 +27,7 @@ from mojo_anything import describe, generate
 from mojo_anything.cases import RecordingError, UnencodableValue, decode_value, encode_value, exception_type_name
 
 EXTENSION_SUFFIXES = tuple(importlib.machinery.EXTENSION_SUFFIXES)
+ABSENT = "absent"  # the fingerprint value of a module that could not be imported
 
 
 def load(target: str):
@@ -98,6 +99,12 @@ def fingerprint(module, before: set[str]) -> dict:
 def _hash_key(key: str, root: Path) -> str | None:
     """The hash of a recorded fingerprint entry as it is now, or None when it is gone or cannot
     be found from here (`{elsewhere}/...`)."""
+    if key.startswith("?"):  # a module the calls tried to import and could not
+        try:
+            found = importlib.util.find_spec(key[1:]) is not None
+        except (ImportError, ValueError):
+            found = False
+        return "present" if found else ABSENT
     if key.startswith("{elsewhere}/"):
         return None
     if key.startswith("{python}/"):
@@ -210,9 +217,12 @@ class Opened:
 
     active = False
     paths: set[str] = set()
+    imports: set[str] = set()  # modules the call tried to import that were not loaded yet
 
     @classmethod
     def hook(cls, event: str, args: tuple) -> None:
+        if cls.active and event == "import" and args and isinstance(args[0], str):
+            cls.imports.add(args[0])
         # Listing a folder is reading it too: a file added later changes the result.
         if cls.active and event in ("open", "os.listdir", "os.scandir") and args and isinstance(args[0], (str, bytes, os.PathLike)):
             # The import system lists the folders on sys.path to find a module imported inside
@@ -232,7 +242,7 @@ def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
     kwargs = {k: decode_value(v) for k, v in kwargs_enc.items()}
     out = io.StringIO()
     line = {"fn": fn_name, "args": args_enc, "kwargs": kwargs_enc}
-    Opened.paths = set()
+    Opened.paths, Opened.imports = set(), set()
     try:
         with contextlib.redirect_stdout(out):
             Opened.active = True
@@ -254,6 +264,8 @@ def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
     except UnencodableValue as e:
         return {"dropped": f"left an argument record cannot hold: {e}"}
     line["_opened"] = sorted(Opened.paths)
+    # An import that failed is behavior too: adding that module later changes the result.
+    line["_absent"] = sorted(name for name in Opened.imports if name not in sys.modules)
     return line
 
 

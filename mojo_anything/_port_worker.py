@@ -2,20 +2,16 @@
 parent's logic.
 
 The original must not be reachable from here: a port that imports it, or reads its source, would
-match every case without porting anything. Before the shim is loaded, an import hook refuses the
-unit's module name, and an audit hook refuses:
+match every case without porting anything. Two layers, installed before the shim is loaded:
 
-- opening the unit's file, its cached bytecode, any Python source, bytecode or extension in its
-  folder (the port's own folder, mojo-anything and the Python installation excepted; all of a
-  package unit), and any file in the recording's folder;
-- linking files, renaming the unit's files, starting processes, loading libraries with ctypes,
-  and walking the garbage collector's objects.
-
-This is best-effort, not a sandbox: it works at the Python level, inside the port's own
-interpreter. The guard's state lives only in the audit hook's closure, which nothing else
-references. What it reached is logged, so `diff` reports the case even if the port caught the
-error. `build.json` lists the port's direct uses of Python, including the attribute walks that
-lead from a value to the interpreter's internals, and `gate` refuses undeclared ones.
+1. **Landlock** (`isolate.restrict`): the kernel refuses this process, any process it starts and
+   any native code it runs reading the original's code files, their bytecode and the recording.
+   This is the barrier. Without it (`--no-isolation`), only the second layer remains.
+2. **Import and audit hooks**: the unit's module name cannot be imported; opening the files
+   above, linking files, starting processes, ctypes, garbage-collector walks and tracing are
+   refused and logged, so `diff` can report the case as "reached the original" instead of only
+   as a difference. These run in the port's own interpreter and can be worked around; they never
+   call the port's code (a path object other than str, bytes or pathlib's is refused unread).
 
 Requests: ("load",), ("call", seq, fn, args, kwargs). Answers are ("ok", payload) or
 ("error", message), as in `_worker`.
@@ -27,11 +23,14 @@ import importlib.machinery
 import importlib.util
 import io
 import os
+import pathlib
 import sys
 import tempfile
+import threading
 import traceback
 from pathlib import Path
 
+from mojo_anything import isolate
 from mojo_anything.bridge_runtime import PortCannotTake, PortError
 from mojo_anything.cases import UnencodableValue, decode_value, encode_value, exception_type_name
 
@@ -39,8 +38,10 @@ CODE_SUFFIXES = (".py", ".pyc", ".pyw", *importlib.machinery.EXTENSION_SUFFIXES)
 REFUSED_EVENTS = (
     "os.link", "os.symlink", "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork",
     "os.forkpty", "pty.spawn", "ctypes.dlopen", "ctypes.dlsym", "ctypes.call_function", "gc.get_objects",
-    "gc.get_referrers", "gc.get_referents", "sys._current_frames",
+    "gc.get_referrers", "gc.get_referents", "sys._current_frames", "sys.settrace", "sys.setprofile",
+    "sys.monitoring.register_callback",
 )
+_PATH_TYPES = (str, bytes, pathlib.PurePath)
 
 _log: list[str] = []  # what the port tried to reach; only ever appended to by the guard
 
@@ -62,9 +63,14 @@ def install_guard(module: str, unit_file: str, allowed: list[str], hidden: list[
     allowed_dirs = tuple(Path(os.path.realpath(a)) for a in allowed)
     hidden_dirs = tuple(Path(os.path.realpath(h)) for h in hidden)
     log = _log
+    pathlib_types = (pathlib.Path, pathlib.PosixPath, pathlib.PurePath, pathlib.PurePosixPath)
 
     def blocked(path) -> bool:
-        p = Path(os.path.realpath(os.fsdecode(path)))
+        # Only types whose conversion runs no code of the port's: a path object of its own
+        # could take over the hook from inside __fspath__.
+        if type(path) not in (str, bytes) and type(path) not in pathlib_types:
+            return True
+        p = Path(os.path.realpath(os.fsdecode(path) if type(path) in (str, bytes) else str(path)))
         if p == unit or (p.parent == cache[0] and p.name.startswith(cache[1])):
             return True
         if any(p.is_relative_to(h) for h in hidden_dirs):
@@ -76,11 +82,12 @@ def install_guard(module: str, unit_file: str, allowed: list[str], hidden: list[
         return not any(p.is_relative_to(a) for a in allowed_dirs)
 
     def hook(event: str, args: tuple) -> None:
-        if event == "open" and args and isinstance(args[0], (str, bytes, os.PathLike)) and blocked(args[0]):
-            log.append(f"opened {Path(os.fsdecode(args[0])).name}")
-            raise PermissionError(f"diff: the port may not read the original or the recording ({Path(os.fsdecode(args[0])).name})")
-        if event == "os.rename" and args and isinstance(args[0], (str, bytes, os.PathLike)) and blocked(args[0]):
-            log.append(f"renamed {Path(os.fsdecode(args[0])).name}")
+        if event == "open" and args and not isinstance(args[0], int) and blocked(args[0]):
+            name = os.fsdecode(args[0]).rsplit("/", 1)[-1] if type(args[0]) in (str, bytes) else "a path object"
+            log.append(f"opened {name}")
+            raise PermissionError(f"diff: the port may not read the original or the recording ({name})")
+        if event == "os.rename" and args and blocked(args[0]):
+            log.append("renamed a file of the original")
             raise PermissionError("diff: the port may not move the original's files")
         if event in REFUSED_EVENTS:
             log.append(f"used {event}")
@@ -105,6 +112,9 @@ def load_shim(shim: str, name: str):
     return module
 
 
+_capture_file = None  # made before isolation: new files in expanded folders cannot be read after
+
+
 def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
     """Run one call of the port; describe it like `_worker.call`, plus `seq` and, when the
     bridge or the port refused it, `refused`. Output is captured from file descriptor 1, where
@@ -113,34 +123,36 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict
     kwargs = {k: decode_value(v) for k, v in kwargs_enc.items()}
     line: dict = {"seq": seq}
     before = len(_log)
-    with tempfile.TemporaryFile() as captured:
+    captured = _capture_file
+    captured.seek(0)
+    captured.truncate()
+    sys.stdout.flush()
+    saved_fd, saved_stdout = os.dup(1), sys.stdout
+    os.dup2(captured.fileno(), 1)
+    sys.stdout = io.TextIOWrapper(io.FileIO(1, "w", closefd=False), encoding="utf-8", errors="surrogatepass", write_through=True)
+    try:
+        result = getattr(shim, fn_name)(*args, **kwargs)
+    except BaseException as e:  # noqa: BLE001 - every exception is behavior to compare
+        line["err"] = {"type": exception_type_name(e), "message": str(e)}
+        if isinstance(e, (PortCannotTake, PortError)):
+            line["refused"] = type(e).__name__
+    else:
+        try:
+            line["ok"] = encode_value(result)
+        except UnencodableValue as e:
+            line["unencodable"] = f"the port returned a value record cannot hold: {e}"
+    finally:
         sys.stdout.flush()
-        saved_fd, saved_stdout = os.dup(1), sys.stdout
-        os.dup2(captured.fileno(), 1)
-        sys.stdout = io.TextIOWrapper(io.FileIO(1, "w", closefd=False), encoding="utf-8", errors="surrogatepass", write_through=True)
-        try:
-            result = getattr(shim, fn_name)(*args, **kwargs)
-        except BaseException as e:  # noqa: BLE001 - every exception is behavior to compare
-            line["err"] = {"type": exception_type_name(e), "message": str(e)}
-            if isinstance(e, (PortCannotTake, PortError)):
-                line["refused"] = type(e).__name__
-        else:
-            try:
-                line["ok"] = encode_value(result)
-            except UnencodableValue as e:
-                line["unencodable"] = f"the port returned a value record cannot hold: {e}"
-        finally:
-            sys.stdout.flush()
-            sys.stdout = saved_stdout
-            os.dup2(saved_fd, 1)
-            os.close(saved_fd)
-        captured.seek(0)
-        raw = captured.read()
-        try:
-            line["stdout"] = raw.decode("utf-8", errors="surrogatepass")
-        except UnicodeDecodeError:
-            line["stdout"] = raw.decode("utf-8", errors="backslashreplace")
-            line["stdout_not_utf8"] = True
+        sys.stdout = saved_stdout
+        os.dup2(saved_fd, 1)
+        os.close(saved_fd)
+    captured.seek(0)
+    raw = captured.read()
+    try:
+        line["stdout"] = raw.decode("utf-8", errors="surrogatepass")
+    except UnicodeDecodeError:
+        line["stdout"] = raw.decode("utf-8", errors="backslashreplace")
+        line["stdout_not_utf8"] = True
     try:
         line["args_after"] = [encode_value(a) for a in args]
         line["kwargs_after"] = {k: encode_value(v) for k, v in kwargs.items()}
@@ -152,16 +164,26 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict
     return line
 
 
-def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed: list[str], hidden: list[str]) -> None:
+def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed: list[str], hidden: list[str],
+         denied: list[str] | None) -> None:
+    """`denied`: the paths Landlock keeps from the port, or None to run without isolation."""
+    global _capture_file
     devnull = os.open(os.devnull, os.O_RDONLY)
     os.dup2(devnull, 0)
     os.close(devnull)
     sys.stdin = open(0, closefd=False)
     sys.dont_write_bytecode = True
     loaded, refused = None, None
+    _capture_file = tempfile.TemporaryFile()
     try:
+        if denied is not None:
+            # Landlock restricts the calling thread and the threads and processes it starts
+            # later: there must be no other thread yet. Before the guard, which refuses ctypes.
+            if threading.active_count() != 1 or len(os.listdir("/proc/self/task")) != 1:
+                raise RuntimeError("diff cannot isolate the port: its process already runs other threads")
+            isolate.restrict(denied)
         install_guard(module, unit_file, allowed, hidden)
-    except RuntimeError as e:
+    except (RuntimeError, OSError) as e:
         refused = str(e)
     while True:
         try:
