@@ -157,7 +157,7 @@ class PythonTime:
     started by the port's Mojo code; its time, and that of what it calls, counts. Measured with
     sys.monitoring, whose callbacks are registered before the guard (which refuses registering
     them) and switched on only while bench measures. Built-in functions called from Mojo run no
-    Python frame and are not seen: a lower bound."""
+    Python frame and are not seen, and the monitoring's own cost counts: an estimate."""
 
     tool: int | None = None
     entry = None  # bridge_runtime.call's code
@@ -211,11 +211,10 @@ class PythonTime:
         from mojo_anything import _timing
 
         events = sys.monitoring.events
-        batch = _timing._batch(cases, loops, fresh)
         cls.depth, cls.total = 0, 0
         sys.monitoring.set_events(cls.tool, events.PY_START | events.PY_RESUME | events.PY_RETURN | events.PY_YIELD | events.PY_UNWIND)
         try:
-            elapsed = _timing._run(fn, batch)
+            elapsed, _ = _timing.run_passes(fn, cases, loops, fresh)
         finally:
             sys.monitoring.set_events(cls.tool, 0)
         return min(1.0, cls.total / elapsed) if elapsed else None
@@ -274,8 +273,9 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict
 
 
 def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed: list[str], hidden: list[str],
-         denied: list[str] | None) -> None:
-    """`denied`: the paths Landlock keeps from the port, or None to run without isolation."""
+         denied: list[str] | None, bench: bool = False) -> None:
+    """`denied`: the paths Landlock keeps from the port, or None to run without isolation.
+    `bench`: set up measuring the time the port spends in Python (PythonTime)."""
     global _capture_file
     devnull = os.open(os.devnull, os.O_RDONLY)
     os.dup2(devnull, 0)
@@ -298,7 +298,8 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
     tempfile.tempdir = private
     _capture_file = tempfile.TemporaryFile()
     close_inherited({conn.fileno(), _capture_file.fileno()})
-    PythonTime.setup()
+    if bench:
+        PythonTime.setup()  # only for bench: diff's runs need none of it
     try:
         if denied is not None:
             # Landlock restricts the calling thread and the threads and processes it starts

@@ -295,10 +295,10 @@ class Port(Original):
     """The port's shim in a child process where the original cannot be reached."""
 
     def __init__(self, shim: Path, module: str, unit_file: str, port_dir: Path, recording_dir: Path, denied: list[str] | None,
-                 timeout: float, load_timeout: float):
+                 timeout: float, load_timeout: float, bench: bool = False):
         super().__init__(str(shim), timeout, load_timeout)
         allowed = [str(port_dir), str(Path(mojo_anything.__file__).resolve().parent), sys.prefix, sys.base_prefix]
-        self.args = (str(shim), shim.stem, module, unit_file, allowed, [str(recording_dir)], denied)
+        self.args = (str(shim), shim.stem, module, unit_file, allowed, [str(recording_dir)], denied, bench)
 
     def _entry(self, child) -> tuple:
         return _port_worker.main, (child, *self.args)
@@ -372,6 +372,7 @@ class Result:
     total: int = 0
     matched: int = 0
     accepted: int = 0
+    accepted_fns: set = field(default_factory=set)  # functions with a difference known-diffs accepted
     undefined: int = 0  # recorded crashes of a C original: undefined behavior, counted apart
     differ: int = 0
     groups: dict[tuple, list[dict]] = field(default_factory=lambda: defaultdict(list))
@@ -546,6 +547,7 @@ def diff(
             if entry is not None:
                 entry.used += 1
                 result.accepted += 1
+                result.accepted_fns.add(case.fn)
                 continue
             channel, where, how = found
             result.differ += 1

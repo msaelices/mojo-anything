@@ -34,7 +34,8 @@ def test_a_trivial_function_is_slower_through_the_bridge_and_says_why(kit):
     add = next(t for t in result.timings if t.fn == "add")
     assert add.verdict == "slower" and add.speedup < 0.5, result.text()
     assert "less than crossing the bridge costs" in add.note and "batches" in add.note
-    assert result.cpu is not None and "pinned to CPU" in result.first_line()
+    assert result.cpu is not None and "pinned to CPU" in result.first_line() and "every thread" in result.first_line()
+    assert not result.unpinned and add.port_threads > 1  # the Mojo runtime's threads, held to the same CPU
 
 
 def test_numbers_are_stable_across_runs_within_the_stated_margin(kit):
@@ -62,10 +63,11 @@ def test_time_in_python_the_port_calls_back_into_is_reported(kit):
 
 
 def test_a_timing_the_port_sends_is_checked():
-    good = {"per_call_ns": [1.0, 2.0, 3.0], "loops": 1, "cpu": 0, "threads": 1, "python_share": 0.5}
+    good = {"per_call_ns": [1.0, 2.0, 3.0], "cpu_share": [1.0, 0.95, 1.0], "loops": 1, "cpu": 0, "all_pinned": True, "threads": 1, "python_share": 0.5}
     assert bench._checked(good, "port", 3) is good
     for bad in ({**good, "per_call_ns": [1.0, 2.0]}, {**good, "per_call_ns": [1.0, -2.0, 3.0]}, {**good, "per_call_ns": [1.0, float("nan"), 3.0]},
-                {**good, "python_share": 2.0}, {**good, "threads": "1"}, [1, 2], None):
+                {**good, "python_share": 2.0}, {**good, "threads": "1"}, {**good, "loops": 1 << 40}, {**good, "all_pinned": 1},
+                {**good, "cpu_share": [1.0]}, [1, 2], None):
         with pytest.raises(bench.BenchFailed, match="cannot read"):
             bench._checked(bad, "port", 3)
 
@@ -82,3 +84,28 @@ def test_cli_writes_a_fresh_result_file_with_the_nonce(kit, tmp_path, capsys):
     # A run that cannot happen removes the old file and writes none.
     assert bench.main(args[:3] + [str(kit / "unit" / "planted.py"), "--samples", "2", "--out", str(out)]) == 2
     assert not out.exists()
+
+
+def test_a_function_with_an_accepted_known_difference_is_not_timed(kit, tmp_path):
+    import shutil
+
+    rec = tmp_path / "rec"
+    shutil.copytree(kit / "rec", rec)
+    (rec / "known-diffs.jsonl").write_text(json.dumps({"fn": "add", "args": [20, 5], "kwargs": {}, "reason": "test"}) + "\n")
+    result = bench.bench(rec, kit / "ports" / "off-by-one", str(kit / "unit" / "planted.py"), samples=3, min_time=0.01)
+    assert "known difference was accepted" in result.not_benched["add"]
+
+
+def test_fresh_arguments_are_prepared_in_bounded_chunks(monkeypatch):
+    from mojo_anything import _timing
+
+    monkeypatch.setattr(_timing, "CHUNK_BYTES", 200)
+    seen = []
+
+    def set_first(xs):
+        seen.append(id(xs))
+        xs[0] = 9.0
+
+    cases = [[[[1.0] * 10], {}]]
+    _timing.run_passes(set_first, cases, 50, fresh=True)
+    assert len(seen) == 50 and len(set(seen)) > 1  # every call had its own list, made a chunk at a time

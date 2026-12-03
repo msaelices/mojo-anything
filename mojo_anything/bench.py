@@ -17,6 +17,7 @@ import json
 import os
 import statistics
 import sys
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,10 +25,14 @@ from pathlib import Path
 from mojo_anything import bridge, diff
 from mojo_anything.cases import _atomic_write, case_line, read_recording
 from mojo_anything.diff import KNOWN_DIFFS_FILE, DiffFailed, Port, denied_paths, preflight
+from mojo_anything._timing import MAX_LOOPS
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, Original, RecordFailed
 
 DEFAULT_MIN_TIME = 0.05  # seconds one sample takes at least
-DEFAULT_SAMPLES = 7
+DEFAULT_SAMPLES = 3  # pairs of samples per round
+ROUNDS = 5  # each in a fresh pair of processes: what changes from one process to the next is in the margin
+BUSY = 0.9  # a sample whose process had its CPU less than this share of the time was disturbed
+SIBLING_BUSY = 0.5  # a pair during which the CPU's hyper-thread siblings were busier than this was disturbed
 MIN_MARGIN = 0.10  # never call a difference below 10% faster or slower
 SMALL_CALL_NS = 2_000  # an original call this cheap is dominated by crossing the bridge
 BENCH_TIMEOUT = 600.0  # seconds one side may take to time one function
@@ -70,13 +75,23 @@ class Result:
     isolated: bool = True
     python_calls: list[str] = field(default_factory=list)
     run: dict = field(default_factory=dict)
+    rounds: int = ROUNDS
+    unpinned: bool = False  # some thread of a side could run on other CPUs
+    disturbed: int = 0  # pairs dropped because a side waited for its CPU
 
     def first_line(self) -> str:
         counts = {v: sum(1 for t in self.timings if t.verdict == v) for v in ("faster", "same", "slower")}
         line = f"bench: {len(self.timings)} functions timed: {counts['faster']} faster, {counts['same']} same, {counts['slower']} slower"
         if self.not_benched:
             line += f"; {len(self.not_benched)} not timed"
-        notes = [f"both sides pinned to CPU {self.cpu}" if self.cpu is not None else "CPUs not pinned: the port may use more cores than the original"]
+        if self.cpu is None:
+            notes = ["CPUs not pinned: the port may use more cores than the original"]
+        elif self.unpinned:
+            notes = [f"CPU {self.cpu} asked for, but not every thread was held to it: the port may have used more cores than the original"]
+        else:
+            notes = [f"both sides pinned to CPU {self.cpu}, every thread"]
+        if self.disturbed:
+            notes.append(f"{self.disturbed} sample pairs left out: a side waited for its CPU, or shared its core (the machine was busy)")
         if not self.isolated:
             notes.append("the port was not isolated from the original (--no-isolation)")
         if self.python_calls:
@@ -91,8 +106,8 @@ class Result:
                     f"  (margin {t.margin:.0%}, {t.cases} recorded calls)")
             out.append(line)
             if t.python_share is not None and self.python_calls:
-                share = "under 1%" if t.python_share < 0.01 else f"at least {t.python_share:.0%}"
-                out.append(f"  {'':<{width}}  {share} of the port's time runs Python functions it calls back into (built-ins not counted)")
+                share = "under 1%" if t.python_share < 0.01 else f"about {t.python_share:.0%}"
+                out.append(f"  {'':<{width}}  {share} of the port's time runs Python functions it calls back into (an estimate; built-ins not counted)")
             if t.note:
                 out.append(f"  {'':<{width}}  {t.note}")
         for fn, why in self.not_benched.items():
@@ -107,6 +122,9 @@ class Result:
             "isolated": self.isolated,
             "python_calls": self.python_calls,
             "run": self.run,
+            "rounds": self.rounds,
+            "unpinned": self.unpinned,
+            "disturbed": self.disturbed,
             "functions": [{"fn": t.fn, "verdict": t.verdict, "speedup": t.speedup, "original_ns": t.original_ns, "port_ns": t.port_ns, "margin": t.margin, "cases": t.cases,
                            "python_share": t.python_share, "port_threads": t.port_threads, "note": t.note,
                            "original_samples_ns": t.original_samples, "port_samples_ns": t.port_samples} for t in self.timings],
@@ -121,13 +139,72 @@ def _ns(ns: float) -> str:
     return f"{ns:.3g} ns"
 
 
-def _cpu() -> int | None:
-    """The CPU both sides run on: the last one allowed (the first usually handles most of the
-    machine's interrupts)."""
+def _ticks() -> dict[int, tuple[int, int]]:
+    """Per CPU: (idle, total) ticks since boot."""
+    out = {}
     try:
-        return max(os.sched_getaffinity(0))
-    except (AttributeError, OSError, ValueError):
+        for line in Path("/proc/stat").read_text().splitlines():
+            parts = line.split()
+            if parts and parts[0].startswith("cpu") and parts[0] != "cpu":
+                values = [int(v) for v in parts[1:]]
+                out[int(parts[0][3:])] = (values[3] + values[4], sum(values[:8]))
+    except (OSError, ValueError, IndexError):
+        pass
+    return out
+
+
+def _busy(before: dict, after: dict, cpus) -> float:
+    """How busy `cpus` were between two `_ticks` readings, 0 to 1 (0 when it cannot be told)."""
+    idle = sum(after.get(c, (0, 0))[0] - before.get(c, (0, 0))[0] for c in cpus)
+    total = sum(after.get(c, (0, 0))[1] - before.get(c, (0, 0))[1] for c in cpus)
+    return 1 - idle / total if total > 0 else 0.0
+
+
+def siblings(cpu: int) -> set[int]:
+    """The other CPUs on the same core (hyper-threads): when they are busy, `cpu` is slower."""
+    try:
+        text = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/core_cpus_list").read_text().strip()
+    except OSError:
+        return set()
+    out = set()
+    for part in text.split(","):
+        lo, _, hi = part.partition("-")
+        out.update(range(int(lo), int(hi or lo) + 1))
+    return out - {cpu}
+
+
+def _cpu() -> int | None:
+    """The CPU both sides run on: the last one of the most idle core (its hyper-threads
+    counted) among those allowed; the first CPU usually handles most interrupts."""
+    try:
+        allowed = os.sched_getaffinity(0)
+    except (AttributeError, OSError):
         return None
+    if not allowed:
+        return None
+    before = _ticks()
+    time.sleep(0.2)
+    after = _ticks()
+    return min(allowed, key=lambda c: (round(_busy(before, after, {c} | siblings(c)), 1), -c))
+
+
+def _start_pinned(workers: list, cpu: int | None) -> None:
+    """Start the workers' processes while this one is pinned to `cpu`: a process inherits the
+    mask, and so does every thread it makes, the Mojo runtime's pool included, which would
+    escape pinning done later."""
+    saved = None
+    if cpu is not None:
+        try:
+            saved = os.sched_getaffinity(0)
+            os.sched_setaffinity(0, {cpu})
+        except OSError:
+            saved = None
+    try:
+        for w in workers:
+            w._start()
+    finally:
+        if saved is not None:
+            os.sched_setaffinity(0, saved)
 
 
 def _checked(answer, side: str, samples: int, status: str = "ok", fn: str = "") -> dict:
@@ -140,21 +217,27 @@ def _checked(answer, side: str, samples: int, status: str = "ok", fn: str = "") 
     share = answer.get("python_share") if type(answer) is dict else None
     ok = (type(answer) is dict
           and type(answer.get("per_call_ns")) is list and len(answer["per_call_ns"]) == samples and all(number(x) for x in answer["per_call_ns"])
-          and type(answer.get("threads")) is int and type(answer.get("loops")) is int and answer["loops"] > 0
+          and type(answer.get("threads")) is int and type(answer.get("loops")) is int and 0 < answer["loops"] <= MAX_LOOPS
+          and type(answer.get("all_pinned")) is bool
+          and type(answer.get("cpu_share")) is list and len(answer["cpu_share"]) == samples
+          and all(type(x) in (int, float) and 0 <= x < 1e6 for x in answer["cpu_share"])
           and (share is None or (type(share) in (int, float) and 0 <= share <= 1)))
     if not ok:
         raise BenchFailed(f"the {side}'s process sent a timing bench cannot read")
     return answer
 
 
-def _summary(original: list[float], port: list[float]) -> tuple[float, float]:
-    """The speedup and its margin, from samples taken in pairs (one of each side, one after the
-    other, so a change in the machine's load hits both): the median of the pairs' ratios, and
-    twice their median distance from it, relative, never under MIN_MARGIN."""
-    ratios = [o / p for o, p in zip(original, port)]
+def _summary(rounds: list[list[float]]) -> tuple[float, float]:
+    """The speedup and its margin, from the ratios (original over port) of sample pairs, per
+    round. The speedup is the median of all of them. The margin adds what varies within rounds
+    (twice the ratios' median distance from it) and between them (the rounds' medians, from
+    lowest to highest), relative, and is never under MIN_MARGIN."""
+    ratios = [r for one in rounds for r in one]
     speedup = statistics.median(ratios)
-    spread = statistics.median(abs(r - speedup) for r in ratios) / speedup
-    return speedup, max(MIN_MARGIN, 2 * spread)
+    within = 2 * statistics.median(abs(r - speedup) for r in ratios) / speedup
+    medians = [statistics.median(one) for one in rounds if one]
+    between = (max(medians) - min(medians)) / speedup if len(medians) > 1 else 0.0
+    return speedup, max(MIN_MARGIN, within + between)
 
 
 def bench(
@@ -193,6 +276,8 @@ def bench(
             result.not_benched[case.fn] = "not in the port"
         elif case.fn in differing:
             result.not_benched[case.fn] = "differs from the recording: bench times only what passes diff"
+        elif case.fn in verdict.accepted_fns:
+            result.not_benched[case.fn] = "a known difference was accepted for it: bench times only what matches the recording"
         elif case.err is not None or case.has_ok:
             line = json.loads(case_line(case))
             cases.setdefault(case.fn, []).append([line["args"], line["kwargs"]])
@@ -201,40 +286,63 @@ def bench(
     for fn in sorted({c.fn for c in rec.cases} - set(cases) - set(result.not_benched)):
         result.not_benched[fn] = "no recorded call returned or raised (only timeouts or crashes)"
 
-    original = Original(target, BENCH_TIMEOUT, load_timeout)
-    port = Port(shim, verified.module, verified.file, port_dir, recording_dir,
-                denied_paths(verified.file, rec.fingerprint, recording_dir) if isolation else None, BENCH_TIMEOUT, load_timeout)
-    try:
-        for fn, calls in sorted(cases.items()):
-            fresh = fn in changes_args
-            loops, timed = {}, {}
-            for side, worker in (("original", original), ("port", port)):  # how many passes make one sample
-                status, answer = worker.request(("bench", fn, calls, min_time, 1, result.cpu, fresh, None, side == "port"), BENCH_TIMEOUT)
-                timed[side] = _checked(answer, side, 1, status, fn)
-                loops[side] = answer["loops"]
-            samples_ns: dict[str, list[float]] = {"original": [], "port": []}
-            for _ in range(samples):  # in pairs, one side after the other
-                for side, worker in (("original", original), ("port", port)):
-                    status, answer = worker.request(("bench", fn, calls, min_time, 1, result.cpu, fresh, loops[side], False), BENCH_TIMEOUT)
-                    samples_ns[side] += _checked(answer, side, 1, status, fn)["per_call_ns"]
-            speedup, margin = _summary(samples_ns["original"], samples_ns["port"])
-            t = Timing(fn, len(calls), statistics.median(samples_ns["original"]), statistics.median(samples_ns["port"]), speedup, margin,
-                       original_samples=samples_ns["original"], port_samples=samples_ns["port"],
-                       python_share=timed["port"].get("python_share"), port_threads=timed["port"]["threads"])
-            notes = []
-            if t.verdict == "slower" and t.original_ns < SMALL_CALL_NS:
-                notes.append(f"the original takes {_ns(t.original_ns)} per call, less than crossing the bridge costs: "
-                             "port it together with its caller, or pass the work in batches")
-            if result.cpu is None and t.port_threads > timed["original"]["threads"]:
-                notes.append(f"the port ran {t.port_threads} threads and the original {timed['original']['threads']}: "
-                             "the numbers compare different core counts")
-            t.note = "; ".join(notes)
-            result.timings.append(t)
-    except RecordFailed as e:
-        raise BenchFailed(str(e)) from None
-    finally:
-        original.close()
-        port.close()
+    denied = denied_paths(verified.file, rec.fingerprint, recording_dir) if isolation else None
+    sibling_cpus = siblings(result.cpu) if result.cpu is not None else set()
+    loops: dict[tuple[str, str], int] = {}
+    pairs: dict[str, list[list[float]]] = {fn: [] for fn in cases}  # per round: the pairs' ratios
+    medians: dict[str, dict[str, list[float]]] = {fn: {"original": [], "port": []} for fn in cases}
+    first: dict[str, dict] = {}
+    for round_ in range(ROUNDS):
+        original = Original(target, BENCH_TIMEOUT, load_timeout)
+        port = Port(shim, verified.module, verified.file, port_dir, recording_dir, denied, BENCH_TIMEOUT, load_timeout, bench=True)
+        workers = {"original": original, "port": port}
+        try:
+            _start_pinned([original, port], result.cpu)
+
+            def timing(side: str, fn: str, calls: list, *, calibrate: bool = False, share: bool = False) -> dict:
+                request = ("bench", fn, calls, min_time, 1, result.cpu, fn in changes_args, None if calibrate else loops[side, fn], share)
+                status, answer = workers[side].request(request, BENCH_TIMEOUT)
+                answer = _checked(answer, side, 1, status, fn)
+                if result.cpu is not None and not answer["all_pinned"]:
+                    result.unpinned = True
+                return answer
+
+            for fn, calls in sorted(cases.items()):
+                if round_ == 0:  # how many passes make one sample, and what the port spends in Python
+                    for side in ("original", "port"):
+                        first.setdefault(fn, {})[side] = timing(side, fn, calls, calibrate=True, share=side == "port")
+                        loops[side, fn] = first[fn][side]["loops"]
+                ratios = []
+                for i in range(samples):  # in pairs, alternating which side goes first
+                    order = ("original", "port") if i % 2 == 0 else ("port", "original")
+                    before = _ticks()
+                    got = {side: timing(side, fn, calls) for side in order}
+                    shared = _busy(before, _ticks(), sibling_cpus) if sibling_cpus else 0.0
+                    if any(got[side]["cpu_share"][0] < BUSY for side in got) or shared > SIBLING_BUSY:
+                        result.disturbed += 1
+                        continue
+                    ratios.append(got["original"]["per_call_ns"][0] / got["port"]["per_call_ns"][0])
+                    for side in got:
+                        medians[fn][side].append(got[side]["per_call_ns"][0])
+                pairs[fn].append(ratios)
+        except RecordFailed as e:
+            raise BenchFailed(str(e)) from None
+        finally:
+            original.close()
+            port.close()
+
+    for fn, calls in sorted(cases.items()):
+        if sum(len(r) for r in pairs[fn]) < 3:
+            result.not_benched[fn] = "the machine was too busy: fewer than 3 undisturbed sample pairs"
+            continue
+        speedup, margin = _summary(pairs[fn])
+        t = Timing(fn, len(calls), statistics.median(medians[fn]["original"]), statistics.median(medians[fn]["port"]), speedup, margin,
+                   original_samples=medians[fn]["original"], port_samples=medians[fn]["port"],
+                   python_share=first[fn]["port"].get("python_share"), port_threads=first[fn]["port"]["threads"])
+        if t.verdict == "slower" and t.original_ns < SMALL_CALL_NS:
+            t.note = (f"the original takes {_ns(t.original_ns)} per call, less than crossing the bridge costs: "
+                      "port it together with its caller, or pass the work in batches")
+        result.timings.append(t)
     return result
 
 
