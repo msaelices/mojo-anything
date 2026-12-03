@@ -23,6 +23,8 @@ pixi run -e nightly test           # same on the latest Mojo nightly (optional, 
 pixi run format                    # mojo format on every tracked .mojo file; CI fails on a diff
 pixi run mojo run path/to/test_x.mojo   # a Mojo test file
 pixi run python -m mojo_anything.record path/to/unit.py --out DIR   # record a unit (docs/record.md)
+pixi run python -m mojo_anything.bridge new path/to/unit.py --out PORT_DIR   # stubs + bindings (docs/bridge.md)
+pixi run python -m mojo_anything.bridge build PORT_DIR
 ```
 
 - There is no `mojo test`: a Mojo test file ends with

@@ -23,7 +23,7 @@ import time
 import traceback
 from pathlib import Path
 
-from mojo_anything import generate
+from mojo_anything import describe, generate
 from mojo_anything.cases import RecordingError, UnencodableValue, decode_value, encode_value, exception_type_name
 
 EXTENSION_SUFFIXES = tuple(importlib.machinery.EXTENSION_SUFFIXES)
@@ -153,6 +153,21 @@ def handle(state: State, target: str, request) -> object:
     if kind == "call":
         _, fn_name, args_enc, kwargs_enc = request
         return call(state.module, fn_name, args_enc, kwargs_enc)
+    if kind == "describe":
+        _, only = request
+        module, functions, skipped = state.module, {}, {}
+        for name, fn in vars(module).items():
+            if name.startswith("_") or not inspect.isfunction(fn) or fn.__module__ != module.__name__:
+                continue
+            if only and name not in only:
+                continue
+            try:
+                functions[name] = describe.describe(fn, module)
+            except generate.Unrecordable as e:
+                skipped[name] = str(e)
+        for name in sorted(set(only or []) - set(functions) - set(skipped)):
+            skipped[name] = "is not an exported function of the unit"
+        return {"module": module.__name__, "functions": functions, "skipped": skipped}
     if kind == "fingerprint":
         return fingerprint(state.module, state.before)
     raise RuntimeError(f"unknown request {kind!r}")

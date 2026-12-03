@@ -1,0 +1,78 @@
+# `bridge`
+
+Generates everything around a port except the port itself: the Mojo bindings that make it a
+Python extension module, and a Python shim with the original's signatures. The agent writes
+only `port.mojo`.
+
+```sh
+pixi run python -m mojo_anything.bridge new path/to/unit.py --out ports/unit   # stubs, bindings, shim
+pixi run python -m mojo_anything.bridge build ports/unit                       # refresh, then mojo build
+pixi run python -m mojo_anything.bridge refresh ports/unit                     # after changing a signature
+```
+
+`new` takes `--fn NAME` (repeatable) and `--load-timeout`, like `record`.
+
+## Files
+
+| File | Written by | What it is |
+| --- | --- | --- |
+| `port.mojo` | `new`, once; then the agent | One function per function of the original, typed from its hints. Stubs raise `NotImplementedError` naming the function. **Never overwritten**: `new` on a folder that has one keeps it. Other `.mojo` files next to it can be imported from it. |
+| `bridge.json` | `new` | The original's signatures: names, kinds (positional-only, keyword-only), defaults, which parameters it changes in place; and what was left out and why. |
+| `_mojo_<module>.mojo` | `refresh` | Bindings: `PyInit__mojo_<module>` with `PythonModuleBuilder`, converting each argument to the port's Mojo type and the result back. Do not edit. |
+| `<module>_port.py` | `refresh` | The shim Python imports: the original's exact signatures, so keywords and defaults bind as in the original. Do not edit. |
+| `_mojo_<module>.so`, `build.json` | `build` | The extension, and a hash of every source it was built from. `bridge.stale(dir)` says when the build no longer matches them. |
+
+## What can be bridged
+
+The same functions `record` records ([record.md](record.md#what-it-leaves-out-and-why)): a
+function with nothing recorded has nothing to check its port against. Also refused: more than
+six parameters (Mojo's `def_function` limit for now) and defaults that are not plain literals.
+A function named with `--fn` that cannot be bridged makes `new` fail.
+
+## Types at the boundary
+
+| Original hint | Stub type | Accepted from Python |
+| --- | --- | --- |
+| `int` | `Int` | an `int` within 64 bits (not a `bool`) |
+| `float` | `Float64` | a `float` (not an `int`) |
+| `bool`, `str` | `Bool`, `String` | exactly that type |
+| `list[T]` | `List[T]` | a `list` whose items are exactly `T` |
+| `tuple[T, U]` | `Tuple[T, U]` | a `tuple` of that length and those types |
+| `T \| None` | `Optional[T]` | `None` or `T` |
+| `None` (return) | no return type | |
+| anything else, or no hint | `PythonObject` | anything |
+
+Conversion is strict on purpose. A value that does not fit raises `PortCannotTake` (a
+`TypeError` subclass) naming the parameter and what it got; it never matches a recorded error.
+`Int(py=x)` alone would turn `3.7` into `3` and `"3"` into `3`, and a port would pass cases it
+does not handle. When the original takes more than one type (an untyped number gets ints and
+floats), declare the parameter `PythonObject` in `port.mojo`, deal with each type in the port,
+and run `refresh`. A `PythonObject` parameter or result is where the port works on Python
+objects; `bridge.json` and `port.mojo` declare each one.
+
+A parameter the original changes in place gets `mut xs: List[T]` in the stub, and the bindings
+write the port's list back into the caller's own object (`xs[:] = ...`), not a copy. `refresh`
+warns when a list the original changes is not `mut` in the port.
+
+## Raising Python exceptions
+
+A port raises `Error("ValueError: message")`. The shim raises the builtin exception named
+before the colon, with the rest as its argument (`Error("ZeroDivisionError")` gives one with no
+argument). An error that names no builtin exception raises `PortError`. An exception raised by
+Python code the port called (through a `PythonObject`) reaches the shim as a Mojo error without
+its type, so it also raises `PortError`: catch it in the port and re-raise it with its name.
+
+## Changing a signature
+
+Edit the types in `port.mojo` and run `refresh` (or `build`). Keep the parameters in the
+original's order; names may differ (Mojo reserves some, such as `ref` or `out`: stubs add `_`).
+`refresh` refuses a port whose functions are missing, take a different number of parameters, or
+use a type it cannot convert, and says which.
+
+## Limits for now
+
+- `mojo.importer` is not used: build with `bridge build`.
+- Mojo's `print` writes to file descriptor 1, not to Python's `sys.stdout`; `diff` (#8) has to
+  capture it there.
+- No classes or methods, no `*args` or `**kwargs` (refused, as in `record`).
+- Nested containers (`list[list[int]]`) and dicts stay `PythonObject`.
