@@ -2,7 +2,7 @@
 
 The child has its own interpreter, file descriptor 0 on /dev/null, and talks to the parent over
 a pipe. Requests: ("load",), ("plan", only, count, seed, inputs), ("call", fn, args, kwargs),
-("fingerprint",). Every answer is ("ok", payload) or ("error", message): a failure of the
+("fingerprint",), ("describe", only), ("recheck", keys). Every answer is ("ok", payload) or ("error", message): a failure of the
 recorder itself is never reported as behavior of the original.
 """
 
@@ -95,6 +95,35 @@ def fingerprint(module, before: set[str]) -> dict:
     }
 
 
+def _hash_key(key: str, root: Path) -> str | None:
+    """The hash of a recorded fingerprint entry as it is now, or None when it is gone or cannot
+    be found from here (`{elsewhere}/...`)."""
+    if key.startswith("{elsewhere}/"):
+        return None
+    if key.startswith("{python}/"):
+        candidates = [Path(sys.prefix).resolve() / key[len("{python}/"):]]
+    elif key.startswith("{import}/"):
+        candidates = [Path(e or ".").resolve() / key[len("{import}/"):] for e in sys.path]
+    else:
+        candidates = [root / key]
+    for path in candidates:
+        if key.endswith("/") and path.is_dir():
+            listing = "\n".join(sorted(e.name for e in path.iterdir()))
+            return hashlib.sha256(listing.encode()).hexdigest()
+        if not key.endswith("/") and path.is_file():
+            return _sha256_file(path)
+    return None
+
+
+def recheck(module, before: set[str], keys: list[str]) -> dict:
+    """The fingerprint as it is now, and the current hash of each recorded entry: modules the
+    calls imported lazily and data files they read are not imported again by loading the unit."""
+    fresh = fingerprint(module, before)
+    root = Path(module.__file__).resolve().parent
+    hashes = {key: fresh["files"][key] if key in fresh["files"] else _hash_key(key, root) for key in keys}
+    return {"fresh": fresh, "hashes": hashes, "module": module.__name__, "file": str(Path(module.__file__).resolve())}
+
+
 def _check_inputs(module, functions: dict, inputs: list[dict]) -> list[str]:
     """Refuse `--inputs` lines that name an unrecorded function or do not fit its signature."""
     problems = []
@@ -170,6 +199,8 @@ def handle(state: State, target: str, request) -> object:
         return {"module": module.__name__, "functions": functions, "skipped": skipped}
     if kind == "fingerprint":
         return fingerprint(state.module, state.before)
+    if kind == "recheck":
+        return recheck(state.module, state.before, request[1])
     raise RuntimeError(f"unknown request {kind!r}")
 
 

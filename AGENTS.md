@@ -25,6 +25,7 @@ pixi run mojo run path/to/test_x.mojo   # a Mojo test file
 pixi run python -m mojo_anything.record path/to/unit.py --out DIR   # record a unit (docs/record.md)
 pixi run python -m mojo_anything.bridge new path/to/unit.py --out PORT_DIR   # stubs + bindings (docs/bridge.md)
 pixi run python -m mojo_anything.bridge build PORT_DIR
+pixi run python -m mojo_anything.diff REC_DIR PORT_DIR --target path/to/unit.py   # port vs recording (docs/diff.md)
 ```
 
 - There is no `mojo test`: a Mojo test file ends with

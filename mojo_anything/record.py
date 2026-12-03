@@ -84,9 +84,14 @@ class Original:
         self.ctx = multiprocessing.get_context("spawn")
         self.proc = self.conn = None
 
+    def _entry(self, child) -> tuple:
+        """The child's main function and its arguments."""
+        return _worker.main, (child, self.target)
+
     def _start(self):
         parent, child = self.ctx.Pipe()
-        self.proc = self.ctx.Process(target=_worker.main, args=(child, self.target), daemon=True)
+        main, args = self._entry(child)
+        self.proc = self.ctx.Process(target=main, args=args, daemon=True)
         self.proc.start()
         child.close()
         self.conn = parent

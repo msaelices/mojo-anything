@@ -52,12 +52,12 @@ Planned; directories marked *(planned)* do not exist yet.
 | Path | What lives there |
 | --- | --- |
 | `skills/mojo-anything/` *(planned)* | The agent skill: the workflow and the per-language traps |
-| `mojo_anything/` | The Python tooling. Today: the recording format (`cases.py`), `record` and `bridge`. Planned: analyze, bridge, diff, fuzz, bench, gate, selftest |
+| `mojo_anything/` | The Python tooling. Today: the recording format (`cases.py`), `record`, `bridge` and `diff`. Planned: analyze, fuzz, bench, gate, selftest |
 | `tests/` | Tests for the tooling (pytest) |
 | `smoke/` | Toolchain smoke tests |
 | `scripts/` | Repo maintenance scripts (`format_mojo.py`) |
 | `demo/` *(planned)* | Real ports, kept with their recordings (first: CPython's `colorsys`) |
-| `docs/` | Agent setup, the recording format, `record`, `bridge`, lessons from rust-anything; later guides |
+| `docs/` | Agent setup, the recording format, `record`, `bridge`, `diff`, lessons from rust-anything; later guides |
 | `DECISIONS.md` | Decisions taken and why |
 | `AGENTS.md`, `REVIEW.md` | Guidance for coding agents, and how to review a pull request |
 
