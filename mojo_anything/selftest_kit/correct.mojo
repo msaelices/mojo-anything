@@ -2,6 +2,8 @@
 
 
 def add(a: Int, b: Int) raises -> Int:
+    if (b > 0 and a > Int.MAX - b) or (b < 0 and a < Int.MIN - b):
+        raise Error("OverflowError: the sum does not fit in 64 bits")
     return a + b
 
 

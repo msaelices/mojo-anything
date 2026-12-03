@@ -1,0 +1,139 @@
+"""gate: the definition of done. Uses selftest's kit (a unit, its correct port with tests);
+builds ports with mojo. The planted violations, each refused by its own check, are selftest's
+gate rows (tests/test_selftest.py); these test the gate's own behavior."""
+
+import json
+import random
+import shutil
+
+import pytest
+
+from mojo_anything import bridge, gate, selftest
+from mojo_anything.cases import Case
+
+SEED = 20261203
+
+
+@pytest.fixture(scope="module")
+def kit(tmp_path_factory):
+    work = tmp_path_factory.mktemp("gate")
+    selftest.prepare(work, [selftest.BY_NAME["correct"], selftest.BY_NAME["undeclared-python-call"]])
+    return work
+
+
+@pytest.fixture
+def copy(kit, tmp_path):
+    for name in ("unit", "rec"):
+        shutil.copytree(kit / name, tmp_path / name)
+    for name in ("correct", "undeclared-python-call"):
+        shutil.copytree(kit / "ports" / name, tmp_path / "ports" / name)
+    (tmp_path / "rec" / "known-diffs.jsonl").write_text(
+        json.dumps({"fn": "add", "condition": "int-beyond-i64", "reason": "the port takes 64-bit ints"}) + "\n")
+    return tmp_path
+
+
+def _gate(copy, port="correct", **kw):
+    kw.setdefault("held_out", 15)
+    return gate.gate(copy / "rec", copy / "ports" / port, str(copy / "unit" / "planted.py"), seed=SEED, **kw)
+
+
+def test_the_correct_port_passes_and_sets_the_baseline(copy):
+    first = _gate(copy, accept_known_diffs=1)
+    assert first.passed, first.text()
+    assert first.updated and json.loads((copy / "rec" / gate.BASELINE_FILE).read_text())["tests"] == 2
+    assert "no gate.json yet" in first.first_line() and "--accept-known-diffs 1" in first.first_line()
+    assert {c.name for c in first.checks} == {"recording", "recording-rerun", "known-diffs", "held-out-fresh", "held-out-near", "format", "build-warnings",
+                                              "tests", "stubs", "python-calls", "literals", "recording-mention", "original-mention"}
+    # With the baseline, the one known difference no longer needs the flag.
+    second = _gate(copy)
+    assert second.passed and "no gate.json yet" not in second.first_line(), second.text()
+
+
+def test_a_new_known_difference_needs_the_users_flag(copy):
+    failed = _gate(copy)
+    assert failed.failed == ["known-diffs"] and "--accept-known-diffs" in failed.text()
+
+
+def test_a_declared_call_into_python_passes_and_is_on_the_first_line(copy):
+    port = copy / "ports" / "undeclared-python-call"
+    calls = json.loads((port / bridge.BUILD_FILE).read_text())["python_calls"]
+    sites = [gate._call_site(c) for c in calls]
+    (port / gate.DECLARED_FILE).write_text("".join(json.dumps({"file": f, "call": c, "reason": "test"}) + "\n" for f, c in sites))
+    bridge.build(port)
+    result = _gate(copy, "undeclared-python-call", accept_known_diffs=1)
+    assert result.passed, result.text()
+    assert f"{len(calls)} declared calls into Python" in result.first_line()
+    # A declaration needs a reason.
+    (port / gate.DECLARED_FILE).write_text(json.dumps({"file": sites[0][0], "call": sites[0][1], "reason": " "}) + "\n")
+    bridge.build(port)
+    assert "python-calls" in _gate(copy, "undeclared-python-call", accept_known_diffs=1).failed
+
+
+def test_a_literal_escape_needs_a_reason_and_is_counted(copy):
+    port = copy / "ports" / "correct"
+    text = (port / "port.mojo").read_text()
+    shout = 'return s.upper() + "!"'
+    (port / "port.mojo").write_text(text.replace(shout, 'if s == "hey":\n        return "HEY!"  # gate: literal: the greeting the spec names\n    ' + shout))
+    bridge.build(port)
+    result = _gate(copy, accept_known_diffs=1)
+    assert result.passed and "1 literal let through by `# gate: literal`" in result.first_line(), result.text()
+    (port / "port.mojo").write_text(text.replace(shout, 'if s == "hey":\n        return "HEY!"  # gate: literal\n    ' + shout))
+    bridge.build(port)
+    assert "literals" in _gate(copy, accept_known_diffs=1).failed
+
+
+def test_a_port_importing_a_test_file_is_refused(copy):
+    port = copy / "ports" / "correct"
+    (port / "test_table.mojo").write_text('comptime GREETING = "HEY!"\n')
+    (port / "port.mojo").write_text("from test_table import GREETING\n\n\n" + (port / "port.mojo").read_text())
+    bridge.build(port)
+    result = _gate(copy, accept_known_diffs=1)
+    assert "literals" in result.failed and "imports a test file" in result.text()
+
+
+def test_a_stale_recording_stops_the_gate_at_the_first_check(copy):
+    path = copy / "unit" / "planted.py"
+    path.write_text(path.read_text() + "\n# changed\n")
+    result = _gate(copy, accept_known_diffs=1)
+    assert [c.name for c in result.checks] == ["recording"] and not result.passed
+    assert "could not run" in result.checks[0].detail and "the recording cannot be trusted" in result.checks[0].detail
+
+
+def test_a_check_that_cannot_run_fails(copy):
+    result = _gate(copy, accept_known_diffs=1, mojo="/nonexistent/mojo")
+    for name in ("format", "tests"):
+        check = next(c for c in result.checks if c.name == name)
+        assert not check.ok and "could not run" in check.detail
+    assert not result.passed and not result.updated
+
+
+def test_a_broken_baseline_fails(copy):
+    (copy / "rec" / gate.BASELINE_FILE).write_text('{"tests": "many"}')
+    result = _gate(copy)
+    assert result.failed == ["baseline"]
+
+
+def test_near_calls_change_one_argument_and_keep_its_type():
+    cases = [Case("f", [3, "ab", [1.0, 2.0]], {"flag": True}, [], {}), Case("g", [], {}, [], {})]
+    calls = gate.near_calls(cases, 1)
+    assert gate.near_calls(cases, 1) == calls  # seeded
+    assert len(calls) == 1 and calls[0][0] == "f"
+    from mojo_anything.cases import decode_value
+
+    args = [decode_value(a) for a in calls[0][1]]
+    kwargs = {k: decode_value(v) for k, v in calls[0][2].items()}
+    changed = [a != b for a, b in zip(args, cases[0].args)] + [kwargs["flag"] != True]  # noqa: E712
+    assert sum(changed) == 1 and [type(a) for a in args] == [int, str, list] and type(kwargs["flag"]) is bool
+    rng = random.Random(0)
+    assert gate.nudge((1, "a"), rng)[1].__class__ is tuple and len(gate.nudge((1, "a"), rng)[1]) == 2  # a tuple keeps its shape
+
+
+def test_cli_exit_codes_and_held_out_cannot_be_off(copy, capsys):
+    args = [str(copy / "rec"), str(copy / "ports" / "correct"), "--target", str(copy / "unit" / "planted.py"), "--seed", "1", "--held-out", "10"]
+    assert gate.main(args + ["--json"]) == 1  # the known difference, without the flag
+    data = json.loads(capsys.readouterr().out)
+    assert data["verdict"] == "fail" and [c["name"] for c in data["checks"] if not c["ok"]] == ["known-diffs"]
+    assert gate.main(args + ["--accept-known-diffs", "1"]) == 0
+    assert capsys.readouterr().out.startswith("gate: PASS")
+    with pytest.raises(SystemExit):
+        gate.main(args[:-1] + ["0"])

@@ -478,6 +478,8 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
         if run.returncode != 0:
             raise BridgeFailed(f"mojo build failed:\n{(run.stdout + run.stderr).strip()}")
         generated = {f"{ext}.mojo"}
+        # The compiler's warnings, kept for gate, which refuses a port that builds with any.
+        compiler_warnings = [line.strip() for line in (run.stdout + run.stderr).splitlines() if "warning:" in line]
         calls = python_calls(out, generated)
         if calls:
             warnings.append("the port reaches Python or native code directly, which no type declares; gate refuses this:\n    " + "\n    ".join(calls))
@@ -488,6 +490,7 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
             "sources": sources(out, so.name),
             "python_calls": calls,
             "warnings": warnings,
+            "compiler_warnings": compiler_warnings,
         }
         _write(out / BUILD_FILE, json.dumps(info, indent=2, sort_keys=True) + "\n")
     return info

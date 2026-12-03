@@ -7,7 +7,7 @@ import shutil
 import pytest
 
 from mojo_anything import bridge, fuzz, record, selftest
-from mojo_anything.cases import BACKUP_SUFFIX, CASES_FILE, SIDECAR_FILE, read_recording
+from mojo_anything.cases import BACKUP_SUFFIX, CASES_FILE, SIDECAR_FILE, decode_value, read_recording
 from mojo_anything.diff import diff
 
 # Right for every recorded input (small ints), wrong once a sum leaves 32 bits.
@@ -39,15 +39,10 @@ def _known_i64(rec):
     (rec / "known-diffs.jsonl").write_text(json.dumps({"fn": "add", "condition": "int-beyond-i64", "reason": "64-bit ints"}) + "\n")
 
 
-def test_the_correct_port_differs_only_where_64_bits_overflow(kit, rec):
-    # The kit's port is right for every input but one kind: a sum beyond 64 bits wraps around,
-    # where Python's int does not. fuzz finds that, and nothing else.
+def test_the_correct_port_passes_and_the_seed_is_printed(kit, rec):
     _known_i64(rec)
     result = fuzz.fuzz(rec, kit / "ports" / "correct", str(kit / "unit" / "planted.py"), seed=SEED, examples=60)
-    assert [(f.fn, f.channel) for f in result.found] == [("add", "ok")], result.text()
-    a, b = result.found[0].args
-    a, b = (int(v["$int"]) if isinstance(v, dict) else v for v in (a, b))
-    assert not -(2**63) <= a + b < 2**63
+    assert result.passed, result.text()
     assert all(n > 0 for n in result.compared.values()) and set(result.compared) == {"add", "greet", "scale", "safe_div", "shout"}
     assert result.text().startswith(f"fuzz: seed {SEED},")
 
@@ -57,10 +52,11 @@ def test_a_port_wrong_only_beyond_the_recorded_inputs_is_caught_on_a_fixed_seed(
     unit = str(kit / "unit" / "planted.py")
     assert diff(rec, kit / "ports" / "int32", unit).passed  # the recording does not cover it
     results = [fuzz.fuzz(rec, kit / "ports" / "int32", unit, seed=SEED, examples=100) for _ in range(2)]
+    # Two kinds: the 32-bit sum, and the overflow check the port left out.
     for result in results:
-        assert [(f.fn, f.channel) for f in result.found] == [("add", "ok")], result.text()
-    first = results[0].found[0]
-    assert (first.args, first.kwargs) == (results[1].found[0].args, results[1].found[0].kwargs)  # same seed, same input
+        assert sorted(f.channel for f in result.found) == ["ok", "outcome: OverflowError expected, got a return"], result.text()
+    first, again = ([f for f in r.found if f.channel == "ok"][0] for r in results)
+    assert (first.args, first.kwargs) == (again.args, again.kwargs)  # same seed, same input
     a, b = first.args
     assert all(type(v) is int for v in (a, b))  # plain JSON ints: within 64 bits
     assert not -(2**31) <= a + b < 2**31 and -(2**63) <= a + b < 2**63  # the 32-bit bug, not the 64-bit overflow
@@ -70,7 +66,7 @@ def test_a_port_wrong_only_beyond_the_recorded_inputs_is_caught_on_a_fixed_seed(
 def test_without_known_differences_each_kind_of_difference_is_reported(kit, rec):
     result = fuzz.fuzz(rec, kit / "ports" / "int32", str(kit / "unit" / "planted.py"), seed=SEED, examples=100)
     kinds = {fuzz._kind_of(f.channel) for f in result.found if f.fn == "add"}
-    assert kinds == {"ok", "port refused (PortCannotTake)"}, result.text()
+    assert kinds == {"ok", "outcome", "port refused (PortCannotTake)"}, result.text()
 
 
 def test_append_adds_the_difference_to_the_recording_and_diff_then_replays_it(kit, rec):
@@ -78,15 +74,15 @@ def test_append_adds_the_difference_to_the_recording_and_diff_then_replays_it(ki
     unit = str(kit / "unit" / "planted.py")
     before = len(read_recording(rec).cases)
     result = fuzz.fuzz(rec, kit / "ports" / "int32", unit, seed=SEED, examples=100, append=True)
-    assert [f.appended for f in result.found] == [True]
+    assert [f.appended for f in result.found] == [True, True]
     cases = read_recording(rec).cases
-    assert len(cases) == before + 1 and cases[-1].src == "fuzz" and cases[-1].args == result.found[0].args
+    assert len(cases) == before + 2 and {c.src for c in cases[-2:]} == {"fuzz"} and [c.args for c in cases[-2:]] == [[decode_value(a) for a in f.args] for f in result.found]
     verdict = diff(rec, kit / "ports" / "int32", unit)
-    assert not verdict.passed and list(verdict.groups) == [("add", "ok")]
+    assert not verdict.passed and {channel.split(":")[0] for _, channel in verdict.groups} == {"ok", "outcome"}
     assert diff(rec, kit / "ports" / "correct", unit).passed
-    # Once in the recording, the same difference is not appended twice.
+    # Once in the recording, the same differences are not appended twice.
     again = fuzz.fuzz(rec, kit / "ports" / "int32", unit, seed=SEED, examples=100, append=True)
-    assert [f.appended for f in again.found] == [False] and len(read_recording(rec).cases) == before + 1
+    assert not any(f.appended for f in again.found) and len(read_recording(rec).cases) == before + 2
 
 
 def test_an_interrupted_append_is_undone_before_fuzz_runs(kit, rec):

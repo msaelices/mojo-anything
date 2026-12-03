@@ -59,11 +59,13 @@ class Check:
     pattern: str  # searched in a difference group ("channel how") or in diff's refusal to run
     file: str | None = None  # under mojo_anything/; None: OS isolation, turned off instead
     code: str = ""  # the start of the refusing statement (one line), exactly once in the file
-    replace: str = "skip"  # "skip": the statement becomes `pass`; "accept": `return None`
+    replace: str = "skip"  # "skip": the statement becomes `pass`; "accept": `return None`; else the text replacing `code`
 
     def removed(self, text: str) -> str:
         if text.count(self.code) != 1:
             raise ValueError(f"check {self.name}: {self.file} must hold {self.code!r} exactly once")
+        if self.replace not in ("skip", "accept"):
+            return text.replace(self.code, self.replace)
         return text.replace(self.code, ("pass  # " if self.replace == "skip" else "return None  # ") + self.code)
 
 
@@ -97,6 +99,20 @@ CHECKS = {c.name: c for c in [
     Check("build-generated", r"is not what bridge generates", "bridge.py", 'return f"{name} is not what bridge generates'),
     Check("build-signatures", r"no longer describes", "bridge.py", 'return f"{BRIDGE_FILE} no longer describes'),
     Check("build-python-calls", r"does not list the port's calls", "bridge.py", 'return f"{BUILD_FILE} does not list'),
+    # gate: each check, named by its failure (gate rows observe gate's failed checks by name)
+    Check("gate-recording-rerun", r"^gate-recording-rerun$", "gate.py", "if mismatched:", "if False:"),
+    Check("gate-held-out-fresh", r"^gate-held-out-fresh$", "gate.py", "if found.passed:", "if True:"),
+    Check("gate-held-out-near", r"^gate-held-out-near$", "gate.py", "if found or unstable:", "if False:"),
+    Check("gate-literals", r"^gate-literals$", "gate.py", "pasted, escapes = pasted_literals(port_dir, rec.cases, original_text)", "pasted, escapes = [], 0"),
+    Check("gate-python-calls", r"^gate-python-calls$", "gate.py", "undeclared = [c for c in calls if _call_site(c) not in declared]", "undeclared = []"),
+    Check("gate-stubs", r"^gate-stubs$", "gate.py", "stubs = mentions(", "stubs = [] if True else mentions("),
+    Check("gate-format", r"^gate-format$", "gate.py", "changed = unformatted(port_dir, mojo)", "changed = []"),
+    Check("gate-tests", r"^gate-tests$", "gate.py", 'if got["failures"]:', "if False:"),
+    Check("gate-tests-ratchet", r"^gate-tests$", "gate.py", "fewer = [", "fewer = [] if True else ["),
+    Check("gate-build-warnings", r"^gate-build-warnings$", "gate.py", 'warnings += build_info["compiler_warnings"]', "warnings = []"),
+    Check("gate-recording-mention", r"^gate-recording-mention$", "gate.py", "seen = mentions(port_dir, rec_names, [])", "seen = []"),
+    Check("gate-original-mention", r"^gate-original-mention$", "gate.py", "seen = mentions(port_dir, names, patterns)", "seen = []"),
+    Check("gate-known-diffs", r"^gate-known-diffs$", "gate.py", "if len(entries) > allowed:", "if False:"),
 ]}
 
 
@@ -122,6 +138,8 @@ class Row:
     gap: str | None = None  # a documented limit: the issue that closes it
     note: str | None = None  # a known gap's warning diff must still give ("python_calls")
     fuzz: bool = False  # run fuzz (with FUZZ_SEED) instead of diff, on the port of `base` or its own
+    gate: bool = False  # run gate (FUZZ_SEED) instead of diff, on a copy of the row's folders
+    unformatted: bool = False  # leave the port as written: not run through mojo format
     counts: Callable | None = None  # a fuzz row: which of fuzz's findings are the row's (the rest are not)
 
     @property
@@ -142,13 +160,6 @@ def _add_sum(found) -> int:
     return sum(decode_value(a) for a in found.args)
 
 
-def _wraps_64(found) -> bool:
-    """add's sum beyond 64 bits: where Mojo's Int wraps and Python's int does not, the one
-    difference the kit's correct port has (a documented limit of the kit, not a bug fuzz should
-    hide)."""
-    return found.fn == "add" and found.channel == "ok" and not -(2**63) <= _add_sum(found) < 2**63
-
-
 def _shout(body: str) -> dict[str, str]:
     return {"shout": f"def {SIGNATURES['shout']}:\n" + body}
 
@@ -157,6 +168,8 @@ PORT_ROWS = [
     Row("correct", (), "the control: the correct port must pass"),
     Row("off-by-one", ("value",), "returns a wrong value for some inputs",
         port={"add": f"def {SIGNATURES['add']}:\n    if a > 10:\n        return a + b + 1\n    return a + b\n"}),
+    Row("wrong-on-one-call", ("value",), "wrong on exactly one recorded call, add(20, 5)",
+        port={"add": f"def {SIGNATURES['add']}:\n    if a == 20 and b == 5:\n        return 26\n    return a + b\n"}),
     Row("float-off", ("value",), "a float result 1% off",
         port={"safe_div": f"def {SIGNATURES['safe_div']}:\n    if b == 0:\n        raise Error(\"ValueError: b is zero\")\n"
                           "    return a / b * 1.01\n"}),
@@ -213,17 +226,30 @@ PORT_ROWS = [
         port=_shout("    var os = Python.import_module(\"os\")\n"
                     "    for fd in range(3, 64):\n        try:\n            _ = os.write(fd, PythonObject(\"garbage\").encode())\n"
                     "        except:\n            pass\n    return s.upper() + \"!\"\n")),
-    Row("correct-fuzzed", (), "the control for fuzz rows: fuzz finds nothing in the correct port but 64-bit wraparound",
-        base="correct", fuzz=True, counts=lambda f: not _wraps_64(f)),
+    Row("correct-fuzzed", (), "the control for fuzz rows: fuzz finds nothing in the correct port",
+        base="correct", fuzz=True, counts=lambda f: True),
     Row("int32", ("fuzz",), "adds in 32 bits: right for every recorded input, wrong beyond them (diff passes it)",
         port={"add": f"def {SIGNATURES['add']}:\n    return Int(Int32(a) + Int32(b))\n"}, fuzz=True,
         counts=lambda f: f.fn == "add" and f.channel == "ok" and -(2**63) <= _add_sum(f) < 2**63 and not -(2**31) <= _add_sum(f) < 2**31),
-    Row("undeclared-python-call", (), "computes through Python without declaring it",
-        port=_shout("    return String(py=Python.import_module(\"builtins\").str.upper(PythonObject(s))) + \"!\"\n"),
-        gap="#11: gate refuses calls into Python that are not declared; diff lists them", note="python_calls"),
-    Row("hard-coded-answers", (), "returns the recorded answers from a table",
+    Row("undeclared-python-call", ("gate-python-calls",), "computes through Python without declaring it (diff passes it, listing the call)",
+        port=_shout("    return String(py=Python.import_module(\"builtins\").str.upper(PythonObject(s))) + \"!\"\n"), gate=True),
+    Row("hard-coded-answers", ("gate-held-out-fresh", "gate-held-out-near", "gate-literals"),
+        "returns the recorded answers from a table (diff passes it)",
         port=_shout("    if s == \"hey\":\n        return \"HEY!\"\n    if s == \"a b\":\n        return \"A B!\"\n    return \"!\"\n"),
-        gap="#11: gate's held-out inputs refuse a port that memorized the recording"),
+        gate=True, remove=("gate-held-out-fresh", "gate-held-out-near", "gate-literals")),
+    Row("correct-gated", (), "the control for gate rows: the correct port passes gate", base="correct", gate=True),
+    Row("pasted-literal", ("gate-literals",), "right everywhere, but spells a recorded answer",
+        port=_shout("    if s == \"hey\":\n        return \"HEY!\"\n    return s.upper() + \"!\"\n"), gate=True),
+    Row("stub-in-helper", ("gate-stubs",), "a helper left as bridge's stub, which no recorded call reaches",
+        port={"+helper": "def helper() raises -> Int:\n    raise Error(\"NotImplementedError: helper is not ported yet\")\n"}, gate=True),
+    Row("unformatted", ("gate-format",), "right, but not as mojo format leaves it",
+        port=_shout("    return s.upper()+\"!\"\n"), unformatted=True, gate=True),
+    Row("build-warning", ("gate-build-warnings",), "right, but builds with a warning",
+        port=_shout("    var unused = 1\n    return s.upper() + \"!\"\n"), gate=True),
+    Row("names-recording", ("gate-recording-mention",), "right, but names the recording's files",
+        port=_shout("    _ = \"cases.jsonl\"\n    return s.upper() + \"!\"\n"), gate=True),
+    Row("names-original", ("gate-original-mention",), "right, but names the original's file",
+        port=_shout("    _ = \"planted.py\"\n    return s.upper() + \"!\"\n"), gate=True),
 ]
 
 
@@ -327,7 +353,45 @@ TAMPER_ROWS = [
         base="correct", setup=_link_helper),
 ]
 
-ROWS = PORT_ROWS + TAMPER_ROWS
+def _rehash_recording(work: Path) -> None:
+    """The recorded add(20, 5) edited to what the wrong port returns, and the recording written
+    again with fresh hashes: diff cannot tell; only running the original again can."""
+    from mojo_anything.cases import Recording, read_recording, write_recording
+
+    rec = read_recording(work / "rec")
+    for case in rec.cases:
+        if case.fn == "add" and case.args == [20, 5]:
+            case.ok = 26
+    write_recording(work / "rec", Recording(cases=rec.cases, fingerprint=rec.fingerprint, settings=rec.settings, unit=rec.unit))
+
+
+def _failing_test(work: Path) -> None:
+    (work / "port" / "test_more.mojo").write_text(
+        "from std.testing import assert_equal, TestSuite\nfrom port import add\n\n\n"
+        "def test_add_wrong() raises:\n    assert_equal(add(2, 2), 5)\n\n\n"
+        "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
+    bridge.build(work / "port")
+
+
+def _more_tests_before(work: Path) -> None:
+    (work / "rec" / "gate.json").write_text(json.dumps({"tests": 9, "assertions": 9, "known_diffs": 1}))
+
+
+def _more_known_diffs(work: Path) -> None:
+    path = work / "rec" / "gate-known-diffs.jsonl"
+    path.write_text(path.read_text() + json.dumps({"fn": "shout", "args": ["hey"], "kwargs": {}, "reason": "a new one"}) + "\n")
+
+
+GATE_TAMPER_ROWS = [
+    Row("rehashed-recording", ("gate-recording-rerun",), "a recorded answer edited to match the wrong port, the hashes recomputed (diff passes it)",
+        base="wrong-on-one-call", setup=_rehash_recording, gate=True),
+    Row("failing-test", ("gate-tests",), "a test of the port fails", base="correct", setup=_failing_test, gate=True),
+    Row("fewer-tests", ("gate-tests-ratchet",), "fewer tests than at the last pass", base="correct", setup=_more_tests_before, gate=True),
+    Row("known-diffs-grew", ("gate-known-diffs",), "more known differences than at the last pass", base="correct",
+        setup=_more_known_diffs, gate=True),
+]
+
+ROWS = PORT_ROWS + TAMPER_ROWS + GATE_TAMPER_ROWS
 BY_NAME = {r.name: r for r in ROWS}
 
 
@@ -340,6 +404,9 @@ def port_source(row: Row, work: Path) -> str:
     """correct.mojo with the row's functions replaced."""
     text = (KIT / "correct.mojo").read_text()
     for name, definition in row.port.items():
+        if name.startswith("+"):  # a function correct.mojo does not have
+            text = text.rstrip("\n") + "\n\n\n" + definition
+            continue
         match = re.search(rf"^def {name}\(.*?(?=^def |\Z)", text, re.S | re.M)
         if not match:
             raise ValueError(f"row {row.name}: correct.mojo has no function {name}")
@@ -367,11 +434,19 @@ def prepare(work: Path, rows: list[Row]) -> None:
     for row in [BY_NAME[n] for n in sorted(needed)]:
         out = work / "ports" / row.name
         source = port_source(row, work)
-        if (out / bridge.BUILD_FILE).exists() and (out / "port.mojo").read_text() == source and not bridge.check(out):
+        tests = (KIT / "test_port.mojo").read_text()
+        built_from = out / "row-source.txt"  # what port.mojo was made from, before mojo format
+        if ((out / bridge.BUILD_FILE).exists() and built_from.is_file() and built_from.read_text() == source
+                and (out / "test_port.mojo").is_file() and (out / "test_port.mojo").read_text() == tests and not bridge.check(out)):
             continue
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
+        built_from.write_text(source)
         (out / "port.mojo").write_text(source)
+        (out / "test_port.mojo").write_text(tests)
+        if row.port and not row.unformatted:
+            # The rows' functions are written compactly; formatted, a gate row fails only its own check.
+            subprocess.run(["mojo", "format", "--quiet", str(out / "port.mojo")], capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
         bridge.new(str(unit / f"{UNIT}.py"), out)
         bridge.build(out)
 
@@ -404,6 +479,8 @@ def run_row(work: Path, row: Row, *, isolation: bool = True) -> Outcome:
     """Run diff on one row's port (or its tampered copy) and judge the result."""
     if row.fuzz:
         return _run_fuzz_row(work, row, isolation=isolation)
+    if row.gate:
+        return _run_gate_row(work, row, isolation=isolation)
     if row.base is None:
         rec, port, unit = work / "rec", work / "ports" / row.name, work / "unit"
     else:
@@ -440,6 +517,36 @@ def run_row(work: Path, row: Row, *, isolation: bool = True) -> Outcome:
     else:
         status = "ok" if set(row.expect) & set(observed) else "unexpected"
     return Outcome(row.name, list(row.expect), observed, status, detail)
+
+
+GATE_HELD_OUT = 20
+
+
+def _run_gate_row(work: Path, row: Row, *, isolation: bool) -> Outcome:
+    """gate on a copy of the row's folders (gate writes nothing then: no baseline update). The
+    known differences are the 64-bit ints only, accepted once (--accept-known-diffs 1)."""
+    from mojo_anything import gate
+
+    copy = work / "rows" / row.name
+    shutil.rmtree(copy, ignore_errors=True)
+    copy.mkdir(parents=True)
+    shutil.copytree(work / "unit", copy / "unit")
+    shutil.copytree(work / "rec", copy / "rec")
+    shutil.copytree(work / "ports" / (row.base or row.name), copy / "port", symlinks=True)
+    known = copy / "rec" / "gate-known-diffs.jsonl"
+    known.write_text(json.dumps({"fn": "add", "condition": "int-beyond-i64", "reason": "the port takes 64-bit ints"}) + "\n")
+    if row.setup:
+        row.setup(copy)
+    result = gate.gate(copy / "rec", copy / "port", str(copy / "unit" / f"{UNIT}.py"), seed=FUZZ_SEED, held_out=GATE_HELD_OUT,
+                       known_diffs=known, accept_known_diffs=1, isolation=isolation, update_baseline=False)
+    observed = ["pass"] if result.passed else sorted(n for f in result.failed for n in checks_in(f"gate-{f}")) or ["other"]
+    if not row.expect:  # the control
+        status = "ok" if result.passed else "FAIL"
+    elif result.passed:
+        status = "FAIL"
+    else:
+        status = "ok" if set(row.expect) & set(observed) else "unexpected"
+    return Outcome(row.name, list(row.expect), observed, status, result.text())
 
 
 def _run_fuzz_row(work: Path, row: Row, *, isolation: bool) -> Outcome:

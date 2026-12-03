@@ -161,8 +161,8 @@ directory and matches on another clone.
 - The checks are best-effort. They follow the project's own code, not Python's standard library
   or installed packages: a function that reads the clock through a library
   (`email.utils.localtime()`) and gets the same answer in both runs (the year) is recorded.
-  `--pin-clock` will close that; until then, `gate`'s fresh re-runs of the original (#11) catch a
-  recording that no longer matches.
+  `--pin-clock` will close that; until then, `gate`'s re-run of the original on every recorded
+  call (`recording-rerun`) catches a recording that no longer matches.
 
 - A unit is imported as a top-level module: a module inside a package that uses relative imports
   cannot be recorded yet.
