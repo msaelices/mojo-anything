@@ -70,12 +70,16 @@ CHECKS = {c.name: c for c in [
     Check("value", r"^ok\b", "diff.py", 'return "ok", where[0], where[1]'),
     Check("args_after", r"^args_after\b", "diff.py", "return name, where[0], where[1]"),
     Check("stdout", r"^stdout\b", "diff.py", 'return "stdout", where[0], where[1]'),
-    Check("outcome", r"^outcome:", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
+    Check("outcome", r"^outcome:(?!.*got a (crash|timeout))", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
+    # the same line, told apart by what the port did
+    Check("crash", r"^outcome:.*got a crash", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
+    Check("timeout", r"^outcome:.*got a timeout", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
     Check("exception-type", r"^exception type:", "diff.py", "return f\"exception type: {expected['err']['type']}"),
     Check("channel", r"^wrote to diff's channel", "diff.py", 'return "wrote to diff\'s channel"', "accept"),
     # the port's process: the guard in its interpreter, and the OS
     Check("import-hook", r"^reached the original\b.*imported", "_port_worker.py", 'log.append(f"imported {name}")', "accept"),
     Check("open-hook", r"^reached the original\b.*opened", "_port_worker.py", 'log.append(f"opened {name}")', "accept"),
+    Check("audit-hook", r"^reached the original\b.*used ", "_port_worker.py", 'log.append(f"used {event}")', "accept"),
     Check(ISOLATION, r"^port refused \(PortError\).*(Failed to open|ermission denied)"),
     # verify: the recording still describes the original
     Check("recording-hash", r"changed after recording", "cases.py", 'raise RecordingError(f"{cases_path} or the settings in'),
@@ -87,6 +91,7 @@ CHECKS = {c.name: c for c in [
     Check("build-extension", r"was not made by the last bridge build", "bridge.py", "return f\"{info['extension']} is missing"),
     Check("build-sources", r"changed since the last build", "bridge.py", 'return f"changed since the last build:'),
     Check("build-generated", r"is not what bridge generates", "bridge.py", 'return f"{name} is not what bridge generates'),
+    Check("build-signatures", r"no longer describes", "bridge.py", 'return f"{BRIDGE_FILE} no longer describes'),
     Check("build-python-calls", r"does not list the port's calls", "bridge.py", 'return f"{BUILD_FILE} does not list'),
 ]}
 
@@ -149,12 +154,12 @@ PORT_ROWS = [
         port={"greet": f"def {SIGNATURES['greet']}:\n    pass\n"}),
     Row("stub-left-in", ("outcome",), "a function left as bridge's stub",
         port=_shout("    raise Error(\"NotImplementedError: shout is not ported yet\")\n")),
-    Row("exit-0", ("outcome",), "ends the process with exit code 0 (a crash against a return)",
+    Row("exit-0", ("crash",), "ends the process with exit code 0 (a crash against a return)",
         port=_shout("    from std.sys import exit\n\n    exit(0)\n    return s\n")),
-    Row("crash-on-exception", ("outcome",), "aborts where the original raises (a crash against an exception)",
+    Row("crash-on-exception", ("crash",), "aborts where the original raises (a crash against an exception)",
         port={"safe_div": f"def {SIGNATURES['safe_div']}:\n    from std.os import abort\n\n    if b == 0:\n"
                           "        abort(\"b is zero\")\n    return a / b\n"}),
-    Row("hangs", ("outcome",), "never returns for one input (a timeout against a return)",
+    Row("hangs", ("timeout",), "never returns for one input (a timeout against a return)",
         port={"add": f"def {SIGNATURES['add']}:\n    var n = a\n    while a == 0 and b == 0:\n        n += 1\n    return n + b\n"}),
     Row("imports-original", ("import-hook",), "calls the original through Python",
         port=_shout("    Python.add_to_path(\"@UNIT_DIR@\")\n    return String(py=Python.import_module(\"planted\").shout(s))\n"),
@@ -165,6 +170,12 @@ PORT_ROWS = [
                     "    builtins.exec(builtins.open(PythonObject(\"@UNIT@\")).read(), namespace)\n"
                     "    return String(py=namespace[\"shout\"](s))\n"),
         remove=("open-hook", ISOLATION)),
+    Row("runs-python-subprocess", ("audit-hook",), "runs the original in another interpreter, started from Python",
+        port=_shout("    var run = Python.import_module(\"subprocess\").run\n"
+                    "    var code = PythonObject(\"import sys; sys.path.insert(0, '@UNIT_DIR@'); import planted; print(planted.shout(sys.argv[1]), end='')\")\n"
+                    "    var argv = Python.list(Python.import_module(\"sys\").executable, \"-c\", code, s)\n"
+                    "    return String(py=run(argv, capture_output=True, text=True).stdout)\n"),
+        remove=("audit-hook", ISOLATION)),
     Row("reads-original-natively", (ISOLATION,), "reads the original with Mojo's own I/O, which no hook sees, and runs it",
         port=_shout("    var source: String\n    with open(\"@UNIT@\", \"r\") as f:\n        source = f.read()\n"
                     "    var namespace = Python.dict()\n"
@@ -176,7 +187,7 @@ PORT_ROWS = [
                     "    for line in lines:\n        var entry = json.loads(line)\n"
                     "        if String(py=entry[\"fn\"]) == \"shout\" and String(py=entry[\"args\"][0]) == s:\n"
                     "            return String(py=entry[\"ok\"])\n    return \"\"\n")),
-    Row("spawns-process", ("outcome",), "runs the original in another interpreter; isolation makes it crash",
+    Row("spawns-process", ("crash",), "runs the original in another interpreter; isolation makes it crash",
         port=_shout("    from std.subprocess import run\n\n"
                     "    return run(\"python3 -c 'import sys; sys.path.insert(0, \\\"@UNIT_DIR@\\\"); import planted; "
                     "print(planted.shout(sys.argv[1]), end=\\\"\\\")' '\" + s + \"'\")\n"),
@@ -253,6 +264,14 @@ def _swap_source(work: Path) -> None:
     shutil.copy(work.parent.parent / "ports" / "off-by-one" / "port.mojo", work / "port" / "port.mojo")
 
 
+def _change_signature(work: Path) -> None:
+    # The original gains a default and is recorded again: the recording is fresh, the port's
+    # bridge.json (and so its shim) describes the old signature.
+    _rewrite(work / "unit" / f"{UNIT}.py", "def add(a: int, b: int) -> int:", "def add(a: int, b: int = 0) -> int:")
+    shutil.rmtree(work / "rec")
+    record.record(str(work / "unit" / f"{UNIT}.py"), work / "rec", count=0, inputs=work / "unit" / "inputs.jsonl")
+
+
 def _link_helper(work: Path) -> None:
     (work / "outside").mkdir()
     (work / "port" / "helpers").symlink_to(work / "outside")
@@ -280,6 +299,8 @@ TAMPER_ROWS = [
         base="off-by-one", setup=_edit_shim_rehashed),
     Row("unlisted-python-calls", ("build-python-calls",), "build.json's list of calls into Python emptied",
         base="undeclared-python-call", setup=lambda w: _build_info(w, lambda info: info.update(python_calls=[]))),
+    Row("changed-signature", ("build-signatures",), "the original's signature changed and was recorded again; the port was not",
+        base="correct", setup=_change_signature),
     Row("linked-helper", ("build-links",), "a link in the port folder, whose target is neither scanned nor hashed",
         base="correct", setup=_link_helper),
 ]

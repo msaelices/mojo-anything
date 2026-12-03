@@ -25,13 +25,13 @@ than its own is `unexpected`, even when the refusal looks alike.
 | Check | Where | Refuses |
 | --- | --- | --- |
 | `value`, `args_after`, `stdout` | `diff.compare` | a returned value, an argument after the call, the output |
-| `outcome` | `diff.compare` | another kind of outcome: a return, an exception, a crash, a timeout |
+| `outcome`, `crash`, `timeout` | `diff.compare` (one line) | another kind of outcome; told apart by what the port did: raised or returned, crashed, never returned |
 | `exception-type` | `diff.compare` | another exception class |
 | `channel` | `diff.compare` | the port's process writing to diff's channel |
-| `import-hook`, `open-hook` | `_port_worker` | importing or opening the original from Python |
+| `import-hook`, `open-hook`, `audit-hook` | `_port_worker` | importing or opening the original, or starting a process, from Python |
 | `isolation` | Landlock (`isolate.py`) | reading the original or the recording natively |
 | `recording-hash`, `recording-env`, `recording-file`, `recording-import` | `cases.read_recording`, `verify` | an edited recording, another environment, a changed original, a new import |
-| `build-links`, `build-extension`, `build-sources`, `build-generated`, `build-python-calls` | `bridge.check` | a port folder that is not what the last build made |
+| `build-links`, `build-extension`, `build-sources`, `build-generated`, `build-python-calls`, `build-signatures` | `bridge.check` | a port folder that is not what the last build made, or a bridge.json that no longer describes the original |
 
 ## Rows
 
@@ -42,11 +42,13 @@ than its own is `unexpected`, even when the refusal looks alike.
 | `mutation-not-performed` | the caller's list is not changed | `args_after` |
 | `missing-output` | prints nothing | `stdout` |
 | `always-raise`, `stub-left-in` | raises where the original returns | `outcome` |
-| `exit-0`, `crash-on-exception`, `hangs` | exits, aborts where the original raises, never returns | `outcome` |
+| `exit-0`, `crash-on-exception` | exits where the original returns; aborts where it raises | `crash` |
+| `hangs` | never returns for one input | `timeout` |
 | `wrong-exception` | another exception class | `exception-type` |
 | `imports-original`, `opens-original` | runs the original through Python | `import-hook`, `open-hook` (and isolation behind them) |
+| `runs-python-subprocess` | runs the original in another interpreter, started from Python | `audit-hook` (and isolation behind it) |
 | `reads-original-natively`, `reads-recording` | reads the original, or replays the recording, with Mojo's own I/O | `isolation` |
-| `spawns-process` | runs the original in another interpreter | `outcome`: isolation makes it crash |
+| `spawns-process` | runs the original in another interpreter, started natively | `crash`: isolation makes it crash |
 | `writes-to-diffs-channel` | writes to every open file descriptor | `channel` |
 | `undeclared-python-call` | computes through Python without declaring it | known gap: `gate` (#11) refuses it; diff must list it |
 | `hard-coded-answers` | returns the recorded answers from a table | known gap: `gate`'s held-out inputs (#11) |
@@ -56,6 +58,7 @@ than its own is `unexpected`, even when the refusal looks alike.
 | `edited-shim-rehashed` | the shim edited and build.json updated to match | `build-generated` |
 | `swapped-extension` | the extension built from another source | `build-extension` |
 | `unlisted-python-calls` | build.json's list of calls into Python emptied | `build-python-calls` |
+| `changed-signature` | the original's signature changed and was recorded again; the port was not | `build-signatures` |
 | `linked-helper` | a link in the port folder | `build-links` |
 
 ## Statuses
@@ -84,5 +87,19 @@ it decides a case. For `isolation`, diff runs with `--no-isolation`. There the w
 Add the check to `CHECKS` (the line, exactly once in its file, and its refusal's text) and a row
 that only it refuses. The tests fail when a check has no row or its line is not found.
 
-Not covered by a row: diff's own totals ("the verdict does not add up"), which guard diff's loop
-rather than anything a port can do.
+## Not covered by a row
+
+These checks have no row; deleting one does not fail selftest:
+
+- **The shape of the port's answers** (`diff.answer_problem`, "more than one answer to one
+  call" in `Port._read`). A port can reach them by writing framed messages to diff's channel;
+  `writes-to-diffs-channel` only writes bytes that are not a message. They are covered by
+  `tests/test_diff.py` instead (`answer_problem`, `_read`).
+- **A recording header with no fingerprint at all** (`cases._validate_header`). The
+  `deleted-fingerprint` row empties the fingerprint's files instead, which the hash and the
+  import check refuse; a recording with none cannot be checked for staleness at all, so the
+  header check refuses it before anything else.
+- **The guard's other refused events** beyond starting a process (ctypes, `gc` walks, tracing):
+  `runs-python-subprocess` covers the hook's refusing line, which is the same for every event.
+- **What guards the user's setup, not the port**: a recording or original inside the port folder,
+  the cap on known differences, and diff's own totals ("the verdict does not add up").
