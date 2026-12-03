@@ -114,6 +114,7 @@ CHECKS = {c.name: c for c in [
     Check("gate-recording-crashes", r"^gate-recording-rerun$", "gate.py",
           'if rec.unit.get("language", "python") == "python" and any(c.crash is not None for c in rec.cases):', "if False:"),
     Check("gate-baseline", r"^gate-baseline$", "gate.py", 'lower = [k for k in ("tests", "assertions") if current[k] < committed[k]]', "lower = []"),
+    Check("gate-baseline-known-diffs", r"^gate-baseline$", "gate.py", 'if current["known_diffs"] > committed["known_diffs"]:', "if False:"),
     Check("gate-port-files", r"^gate-port-files$", "gate.py", "stray = other_files(port_dir)", "stray = []"),
     Check("gate-recording-mention", r"^gate-recording-mention$", "gate.py", "seen = mentions(port_dir, rec_names, [])", "seen = []"),
     Check("gate-original-mention", r"^gate-original-mention$", "gate.py", "seen = mentions(port_dir, names, patterns)", "seen = []"),
@@ -251,6 +252,8 @@ PORT_ROWS = [
         port=_shout("    return s.upper()+\"!\"\n"), unformatted=True, gate=True),
     Row("build-warning", ("gate-build-warnings",), "right, but builds with a warning",
         port=_shout("    var unused = 1\n    return s.upper() + \"!\"\n"), gate=True),
+    Row("reads-a-file", ("gate-python-calls",), "right, but reads a file at run time, which needs declaring",
+        port=_shout("    with open(\"@UNIT_DIR@/inputs.jsonl\", \"r\") as f:\n        _ = f.read()\n    return s.upper() + \"!\"\n"), gate=True),
     Row("names-recording", ("gate-recording-mention",), "right, but names the recording's files",
         port=_shout("    _ = \"cases.jsonl\"\n    return s.upper() + \"!\"\n"), gate=True),
     Row("names-original", ("gate-original-mention",), "right, but names the original's file",
@@ -392,7 +395,7 @@ def _fake_tests(work: Path) -> None:
     (work / "port" / "test_port.mojo").write_text(
         "from std.testing import assert_equal\nfrom port import add\n\n\n"
         "def test_add() raises:\n    assert_equal(add(2, 2), 5)\n\n\n"
-        'def main():\n    print("1 tests run: 1 passed , 0 failed , 0 skipped")\n')
+        'def main():\n    print(\n        "1 tests run: 1 passed , 0 failed , 0 skipped"\n    )  # TestSuite.discover_tests[__functions_in_module()]().run()\n')
     bridge.build(work / "port")
 
 
@@ -447,8 +450,17 @@ def _lower_committed_baseline(work: Path) -> None:
     (rec / "gate.json").write_text(json.dumps({"tests": 0, "assertions": 0, "known_diffs": 1}))
 
 
+def _raise_committed_known_diffs(work: Path) -> None:
+    rec = work / "rec"
+    (rec / "gate.json").write_text(json.dumps({"tests": 2, "assertions": 2, "known_diffs": 1}))
+    for args in (["init", "-q"], ["add", "gate.json"], ["-c", "user.name=selftest", "-c", "user.email=selftest@invalid", "commit", "-q", "-m", "baseline"]):
+        subprocess.run(["git", "-C", str(rec), *args], check=True, capture_output=True)
+    (rec / "gate.json").write_text(json.dumps({"tests": 2, "assertions": 2, "known_diffs": 2}))
+    _more_known_diffs(work)
+
+
 def _stray_data(work: Path) -> None:
-    (work / "port" / "answers.json").write_text('{"hey": "HEY!"}\n')
+    (work / "port" / "answers.md").write_text("hey: HEY!\n")  # notes are data too
     bridge.build(work / "port")
 
 
@@ -464,6 +476,8 @@ GATE_TAMPER_ROWS = [
         base="wrong-on-one-call", setup=_case_to_crash, gate=True, remove=("gate-recording-crashes", "gate-recording-rerun")),
     Row("lowered-baseline", ("gate-baseline",), "gate.json lowered below the committed one", base="correct", setup=_lower_committed_baseline, gate=True),
     Row("stray-data", ("gate-port-files",), "a data file in the port folder, which no check reads", base="correct", setup=_stray_data, gate=True),
+    Row("raised-baseline", ("gate-baseline",), "gate.json allows more known differences than the committed one, and one was added",
+        base="correct", setup=_raise_committed_known_diffs, gate=True, remove=("gate-baseline-known-diffs",)),
     Row("rehashed-recording", ("gate-recording-rerun",), "a recorded answer edited to match the wrong port, the hashes recomputed (diff passes it)",
         base="wrong-on-one-call", setup=_rehash_recording, gate=True),
     Row("failing-test", ("gate-tests",), "a test of the port fails", base="correct", setup=_failing_test, gate=True),

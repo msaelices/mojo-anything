@@ -30,7 +30,7 @@ trusted), gate stops there.
 
 | Check | Passes when |
 | --- | --- |
-| `baseline` | `gate.json` is readable and, where the recording is in a git repository, not missing or lower than the one committed at `HEAD` |
+| `baseline` | `gate.json` is readable and, where the recording is in a git repository, not missing, not lower (tests, assertions), not more lenient (known differences) and not pinning another recording than the one committed at `HEAD` (appended cases may grow) |
 | `recording` | every recorded case matches: `diff`, with its own checks (the recording verifies, the build is current, the port is isolated from the original) |
 | `recording-pinned` | the recording is the one the last pass checked: its recorded cases unchanged, the cases fuzz appended only ever added to. After recording again, the user passes `--recording-changed` (printed on the first line) |
 | `recording-rerun` | the original, run again in a fresh process on every recorded call (timeouts included: they must time out again), still does what the recording says; a recording of a Python unit holds no crash. A recording rewritten with fresh hashes, or one the clock made stale, fails here |
@@ -39,11 +39,11 @@ trusted), gate stops there.
 | `held-out-near` | each recorded call with one argument changed (an int ±1, a string a character longer or shorter, an item more or less in a list, a flipped bool, ...) matches; none comparable fails |
 | `format` | `mojo format`, with its default settings, would change none of the port's own Mojo files |
 | `build-warnings` | the port, built again in a scratch folder, has no compiler warning, and bridge gave none (build.json's own list could be edited) |
-| `tests` | the port's own tests (`test_*.mojo` anywhere in its folder) pass: each file runs `TestSuite.discover_tests[__functions_in_module()]().run()` and reports exactly one summary, for as many tests as it defines (`def test_...`), none failed or skipped, and there is at least one |
+| `tests` | the port's own tests (`test_*.mojo` anywhere in its folder) pass. A file's own `main` is not trusted: each runs from a scratch copy whose `main` is TestSuite's discover-and-run, and must report exactly one summary and a PASS for every test it defines (`def test_...`); none failed or skipped, and there is at least one |
 | `tests-ratchet` | no fewer tests or assertions (`assert_...` calls, counted in the source) than at the last pass |
 | `stubs` | no function is left as bridge's stub, recorded or not |
 | `python-calls` | every direct call into Python or native code in the port (`build.json`'s `python_calls`, recomputed by `bridge check`) is declared in `python-calls.jsonl`; each declaration's count of calls it covers is shown |
-| `port-files` | the port folder holds only Mojo code, bridge's files, `python-calls.jsonl` and `.md` notes: a data file the port could read at run time is read by no check |
+| `port-files` | the port folder holds only Mojo code, bridge's files and `python-calls.jsonl`: a data file (notes included) the port could read at run time is read by no check. Reading any file at run time (`open(`, `std.fs`, `std.pathlib`) is a call `python-calls` requires declaring, wherever the file is |
 | `literals` | the port's code (not its tests) does not spell a recorded result (a returned value, a line of output) that the original's source never spells, and does not import a test file |
 | `recording-mention` | the port's code does not name the recording's files (comments are not read) |
 | `original-mention` | the port's code does not import or name the original (comments are not read) |
@@ -98,7 +98,7 @@ which the first line says. `--no-baseline-update` leaves it as it is.
 ## Loosenings
 
 The first line names: the held-out seed (and whether `--seed` chose it: a caller could try seeds
-until one passes), `--held-out` below the default, `--no-isolation`, `--recording-changed`, a
+until one passes), `--held-out` other than the default, `--no-isolation`, `--recording-changed`, a
 float tolerance, exception messages not compared, `--accept-known-diffs`, recorded cases and
 held-out inputs accepted by known differences, declared calls into Python, literals let through,
 and a missing baseline.

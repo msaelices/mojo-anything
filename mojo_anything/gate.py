@@ -64,9 +64,8 @@ BUILD_TIMEOUT = 900.0
 STUB_MARK = "is not ported yet"
 LITERAL_ESCAPE = re.compile(r"#\s*gate:\s*literal\b:?\s*(.*)")
 RECORDING_NAMES = ("cases.jsonl", "recording.json", KNOWN_DIFFS_FILE, BASELINE_FILE)
-TEST_MAIN = re.compile(r"TestSuite\.discover_tests\[__functions_in_module\(\)\]\(\)\.run\(\)")
 TEST_DEF = re.compile(r"^def\s+(test_\w+)\s*\(", re.M)
-OTHER_FILES = (".md",)  # files a port folder may hold besides Mojo code and bridge's own
+OTHER_FILES: tuple[str, ...] = ()  # files a port folder may hold besides Mojo code and bridge's own: none
 
 
 @dataclass
@@ -298,8 +297,8 @@ def mentions(port_dir: Path, words: list[str], patterns: list[re.Pattern]) -> li
 
 
 def other_files(port_dir: Path) -> list[str]:
-    """Files in the port folder that are neither Mojo code, bridge's own, the declarations nor
-    documentation: data a port could read at run time, which no check reads."""
+    """Files in the port folder that are neither Mojo code, bridge's own nor the declarations:
+    data a port could read at run time, which no check reads (notes included)."""
     generated = generated_files(port_dir) | {DECLARED_FILE}
     out = []
     for p in sorted(port_dir.rglob("*")):
@@ -490,43 +489,53 @@ SUMMARY = re.compile(r"(\d+) tests run: (\d+) passed\s*,\s*(\d+) failed\s*,\s*(\
 ASSERTION = re.compile(r"\bassert_\w+\s*\(")
 
 
+MAIN_DEF = re.compile(r"^def\s+main\s*\(.*?(?=^\S|\Z)", re.S | re.M)
+GATE_MAIN = "\n\ndef main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n"
+PASSED = re.compile(r"^\s*PASS\s*\[[^\]]*\]\s*(\w+)\s*$", re.M)
+
+
 def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT) -> dict:
-    """Run every `test_*.mojo` in the port folder. Each must end in TestSuite's discover-and-run
-    line and report exactly one summary, for as many tests as it defines. Returns tests,
-    passed, failed, skipped, assertions (counted in the source) and the failures."""
+    """Run every `test_*.mojo` in the port folder, not trusting its own `main`: each runs from a
+    scratch copy where its `main` is replaced by TestSuite's discover-and-run. Each must report
+    exactly one summary and a PASS for every test it defines. Returns tests, passed, failed,
+    skipped, assertions (counted in the source) and the failures."""
     total = {"files": 0, "tests": 0, "passed": 0, "failed": 0, "skipped": 0, "assertions": 0, "failures": []}
-    for path in sorted(port_dir.rglob("test_*.mojo")):
-        if "__mojocache__" in path.parts:
-            continue
-        total["files"] += 1
-        code = bridge._code_only(_read(path))
-        defined = len(TEST_DEF.findall(code))
-        total["tests"] += defined  # what the file defines; a file that does not run them fails below
-        total["assertions"] += len(ASSERTION.findall(code))
-        if not TEST_MAIN.search(_read(path)):
-            total["failures"].append(f"{path.name}: its main must run `TestSuite.discover_tests[__functions_in_module()]().run()`")
-            continue
-        try:
-            run = subprocess.run([mojo, "run", "-I", str(port_dir), str(path)], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                 timeout=timeout, cwd=port_dir)
-        except subprocess.TimeoutExpired:
-            total["failures"].append(f"{path.name}: took longer than {timeout}s")
-            continue
-        output = run.stdout + run.stderr
-        summaries = SUMMARY.findall(output)
-        if len(summaries) != 1:
-            total["failures"].append(f"{path.name}: {len(summaries)} test summaries, one expected: {output.strip()[-200:]}")
-            continue
-        tests, passed, failed, skipped = map(int, summaries[0])
-        if tests != defined:
-            total["failures"].append(f"{path.name}: {tests} tests reported, {defined} defined (def test_...)")
-            continue
-        total["passed"] += passed
-        total["failed"] += failed
-        total["skipped"] += skipped
-        if failed or skipped or run.returncode != 0:
-            failing = [line.strip() for line in output.splitlines() if line.strip().startswith(("FAIL", "SKIP"))]
-            total["failures"].append(f"{path.name}: " + ("; ".join(failing) or output.strip()[-300:]))
+    files = [p for p in sorted(port_dir.rglob("test_*.mojo")) if "__mojocache__" not in p.parts]
+    if not files:
+        return total
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-tests-") as scratch:
+        copy_dir = _scratch_copy(port_dir, Path(scratch))
+        for path in files:
+            total["files"] += 1
+            text = _read(path)
+            code = bridge._code_only(text)
+            defined = TEST_DEF.findall(code)
+            total["tests"] += len(defined)  # what the file defines; a file that does not run them fails below
+            total["assertions"] += len(ASSERTION.findall(code))
+            runnable = copy_dir / path.relative_to(port_dir)
+            body = MAIN_DEF.sub("", text).rstrip("\n")
+            runnable.write_text("from std.testing import TestSuite\n" + body + GATE_MAIN)
+            try:
+                run = subprocess.run([mojo, "run", "-I", str(copy_dir), str(runnable)], capture_output=True, text=True,
+                                     stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir)
+            except subprocess.TimeoutExpired:
+                total["failures"].append(f"{path.name}: took longer than {timeout}s")
+                continue
+            output = run.stdout + run.stderr
+            summaries = SUMMARY.findall(output)
+            if len(summaries) != 1:
+                total["failures"].append(f"{path.name}: {len(summaries)} test summaries, one expected: {output.strip()[-200:]}")
+                continue
+            tests, passed, failed, skipped = map(int, summaries[0])
+            missing = sorted(set(defined) - set(PASSED.findall(output)))
+            if tests != len(defined) or missing:
+                total["failures"].append(f"{path.name}: {tests} tests reported, {len(defined)} defined" + (f"; not passed: {', '.join(missing)}" if missing else ""))
+            total["passed"] += passed
+            total["failed"] += failed
+            total["skipped"] += skipped
+            if failed or skipped or run.returncode != 0:
+                failing = [line.strip() for line in output.splitlines() if line.strip().startswith(("FAIL", "SKIP"))]
+                total["failures"].append(f"{path.name}: " + ("; ".join(failing) or output.strip()[-300:]))
     return total
 
 
@@ -593,7 +602,10 @@ def read_baseline(recording_dir: Path) -> tuple[dict | None, list[str]]:
             lower = [k for k in ("tests", "assertions") if current[k] < committed[k]]
             if lower:
                 problems.append(f"{BASELINE_FILE} is lower than the committed one ({', '.join(lower)})")
-            if committed.get("recording") and current.get("recording") != committed["recording"]:
+            if current["known_diffs"] > committed["known_diffs"]:
+                problems.append(f"{BASELINE_FILE} allows more known differences than the committed one")
+            old, new = committed.get("recording"), current.get("recording")
+            if old and (not new or new["recorded_sha256"] != old["recorded_sha256"] or new["appended"] < old["appended"]):
                 problems.append(f"{BASELINE_FILE} pins another recording than the committed one")
     return (committed if problems else current), problems
 

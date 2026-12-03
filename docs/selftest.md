@@ -81,11 +81,13 @@ known difference accepted):
 | `rehashed-recording` | a recorded answer edited to match a port wrong on that one call, the hashes recomputed | `gate-recording-rerun` |
 | `deleted-case` | after a pass, the case the port gets wrong deleted, the hashes recomputed | `gate-recording-pinned` |
 | `case-to-crash` | the case the port gets wrong turned into a crash, which diff does not compare | `gate-recording-crashes` and `gate-recording-rerun` |
-| `fake-tests` | tests defined but never run; main prints a passing summary | `gate-tests` |
+| `fake-tests` | tests defined but never run; main prints a passing summary, the discover line in a comment | `gate-tests` |
 | `erased-warning` | builds with a warning, build.json edited to hide it | `gate-build-warnings` |
 | `table-in-test-package` | a recorded answer kept in a test file of a subpackage, which the port imports | `gate-literals` |
 | `lowered-baseline` | gate.json lowered below the committed one | `gate-baseline` |
-| `stray-data` | a data file in the port folder | `gate-port-files` |
+| `stray-data` | a data file (a `.md` of answers) in the port folder | `gate-port-files` |
+| `raised-baseline` | gate.json allows more known differences than the committed one, and one was added | `gate-baseline-known-diffs` |
+| `reads-a-file` | reads a file at run time, undeclared | `gate-python-calls` |
 
 ## Statuses
 
