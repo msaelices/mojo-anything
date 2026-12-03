@@ -94,7 +94,7 @@ A case matches when everything the recording holds agrees:
 | --- | --- |
 | outcome | Return, exception, timeout: the same kind. |
 | `ok` | Same type and value: `True`, `1` and `1.0` differ, as do a tuple and a list, and `-0.0` and `0.0`. NaN matches NaN. Ints and strings are always exact. |
-| `err` | Same exception type. The message only if the recording was made with `--messages`. |
+| `err` | Same exception type (a group of its own, `exception type`). The message only if the recording was made with `--messages`. |
 | `stdout` | Exactly the same text. |
 | `args_after`, `kwargs_after` | The arguments after the call, compared like `ok`: a port that does not change a list the original changes differs here. |
 

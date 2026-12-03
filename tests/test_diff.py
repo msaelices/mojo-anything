@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import mojo_anything.diff as diff_module
 from mojo_anything import bridge, record
 from mojo_anything.cases import Case
 from mojo_anything.diff import DiffFailed, _accepted_by, compare, diff, first_difference, main, read_known_diffs
@@ -167,7 +168,7 @@ def test_a_wrong_port_is_reported_with_its_differences_grouped(kit):
         ("greet", "stdout"): 2,
         ("add", "ok"): 1,
         ("add", "port refused (PortCannotTake)"): 1,
-        ("safe_div", "outcome: ValueError expected, got ZeroDivisionError"): 1,
+        ("safe_div", "exception type: ValueError expected, got ZeroDivisionError"): 1,
         ("scale", "args_after"): 1,
     }
     assert (result.matched, result.differ) == (6, 6)
@@ -520,3 +521,59 @@ def test_answers_of_the_ports_process_are_checked(answer, problem):
 def test_writing_to_diffs_channel_never_matches():
     found = compare(line(ok=1), {"channel": "an answer of the wrong shape"}, compare_messages=False, tolerance=None)
     assert found[0] == "wrote to diff's channel"
+
+
+def test_the_ports_process_keeps_no_inherited_descriptor(tmp_path):
+    script = """
+import fcntl, os
+from mojo_anything import _port_worker
+r, w = os.pipe()  # stands for what the process inherited, such as the resource tracker's pipe
+keep = os.open(os.devnull, os.O_RDONLY)
+
+def is_open(fd):
+    try:
+        fcntl.fcntl(fd, fcntl.F_GETFD)
+        return True
+    except OSError:
+        return False
+
+_port_worker.close_inherited({keep})
+print(is_open(r), is_open(w), is_open(keep))
+"""
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=Path(__file__).parent.parent)
+    assert run.stdout.split() == ["False", "False", "True"], run.stderr
+
+
+def _plain_port(tmp_path, body):
+    """A port process around a plain Python shim, without isolation: tests of the process itself."""
+    port_dir, rec_dir = tmp_path / "port", tmp_path / "rec"
+    port_dir.mkdir()
+    rec_dir.mkdir()
+    (tmp_path / "unit.py").write_text("")
+    (port_dir / "shim.py").write_text(body)
+    return diff_module.Port(port_dir / "shim.py", "nounit", str(tmp_path / "unit.py"), port_dir, rec_dir, None, 30, 60)
+
+
+def test_the_ports_process_holds_only_its_channel_and_capture_file(tmp_path):
+    port = _plain_port(tmp_path, "import os\n\ndef fds():\n    return sorted((int(n), os.readlink('/proc/self/fd/' + n) if os.path.exists('/proc/self/fd/' + n) else '') for n in os.listdir('/proc/self/fd'))\n")
+    try:
+        status, answer = port.request(("call", 0, "fds", [], {}))
+    finally:
+        port.close()
+    assert status == "ok", answer
+    fds = {pair["$tuple"][0]: pair["$tuple"][1] for pair in answer["ok"]}
+    # Beyond 0-2: fd 1 saved during the call (/dev/null), the capture file, the listing's own
+    # descriptor, and one pipe or socket: the channel. Anything inherited (the resource
+    # tracker's pipe) would be another.
+    others = {fd: target for fd, target in fds.items() if fd > 2 and target and target != "/dev/null" and "mojo-anything-port-" not in target}
+    assert len(others) == 1 and next(iter(others.values())).startswith(("pipe:", "socket:")), fds
+
+
+def test_the_ports_output_never_reaches_diffs_own(tmp_path, capfd):
+    port = _plain_port(tmp_path, "import os\nos.write(1, b'LEAK-AT-LOAD')\n\ndef f():\n    os.write(1, b'in-call')\n")
+    try:
+        status, answer = port.request(("call", 0, "f", [], {}))
+    finally:
+        port.close()
+    assert status == "ok" and answer["stdout"] == "in-call", answer
+    assert "LEAK" not in capfd.readouterr().out

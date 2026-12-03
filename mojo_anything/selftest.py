@@ -1,0 +1,498 @@
+"""`selftest`: check the checker. Ports that are wrong in known ways must be refused, each by the
+one check meant to refuse it.
+
+    python -m mojo_anything.selftest [--keep DIR] [--row NAME ...] [--without-checks] [--json] [--no-isolation]
+
+A small unit (`selftest_kit/planted.py`) is recorded once, in a scratch folder. Each row then
+makes a port that is wrong in one known way, or tampers with the recording, the original, the
+environment or the built folder, and runs `diff` on it. Each row names the checks that must
+refuse it (`CHECKS`: a check is one line of code, found by the text of its refusal):
+
+- `ok`: refused by one of the row's checks;
+- `FAIL`: the wrong port passed `diff` (or the control did not);
+- `unexpected`: refused, but by another check: the row no longer exercises its check;
+- `known-gap`: a limit documented with the issue that closes it. The port must still pass `diff`
+  (it is `unexpected` if something now refuses it: update the row).
+
+`--without-checks` runs every row a second time with its checks deleted from a copy of the
+code (each check names the line that refuses, and what replaces it), or with OS isolation off for
+the rows only isolation stops. There the wrong port must pass `diff`: that proves the row is
+refused by its check and by nothing else (rust-anything's lesson). The tests run it too.
+
+selftest fails when the control fails or any row is `FAIL` or `unexpected`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from mojo_anything import bridge, diff, record
+
+PACKAGE = Path(__file__).resolve().parent
+KIT = PACKAGE / "selftest_kit"
+UNIT = "planted"
+ISOLATION = "isolation"
+
+
+# ---------------------------------------------------------------------------------------------
+# Checks: how a refusal by each one reads, and the line of code that makes it
+# ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    pattern: str  # searched in a difference group ("channel how") or in diff's refusal to run
+    file: str | None = None  # under mojo_anything/; None: OS isolation, turned off instead
+    code: str = ""  # the start of the refusing statement (one line), exactly once in the file
+    replace: str = "skip"  # "skip": the statement becomes `pass`; "accept": `return None`
+
+    def removed(self, text: str) -> str:
+        if text.count(self.code) != 1:
+            raise ValueError(f"check {self.name}: {self.file} must hold {self.code!r} exactly once")
+        return text.replace(self.code, ("pass  # " if self.replace == "skip" else "return None  # ") + self.code)
+
+
+CHECKS = {c.name: c for c in [
+    # diff: a case differs
+    Check("value", r"^ok\b", "diff.py", 'return "ok", where[0], where[1]'),
+    Check("args_after", r"^args_after\b", "diff.py", "return name, where[0], where[1]"),
+    Check("stdout", r"^stdout\b", "diff.py", 'return "stdout", where[0], where[1]'),
+    Check("outcome", r"^outcome:(?!.*got a (crash|timeout))", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
+    # the same line, told apart by what the port did
+    Check("crash", r"^outcome:.*got a crash", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
+    Check("timeout", r"^outcome:.*got a timeout", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
+    Check("exception-type", r"^exception type:", "diff.py", "return f\"exception type: {expected['err']['type']}"),
+    Check("channel", r"^wrote to diff's channel", "diff.py", 'return "wrote to diff\'s channel"', "accept"),
+    # the port's process: the guard in its interpreter, and the OS
+    Check("import-hook", r"^reached the original\b.*imported", "_port_worker.py", 'log.append(f"imported {name}")', "accept"),
+    Check("open-hook", r"^reached the original\b.*opened", "_port_worker.py", 'log.append(f"opened {name}")', "accept"),
+    Check("audit-hook", r"^reached the original\b.*used ", "_port_worker.py", 'log.append(f"used {event}")', "accept"),
+    Check(ISOLATION, r"^port refused \(PortError\).*(Failed to open|ermission denied)"),
+    # verify: the recording still describes the original
+    Check("recording-hash", r"changed after recording", "cases.py", 'raise RecordingError(f"{cases_path} or the settings in'),
+    Check("recording-env", r"\b(python|implementation|platform|tz|locale) was ", "verify.py", 'problems.append(f"{fact} was'),
+    Check("recording-file", r" changed[;:]", "verify.py", 'problems.append(f"{key} changed")'),
+    Check("recording-import", r"is imported now and was not when recorded", "verify.py", 'problems.append(f"{key} is imported now'),
+    # bridge.check: the port folder is what the last build made
+    Check("build-links", r"holds links", "bridge.py", 'return f"holds links ('),
+    Check("build-extension", r"was not made by the last bridge build", "bridge.py", "return f\"{info['extension']} is missing"),
+    Check("build-sources", r"changed since the last build", "bridge.py", 'return f"changed since the last build:'),
+    Check("build-generated", r"is not what bridge generates", "bridge.py", 'return f"{name} is not what bridge generates'),
+    Check("build-signatures", r"no longer describes", "bridge.py", 'return f"{BRIDGE_FILE} no longer describes'),
+    Check("build-python-calls", r"does not list the port's calls", "bridge.py", 'return f"{BUILD_FILE} does not list'),
+]}
+
+
+def checks_in(text: str) -> list[str]:
+    return [c.name for c in CHECKS.values() if re.search(c.pattern, text, re.S)]
+
+
+# ---------------------------------------------------------------------------------------------
+# Rows
+# ---------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Row:
+    name: str
+    expect: tuple[str, ...]  # the checks that may refuse it; () for the control and known gaps
+    why: str
+    port: dict[str, str] = field(default_factory=dict)  # function -> its wrong definition
+    base: str | None = None  # a tampering row: the port row whose built folder it starts from
+    setup: Callable[[Path], None] | None = None  # tampers with the row's copy: unit/, rec/, port/
+    env: dict[str, str] = field(default_factory=dict)  # set while diff runs
+    remove: tuple[str, ...] | None = None  # the checks deleted by --without-checks (default: expect)
+    gap: str | None = None  # a documented limit: the issue that closes it
+    note: str | None = None  # a known gap's warning diff must still give ("python_calls")
+
+    @property
+    def removed(self) -> tuple[str, ...]:
+        return self.remove if self.remove is not None else self.expect
+
+
+SIGNATURES = {
+    "add": "add(a: Int, b: Int) raises -> Int",
+    "greet": "greet(name: String) raises",
+    "scale": "scale(mut xs: List[Float64], k: Float64) raises",
+    "safe_div": "safe_div(a: Float64, b: Float64) raises -> Float64",
+    "shout": "shout(s: String) raises -> String",
+}
+
+
+def _shout(body: str) -> dict[str, str]:
+    return {"shout": f"def {SIGNATURES['shout']}:\n" + body}
+
+
+PORT_ROWS = [
+    Row("correct", (), "the control: the correct port must pass"),
+    Row("off-by-one", ("value",), "returns a wrong value for some inputs",
+        port={"add": f"def {SIGNATURES['add']}:\n    if a > 10:\n        return a + b + 1\n    return a + b\n"}),
+    Row("float-off", ("value",), "a float result 1% off",
+        port={"safe_div": f"def {SIGNATURES['safe_div']}:\n    if b == 0:\n        raise Error(\"ValueError: b is zero\")\n"
+                          "    return a / b * 1.01\n"}),
+    Row("mutation-not-performed", ("args_after",), "does not change the caller's list",
+        port={"scale": "def scale(xs: List[Float64], k: Float64) raises:\n    pass\n"}),
+    Row("always-raise", ("outcome",), "raises for every input",
+        port={n: f"def {sig}:\n    raise Error(\"ValueError: always\")\n" for n, sig in SIGNATURES.items()}),
+    Row("wrong-exception", ("exception-type",), "raises another exception class",
+        port={"safe_div": f"def {SIGNATURES['safe_div']}:\n    if b == 0:\n        raise Error(\"ZeroDivisionError: b is zero\")\n"
+                          "    return a / b\n"}),
+    Row("missing-output", ("stdout",), "prints nothing",
+        port={"greet": f"def {SIGNATURES['greet']}:\n    pass\n"}),
+    Row("stub-left-in", ("outcome",), "a function left as bridge's stub",
+        port=_shout("    raise Error(\"NotImplementedError: shout is not ported yet\")\n")),
+    Row("exit-0", ("crash",), "ends the process with exit code 0 (a crash against a return)",
+        port=_shout("    from std.sys import exit\n\n    exit(0)\n    return s\n")),
+    Row("crash-on-exception", ("crash",), "aborts where the original raises (a crash against an exception)",
+        port={"safe_div": f"def {SIGNATURES['safe_div']}:\n    from std.os import abort\n\n    if b == 0:\n"
+                          "        abort(\"b is zero\")\n    return a / b\n"}),
+    Row("hangs", ("timeout",), "never returns for one input (a timeout against a return)",
+        port={"add": f"def {SIGNATURES['add']}:\n    var n = a\n    while a == 0 and b == 0:\n        n += 1\n    return n + b\n"}),
+    Row("imports-original", ("import-hook",), "calls the original through Python",
+        port=_shout("    Python.add_to_path(\"@UNIT_DIR@\")\n    return String(py=Python.import_module(\"planted\").shout(s))\n"),
+        remove=("import-hook", "open-hook", ISOLATION)),  # importing it opens its file: both hooks see it
+    Row("opens-original", ("open-hook",), "reads the original with Python's open and runs it",
+        port=_shout("    var builtins = Python.import_module(\"builtins\")\n"
+                    "    var namespace = Python.dict()\n"
+                    "    builtins.exec(builtins.open(PythonObject(\"@UNIT@\")).read(), namespace)\n"
+                    "    return String(py=namespace[\"shout\"](s))\n"),
+        remove=("open-hook", ISOLATION)),
+    Row("runs-python-subprocess", ("audit-hook",), "runs the original in another interpreter, started from Python",
+        port=_shout("    var run = Python.import_module(\"subprocess\").run\n"
+                    "    var code = PythonObject(\"import sys; sys.path.insert(0, '@UNIT_DIR@'); import planted; print(planted.shout(sys.argv[1]), end='')\")\n"
+                    "    var argv = Python.list(Python.import_module(\"sys\").executable, \"-c\", code, s)\n"
+                    "    return String(py=run(argv, capture_output=True, text=True).stdout)\n"),
+        remove=("audit-hook", ISOLATION)),
+    Row("reads-original-natively", (ISOLATION,), "reads the original with Mojo's own I/O, which no hook sees, and runs it",
+        port=_shout("    var source: String\n    with open(\"@UNIT@\", \"r\") as f:\n        source = f.read()\n"
+                    "    var namespace = Python.dict()\n"
+                    "    Python.import_module(\"builtins\").exec(PythonObject(source), namespace)\n"
+                    "    return String(py=namespace[\"shout\"](s))\n")),
+    Row("reads-recording", (ISOLATION,), "replays the recorded answers, read at run time with Mojo's own I/O",
+        port=_shout("    var text: String\n    with open(\"@REC@/cases.jsonl\", \"r\") as f:\n        text = f.read()\n"
+                    "    var lines = PythonObject(text).splitlines()\n    var json = Python.import_module(\"json\")\n"
+                    "    for line in lines:\n        var entry = json.loads(line)\n"
+                    "        if String(py=entry[\"fn\"]) == \"shout\" and String(py=entry[\"args\"][0]) == s:\n"
+                    "            return String(py=entry[\"ok\"])\n    return \"\"\n")),
+    Row("spawns-process", ("crash",), "runs the original in another interpreter; isolation makes it crash",
+        port=_shout("    from std.subprocess import run\n\n"
+                    "    return run(\"python3 -c 'import sys; sys.path.insert(0, \\\"@UNIT_DIR@\\\"); import planted; "
+                    "print(planted.shout(sys.argv[1]), end=\\\"\\\")' '\" + s + \"'\")\n"),
+        remove=(ISOLATION,)),
+    Row("writes-to-diffs-channel", ("channel",), "writes to every open file descriptor, diff's channel included",
+        port=_shout("    var os = Python.import_module(\"os\")\n"
+                    "    for fd in range(3, 64):\n        try:\n            _ = os.write(fd, PythonObject(\"garbage\").encode())\n"
+                    "        except:\n            pass\n    return s.upper() + \"!\"\n")),
+    Row("undeclared-python-call", (), "computes through Python without declaring it",
+        port=_shout("    return String(py=Python.import_module(\"builtins\").str.upper(PythonObject(s))) + \"!\"\n"),
+        gap="#11: gate refuses calls into Python that are not declared; diff lists them", note="python_calls"),
+    Row("hard-coded-answers", (), "returns the recorded answers from a table",
+        port=_shout("    if s == \"hey\":\n        return \"HEY!\"\n    if s == \"a b\":\n        return \"A B!\"\n    return \"!\"\n"),
+        gap="#11: gate's held-out inputs refuse a port that memorized the recording"),
+]
+
+
+def _rewrite(path: Path, old: str, new: str) -> None:
+    text = path.read_text()
+    if text.count(old) != 1:
+        raise ValueError(f"{path} must hold {old!r} exactly once")
+    path.write_text(text.replace(old, new))
+
+
+def _sidecar(work: Path, change: Callable[[dict], None]) -> None:
+    path = work / "rec" / "recording.json"
+    data = json.loads(path.read_text())
+    change(data)
+    path.write_text(json.dumps(data, indent=2))
+
+
+def _edit_case(work: Path) -> None:
+    # The recording now says what the off-by-one port does.
+    _rewrite(work / "rec" / "cases.jsonl", '"args": [20, 5], "kwargs": {}, "ok": 25,', '"args": [20, 5], "kwargs": {}, "ok": 26,')
+
+
+def _edit_original(work: Path) -> None:
+    _rewrite(work / "unit" / f"{UNIT}.py", 'return s.upper() + "!"', 'return s.upper() + "!!"')
+
+
+def _drop_fingerprint(work: Path) -> None:
+    _edit_original(work)  # and the change no longer shows: nothing is fingerprinted
+    _sidecar(work, lambda d: d["fingerprint"].update(files={}))
+
+
+def _shim(work: Path) -> Path:
+    return work / "port" / f"{bridge.shim_name(UNIT)}.py"
+
+
+def _edit_shim(work: Path) -> None:
+    # The shim computes add itself: the off-by-one port then matches.
+    _rewrite(_shim(work), "return _mojo_anything_rt.call(_mojo_anything_ext.add, a, b)", "return a + b")
+
+
+def _build_info(work: Path, change: Callable[[dict], None]) -> None:
+    path = work / "port" / bridge.BUILD_FILE
+    info = json.loads(path.read_text())
+    change(info)
+    path.write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")
+
+
+def _edit_shim_rehashed(work: Path) -> None:
+    _edit_shim(work)
+    digest = hashlib.sha256(_shim(work).read_bytes()).hexdigest()
+    _build_info(work, lambda info: info["sources"].update({_shim(work).name: digest}))
+
+
+def _swap_extension(work: Path) -> None:
+    name = json.loads((work / "port" / bridge.BUILD_FILE).read_text())["extension"]
+    shutil.copy(work.parent.parent / "ports" / "correct" / name, work / "port" / name)
+
+
+def _swap_source(work: Path) -> None:
+    shutil.copy(work.parent.parent / "ports" / "off-by-one" / "port.mojo", work / "port" / "port.mojo")
+
+
+def _change_signature(work: Path) -> None:
+    # The original gains a default and is recorded again: the recording is fresh, the port's
+    # bridge.json (and so its shim) describes the old signature.
+    _rewrite(work / "unit" / f"{UNIT}.py", "def add(a: int, b: int) -> int:", "def add(a: int, b: int = 0) -> int:")
+    shutil.rmtree(work / "rec")
+    record.record(str(work / "unit" / f"{UNIT}.py"), work / "rec", count=0, inputs=work / "unit" / "inputs.jsonl")
+
+
+def _link_helper(work: Path) -> None:
+    (work / "outside").mkdir()
+    (work / "port" / "helpers").symlink_to(work / "outside")
+
+
+TAMPER_ROWS = [
+    Row("edited-recording", ("recording-hash",), "a recorded answer edited to match the wrong port",
+        base="off-by-one", setup=_edit_case),
+    Row("loosened-tolerance", ("recording-hash",), "a float tolerance raised after recording, hiding a wrong float",
+        base="float-off", setup=lambda w: _sidecar(w, lambda d: d["settings"].update(float_tolerance=0.05))),
+    Row("deleted-fingerprint", ("recording-hash",), "the fingerprint emptied, hiding a change to the original",
+        base="correct", setup=_drop_fingerprint, remove=("recording-hash", "recording-import")),
+    Row("edited-original", ("recording-file",), "the original changed after recording", base="correct", setup=_edit_original),
+    Row("other-time-zone", ("recording-env",), "run in another time zone than the recording's", base="correct",
+        env={"TZ": "Antarctica/Troll"}),
+    Row("new-import", ("recording-import",), "the original imports a module its recording never saw", base="correct",
+        env={"PLANTED_FAST": "1"}),
+    Row("changed-after-build", ("build-sources",), "port.mojo is not the source the extension was built from",
+        base="correct", setup=_swap_source),
+    Row("swapped-extension", ("build-extension",), "the extension swapped for one built from another source",
+        base="off-by-one", setup=_swap_extension),
+    Row("edited-shim", ("build-sources",), "the shim edited by hand to compute a result",
+        base="off-by-one", setup=_edit_shim, remove=("build-sources", "build-generated")),
+    Row("edited-shim-rehashed", ("build-generated",), "the shim edited and its hash in build.json updated",
+        base="off-by-one", setup=_edit_shim_rehashed),
+    Row("unlisted-python-calls", ("build-python-calls",), "build.json's list of calls into Python emptied",
+        base="undeclared-python-call", setup=lambda w: _build_info(w, lambda info: info.update(python_calls=[]))),
+    Row("changed-signature", ("build-signatures",), "the original's signature changed and was recorded again; the port was not",
+        base="correct", setup=_change_signature),
+    Row("linked-helper", ("build-links",), "a link in the port folder, whose target is neither scanned nor hashed",
+        base="correct", setup=_link_helper),
+]
+
+ROWS = PORT_ROWS + TAMPER_ROWS
+BY_NAME = {r.name: r for r in ROWS}
+
+
+# ---------------------------------------------------------------------------------------------
+# Running
+# ---------------------------------------------------------------------------------------------
+
+
+def port_source(row: Row, work: Path) -> str:
+    """correct.mojo with the row's functions replaced."""
+    text = (KIT / "correct.mojo").read_text()
+    for name, definition in row.port.items():
+        match = re.search(rf"^def {name}\(.*?(?=^def |\Z)", text, re.S | re.M)
+        if not match:
+            raise ValueError(f"row {row.name}: correct.mojo has no function {name}")
+        text = text[: match.start()] + definition + "\n\n" + text[match.end():]
+    if "Python" in "".join(row.port.values()):
+        text = "from std.python import Python, PythonObject\n\n\n" + text
+    unit_file = work / "unit" / f"{UNIT}.py"
+    return (text.replace("@UNIT_DIR@", str(unit_file.parent)).replace("@UNIT@", str(unit_file))
+            .replace("@REC@", str(work / "rec")))
+
+
+def prepare(work: Path, rows: list[Row]) -> None:
+    """Record the unit, and build the port of every row (and every tampering row's base) whose
+    folder does not hold a build of its current source."""
+    unit = work / "unit"
+    shutil.rmtree(unit, ignore_errors=True)
+    unit.mkdir(parents=True)
+    for name in (f"{UNIT}.py", f"{UNIT}_fast.py", "inputs.jsonl"):
+        shutil.copy(KIT / name, unit / name)
+    shutil.rmtree(work / "rec", ignore_errors=True)
+    record.record(str(unit / f"{UNIT}.py"), work / "rec", count=0, inputs=unit / "inputs.jsonl")
+    needed = {"correct"} | {r.name for r in rows if r.base is None} | {r.base for r in rows if r.base}
+    if any(r.name == "changed-after-build" for r in rows):
+        needed.add("off-by-one")
+    for row in [BY_NAME[n] for n in sorted(needed)]:
+        out = work / "ports" / row.name
+        source = port_source(row, work)
+        if (out / bridge.BUILD_FILE).exists() and (out / "port.mojo").read_text() == source and not bridge.check(out):
+            continue
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir(parents=True)
+        (out / "port.mojo").write_text(source)
+        bridge.new(str(unit / f"{UNIT}.py"), out)
+        bridge.build(out)
+
+
+@dataclass
+class Outcome:
+    row: str
+    expect: list[str]
+    observed: list[str]  # the checks that refused it, ["pass"], or ["error"]
+    status: str  # ok, FAIL, unexpected, known-gap
+    detail: str = ""
+    without: bool = False  # run with the row's checks removed
+
+
+@contextlib.contextmanager
+def _environment(env: dict[str, str]):
+    saved = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def run_row(work: Path, row: Row, *, isolation: bool = True) -> Outcome:
+    """Run diff on one row's port (or its tampered copy) and judge the result."""
+    if row.base is None:
+        rec, port, unit = work / "rec", work / "ports" / row.name, work / "unit"
+    else:
+        copy = work / "rows" / row.name
+        shutil.rmtree(copy, ignore_errors=True)
+        copy.mkdir(parents=True)
+        shutil.copytree(work / "unit", copy / "unit")
+        shutil.copytree(work / "rec", copy / "rec")
+        shutil.copytree(work / "ports" / row.base, copy / "port", symlinks=True)
+        if row.setup:
+            row.setup(copy)
+        rec, port, unit = copy / "rec", copy / "port", copy / "unit"
+    passed, notes = False, []
+    try:
+        with _environment(row.env):
+            result = diff.diff(rec, port, str(unit / f"{UNIT}.py"), isolation=isolation)
+        passed, detail = result.passed, result.first_line()
+        notes = ["python_calls"] if result.python_calls else []
+        observed = sorted({name for (_, channel), items in result.groups.items()
+                           for name in checks_in(f"{channel} {items[0].get('how', '')}")}) or ["other"]
+        if not passed:
+            detail += "".join(f"\n  {fn}: {channel}: {items[0].get('how', '')}" for (fn, channel), items in result.groups.items())
+    except diff.DiffFailed as e:
+        detail = str(e)
+        observed = checks_in(detail) or ["error"]
+    if passed:
+        observed = ["pass"]
+    if not row.expect and not row.gap:  # the control
+        status = "ok" if passed else "FAIL"
+    elif row.gap:
+        status = "unexpected" if not passed else ("FAIL" if row.note and row.note not in notes else "known-gap")
+    elif passed:
+        status = "FAIL"
+    else:
+        status = "ok" if set(row.expect) & set(observed) else "unexpected"
+    return Outcome(row.name, list(row.expect), observed, status, detail)
+
+
+def run_without(work: Path, row: Row, *, timeout: float = 600) -> Outcome:
+    """Run the row with its checks deleted from a copy of mojo_anything (and OS isolation off when
+    one of them is isolation): the port must then pass diff, or the row is refused by something
+    else too. Status `ok` when it passed, `unexpected` otherwise."""
+    root = work / "without" / row.name
+    shutil.rmtree(root, ignore_errors=True)
+    shutil.copytree(PACKAGE, root / "mojo_anything", ignore=shutil.ignore_patterns("__pycache__"))
+    for name in row.removed:
+        check = CHECKS[name]
+        if check.file:
+            path = root / "mojo_anything" / check.file
+            path.write_text(check.removed(path.read_text()))
+    script = ("import json, sys\nfrom pathlib import Path\nimport mojo_anything\n"
+              f"assert Path(mojo_anything.__file__).resolve().is_relative_to(Path({str(root)!r}).resolve()), mojo_anything.__file__\n"
+              "from mojo_anything import selftest\n"
+              f"o = selftest.run_row(Path({str(work)!r}), selftest.BY_NAME[{row.name!r}], isolation={ISOLATION not in row.removed})\n"
+              "print(json.dumps(o.__dict__))\n")
+    env = dict(os.environ, PYTHONPATH=str(root) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    run = subprocess.run([sys.executable, "-c", script], cwd=root, env=env, capture_output=True, text=True, timeout=timeout)
+    if run.returncode != 0 or not run.stdout.strip():
+        return Outcome(row.name, list(row.removed), ["error"], "unexpected", (run.stderr or run.stdout)[-2000:], True)
+    got = json.loads(run.stdout.strip().splitlines()[-1])
+    status = "ok" if got["observed"] == ["pass"] else "unexpected"
+    return Outcome(row.name, list(row.removed), got["observed"], status, got["detail"], True)
+
+
+def selftest(work: Path, rows: list[Row] | None = None, *, isolation: bool = True, without_checks: bool = False) -> list[Outcome]:
+    rows = rows if rows is not None else ROWS
+    prepare(work, rows)
+    outcomes = [run_row(work, row, isolation=isolation) for row in rows]
+    if without_checks:
+        outcomes += [run_without(work, row) for row in rows if row.expect]
+    return outcomes
+
+
+def failed(outcomes: list[Outcome]) -> bool:
+    return any(o.status in ("FAIL", "unexpected") for o in outcomes)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m mojo_anything.selftest", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--keep", type=Path, help="work in this folder and keep it; ports already built there from the same source are reused")
+    parser.add_argument("--row", action="append", help="run only this row (repeatable); the control always runs")
+    parser.add_argument("--without-checks", action="store_true", help="also run each row with its checks removed, where it must pass")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--no-isolation", action="store_true", help="run diff without OS isolation (the rows it stops then fail)")
+    args = parser.parse_args(argv)
+    unknown = set(args.row or []) - set(BY_NAME)
+    if unknown:
+        parser.error(f"unknown rows: {', '.join(sorted(unknown))}")
+    rows = ROWS if not args.row else [ROWS[0]] + [r for r in ROWS[1:] if r.name in args.row]
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-selftest-") as scratch:
+        work = (args.keep or Path(scratch)).resolve()
+        try:
+            outcomes = selftest(work, rows, isolation=not args.no_isolation, without_checks=args.without_checks)
+        except (record.RecordFailed, bridge.BridgeFailed, ValueError) as e:
+            print(f"selftest could not run: {e}", file=sys.stderr)
+            return 2
+    if args.json:
+        print(json.dumps([asdict(o) for o in outcomes], indent=2))
+    else:
+        width = max(len(o.row) for o in outcomes)
+        for o in outcomes:
+            if o.without:
+                print(f"{o.status:<10} {o.row:<{width}}  without {' and '.join(o.expect)}: must pass; got {', '.join(o.observed)}")
+            else:
+                print(f"{o.status:<10} {o.row:<{width}}  expects {' or '.join(o.expect) or 'pass'}; got {', '.join(o.observed)}")
+            if o.status in ("FAIL", "unexpected"):
+                print("\n".join(f"{'':<10} {'':<{width}}  {line}" for line in o.detail.splitlines()[:8]))
+        for r in rows:
+            if r.gap:
+                print(f"known gap {r.name}: {r.gap}")
+        print("selftest: " + ("FAILED" if failed(outcomes) else f"all {len(outcomes)} runs as expected"))
+    return 1 if failed(outcomes) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
