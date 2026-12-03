@@ -1,15 +1,20 @@
-"""Keep a process from reading some files, at the OS level: Linux Landlock.
+"""Keep a process away from the original, at the OS level: Linux Landlock.
 
-`restrict(denied)` lets the calling process (and every process it starts, and any native code it
-runs) read and execute everything except the paths in `denied` (files, or whole folders). It
-cannot be undone by the process. Landlock rules grant access by folder or file, so the folders
-on the way to a denied path are expanded: each of their entries is granted on its own, except
-the denied ones. Entries created in those folders afterwards cannot be read, and the expanded
-folders themselves cannot be listed. Linking or moving a file to another folder is refused by
-Landlock whenever a ruleset is in force.
+`restrict(denied, writable)` applies, to the calling process and every process and native code
+it starts, for good:
 
-`available()` says whether this kernel supports it. On other systems `diff` fails unless run
-with `--no-isolation` (DECISIONS.md V4, V5).
+- **Read** everything except the paths in `denied` (files, or whole folders).
+- **Execute** nothing: no program can be started (so no other interpreter, no `git show`).
+- **Write**, create or remove files only under `writable` and `/dev`.
+- **Connect** or bind no TCP socket (Landlock ABI 4 and later).
+
+Landlock rules grant access by folder or file, so the folders on the way to a denied path are
+expanded: each of their entries is granted on its own, except the denied ones. Entries created in
+those folders afterwards cannot be read, and the expanded folders themselves cannot be listed.
+Linking or moving a file to another folder is refused whenever a ruleset is in force.
+
+`available()` says whether this kernel supports it. Elsewhere `diff` fails unless run with
+`--no-isolation` (DECISIONS.md V4, V5, V8).
 """
 
 from __future__ import annotations
@@ -24,9 +29,17 @@ _CREATE_RULESET, _ADD_RULE, _RESTRICT_SELF = 444, 445, 446  # the same on x86_64
 _CREATE_RULESET_VERSION = 1
 _RULE_PATH_BENEATH = 1
 _PR_SET_NO_NEW_PRIVS = 38
-EXECUTE, READ_FILE, READ_DIR = 1 << 0, 1 << 2, 1 << 3
-HANDLED = EXECUTE | READ_FILE | READ_DIR
-FILE_RIGHTS = EXECUTE | READ_FILE  # the rights a rule on a regular file may hold
+
+EXECUTE, WRITE_FILE, READ_FILE, READ_DIR = 1 << 0, 1 << 1, 1 << 2, 1 << 3
+REMOVE_DIR, REMOVE_FILE, MAKE_CHAR, MAKE_DIR, MAKE_REG = 1 << 4, 1 << 5, 1 << 6, 1 << 7, 1 << 8
+MAKE_SOCK, MAKE_FIFO, MAKE_BLOCK, MAKE_SYM = 1 << 9, 1 << 10, 1 << 11, 1 << 12
+TRUNCATE = 1 << 14  # ABI 3
+NET_BIND_TCP, NET_CONNECT_TCP = 1 << 0, 1 << 1  # ABI 4
+
+READ = READ_FILE | READ_DIR
+WRITE = WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_CHAR | MAKE_DIR | MAKE_REG | MAKE_SOCK | MAKE_FIFO | MAKE_BLOCK | MAKE_SYM
+ON_FILES = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE  # the rights a rule on a regular file may hold
+VCS_FOLDERS = (".git", ".hg", ".svn", ".jj", ".bzr")
 
 
 class IsolationError(OSError):
@@ -52,8 +65,18 @@ def available() -> bool:
     return abi() >= 1
 
 
-def plan(denied: list[str]) -> list[tuple[str, int]]:
-    """The (path, rights) rules that grant everything but `denied`."""
+def version_control(path: str) -> list[str]:
+    """The version-control folders of `path` and of every folder above it: they hold copies of
+    the original."""
+    found = []
+    for folder in [Path(os.path.realpath(path)), *Path(os.path.realpath(path)).parents]:
+        found.extend(str(folder / name) for name in VCS_FOLDERS if (folder / name).exists())
+    return found
+
+
+def plan(denied: list[str], writable: list[str], handled: int) -> list[tuple[str, int]]:
+    """The (path, rights) rules that grant reading everything but `denied`, and writing under
+    `writable` and /dev."""
     denied_ids, expand_ids = set(), set()
     for d in denied:
         p = Path(os.path.realpath(d))
@@ -65,8 +88,6 @@ def plan(denied: list[str]) -> list[tuple[str, int]]:
             st = parent.stat()
             expand_ids.add((st.st_dev, st.st_ino))
     rules: list[tuple[str, int]] = []
-    if not denied_ids:
-        return [("/", HANDLED)]
 
     def walk(directory: str) -> None:
         try:
@@ -85,23 +106,31 @@ def plan(denied: list[str]) -> list[tuple[str, int]]:
                 if not entry.is_symlink():  # walked once, through its real path
                     walk(entry.path)
                 continue
-            rules.append((entry.path, HANDLED if entry.is_dir() else FILE_RIGHTS))
+            rules.append((entry.path, READ if entry.is_dir() else READ_FILE))
 
-    walk("/")
+    if denied_ids:
+        walk("/")
+    else:
+        rules.append(("/", READ))
+    rules.append(("/dev", READ | WRITE_FILE | (TRUNCATE & handled)))
+    rules.extend((w, READ | (WRITE & handled) | (TRUNCATE & handled)) for w in writable)
     return rules
 
 
-def restrict(denied: list[str]) -> int:
-    """Apply the rules to the calling thread's process from now on; return how many rules."""
+def restrict(denied: list[str], writable: list[str]) -> int:
+    """Apply the rules to the calling thread and what it starts from now on; return how many
+    rules. Make the `writable` folders before: the process cannot create them afterwards."""
     version = abi()
     if version < 1:
         raise IsolationError("Landlock is not available on this system")
+    handled = EXECUTE | READ | WRITE | (TRUNCATE if version >= 3 else 0)
+    net = NET_BIND_TCP | NET_CONNECT_TCP if version >= 4 else 0
     libc = _libc()
-    attr = struct.pack("=Q", HANDLED)
+    attr = struct.pack("=QQ", handled, net) if net else struct.pack("=Q", handled)
     ruleset = libc.syscall(_CREATE_RULESET, ctypes.c_char_p(attr), ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
     if ruleset < 0:
         raise IsolationError(ctypes.get_errno(), f"landlock_create_ruleset: {os.strerror(ctypes.get_errno())}")
-    rules = plan(denied)
+    rules = plan(denied, writable, handled)
     try:
         for path, rights in rules:
             try:
@@ -109,7 +138,9 @@ def restrict(denied: list[str]) -> int:
             except OSError:
                 continue
             try:
-                beneath = struct.pack("=Qi", rights, fd)
+                if not os.path.isdir(path):
+                    rights &= ON_FILES
+                beneath = struct.pack("=Qi", rights & handled, fd)
                 if libc.syscall(_ADD_RULE, ctypes.c_int(ruleset), ctypes.c_int(_RULE_PATH_BENEATH), ctypes.c_char_p(beneath), ctypes.c_uint32(0)) < 0:
                     raise IsolationError(ctypes.get_errno(), f"landlock_add_rule {path}: {os.strerror(ctypes.get_errno())}")
             finally:

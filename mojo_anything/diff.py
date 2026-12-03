@@ -271,7 +271,8 @@ class Port(Original):
 
 def denied_paths(unit_file: str, fingerprint: dict, recording_dir: Path) -> list[str]:
     """What the port may not read: the original's code (its file, the code files next to it its
-    recording fingerprinted, all of a package unit), their cached bytecode, and the recording."""
+    recording fingerprinted, all of a package unit), their cached bytecode, the version-control
+    folders above it (.git holds copies), and the recording."""
     unit = Path(unit_file)
     root = unit.parent
     paths = {unit, recording_dir.resolve()}
@@ -283,6 +284,7 @@ def denied_paths(unit_file: str, fingerprint: dict, recording_dir: Path) -> list
     for path in list(paths):
         if path.suffix == ".py":
             paths.update((path.parent / "__pycache__").glob(path.stem + ".*"))
+    paths.update(Path(v) for v in isolate.version_control(str(root)))  # history holds copies
     return sorted(str(p) for p in paths if p.exists())
 
 
@@ -324,7 +326,7 @@ class Result:
         if not self.isolated:
             loosened.append("the port was not isolated from the original (--no-isolation)")
         if self.python_calls:
-            loosened.append(f"the port calls Python directly in {len(self.python_calls)} place{'s' if len(self.python_calls) != 1 else ''}")
+            loosened.append(f"the port reaches Python or native code directly in {len(self.python_calls)} place{'s' if len(self.python_calls) != 1 else ''}")
         if loosened:
             line += " (" + "; ".join(loosened) + ")"
         if self.undefined:
@@ -483,7 +485,7 @@ def diff(
         raise DiffFailed(f"known differences cover {result.accepted} of {compared} cases, above the cap of {KNOWN_DIFFS_CAP:.0%}: "
                          "the port does not do what the original does; fix it rather than accepting more")
     if result.python_calls:
-        result.warnings.append(f"the port calls Python directly, listed in {bridge.BUILD_FILE}: " + "; ".join(result.python_calls) +
+        result.warnings.append(f"the port reaches Python or native code directly, listed in {bridge.BUILD_FILE}: " + "; ".join(result.python_calls) +
                                ". gate refuses calls that are not declared")
     for k in result.known:
         if not k.used:

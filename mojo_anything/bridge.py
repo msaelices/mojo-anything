@@ -55,6 +55,9 @@ PYTHON_CALLS = re.compile(
     r"\bPython\s*\.\s*\w+|\bcpython\b|\bCPython\b|\bexternal_call\b|\b(?:Owned)?DLHandle\b"
     r"|\bimport\s+std\.python\b|\bfrom\s+std\.python(?:\.\w+)*\s+import\b(?!\s+PythonObject\s*$)"
     r"|\bfrom\s+std\s+import\b.*\bpython\b|\bstd\s*\.\s*python\s*\.\s*Python\b"
+    # Native ways out: starting programs, loading libraries, foreign functions.
+    r"|\bstd\s*\.\s*subprocess\b|\bfrom\s+std\s+import\b.*\bsubprocess\b|\bstd\s*\.\s*sys\s*\.\s*ffi\b"
+    r"|\bfrom\s+std\s+import\b.*\bffi\b|\b(?:popen|execv|execvp|execve|fork|system)\s*\("
     # Any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...): the walks from a
     # value to the interpreter's internals need no `Python.` at all.
     r"|\.\s*__\w+__"
@@ -463,7 +466,7 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
         generated = {f"{ext}.mojo"}
         calls = python_calls(out, generated)
         if calls:
-            warnings.append("the port calls Python directly, which no type declares; gate refuses this:\n    " + "\n    ".join(calls))
+            warnings.append("the port reaches Python or native code directly, which no type declares; gate refuses this:\n    " + "\n    ".join(calls))
         info = {
             "extension": so.name,
             "extension_sha256": _sha256(so),

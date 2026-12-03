@@ -4,9 +4,10 @@ parent's logic.
 The original must not be reachable from here: a port that imports it, or reads its source, would
 match every case without porting anything. Two layers, installed before the shim is loaded:
 
-1. **Landlock** (`isolate.restrict`): the kernel refuses this process, any process it starts and
-   any native code it runs reading the original's code files, their bytecode and the recording.
-   This is the barrier. Without it (`--no-isolation`), only the second layer remains.
+1. **Landlock** (`isolate.restrict`): the kernel refuses this process, and any native code it
+   runs, reading the original's code files, their bytecode, the version-control folders above
+   them and the recording; starting any program; writing outside a private temporary folder;
+   and opening TCP connections. This is the barrier. Without it (`--no-isolation`), only the second layer remains.
 2. **Import and audit hooks**: the unit's module name cannot be imported; opening the files
    above, linking files, starting processes, ctypes, garbage-collector walks and tracing are
    refused and logged, so `diff` can report the case as "reached the original" instead of only
@@ -25,6 +26,7 @@ import io
 import os
 import pathlib
 import sys
+import sysconfig
 import tempfile
 import threading
 import traceback
@@ -112,6 +114,18 @@ def load_shim(shim: str, name: str):
     return module
 
 
+def _libpython() -> str | None:
+    """The shared libpython this interpreter runs on, if there is one."""
+    libdir = sysconfig.get_config_var("LIBDIR") or ""
+    names = [f"libpython{sysconfig.get_config_var('LDVERSION')}.so", sysconfig.get_config_var("INSTSONAME") or "",
+             sysconfig.get_config_var("LDLIBRARY") or ""]
+    for name in names:
+        path = Path(libdir) / name
+        if name.endswith((".so", ".so.1.0")) and path.is_file():
+            return str(path)
+    return None
+
+
 _capture_file = None  # made before isolation: new files in expanded folders cannot be read after
 
 
@@ -174,6 +188,13 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
     sys.stdin = open(0, closefd=False)
     sys.dont_write_bytecode = True
     loaded, refused = None, None
+    # Mojo finds libpython by running the python executable, which isolation forbids: name it.
+    if "MOJO_PYTHON_LIBRARY" not in os.environ and (library := _libpython()):
+        os.environ["MOJO_PYTHON_LIBRARY"] = library
+    # The only folder the port may write to; its temporary files go there.
+    private = tempfile.mkdtemp(prefix="mojo-anything-port-")
+    os.environ["TMPDIR"] = private
+    tempfile.tempdir = private
     _capture_file = tempfile.TemporaryFile()
     try:
         if denied is not None:
@@ -181,7 +202,7 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
             # later: there must be no other thread yet. Before the guard, which refuses ctypes.
             if threading.active_count() != 1 or len(os.listdir("/proc/self/task")) != 1:
                 raise RuntimeError("diff cannot isolate the port: its process already runs other threads")
-            isolate.restrict(denied)
+            isolate.restrict(denied, [private])
         install_guard(module, unit_file, allowed, hidden)
     except (RuntimeError, OSError) as e:
         refused = str(e)

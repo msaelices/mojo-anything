@@ -181,8 +181,8 @@ def test_a_port_that_calls_the_original_is_caught(kit):
     root, target = kit
     result = diff(root / "rec", root / "cheat", target)
     assert len(result.groups[("shout", "reached the original")]) == 2
-    assert any("calls Python directly" in w for w in result.warnings)
-    assert "the port calls Python directly in 2 places" in result.first_line()
+    assert any("reaches Python or native code directly" in w for w in result.warnings)
+    assert "the port reaches Python or native code directly in 2 places" in result.first_line()
 
 
 def test_only_os_isolation_stops_a_port_that_reads_the_original_natively(kit):
@@ -199,16 +199,34 @@ def test_isolation_keeps_the_original_from_the_process_and_what_it_starts(tmp_pa
     unit.mkdir()
     (unit / "secret.py").write_text("X = 1\n")
     (unit / "data.txt").write_text("ok\n")
+    private = tmp_path / "private"
+    private.mkdir()
     script = f"""
-import os, subprocess
+import errno, os, socket, subprocess, sys
 from mojo_anything import isolate
-isolate.restrict([{str(unit / 'secret.py')!r}])
+isolate.restrict([{str(unit / 'secret.py')!r}], [{str(private)!r}])
+
+def connect():
+    try:
+        socket.create_connection(("127.0.0.1", 9), timeout=1)
+    except OSError as e:
+        if e.errno != errno.EACCES:
+            return  # refused by the network, not by isolation
+        raise
+
 attempts = [
     ("open", lambda: open({str(unit / 'secret.py')!r}).read()),
     ("dir_fd", lambda: os.read(os.open("secret.py", os.O_RDONLY, dir_fd=os.open({str(unit)!r}, os.O_RDONLY)), 5)),
-    ("child", lambda: subprocess.run(["cat", {str(unit / 'secret.py')!r}], capture_output=True, check=True)),
+    ("program", lambda: subprocess.run(["true"], check=True)),
+    ("interpreter", lambda: subprocess.run([sys.executable, "-c", "pass"], check=True)),
     ("link", lambda: os.link({str(unit / 'secret.py')!r}, {str(tmp_path / 'copy.py')!r})),
     ("data", lambda: open({str(unit / 'data.txt')!r}).read()),
+    ("write_unit", lambda: open({str(unit / 'secret.py')!r}, "a").write("x")),
+    ("write_data", lambda: open({str(unit / 'data.txt')!r}, "a").write("x")),
+    ("create", lambda: open({str(tmp_path / 'new.txt')!r}, "w").write("x")),
+    ("remove", lambda: os.unlink({str(unit / 'data.txt')!r})),
+    ("private", lambda: open({str(private / 'scratch.txt')!r}, "w").write("x")),
+    ("tcp", connect),
 ]
 for name, attempt in attempts:
     try:
@@ -218,7 +236,10 @@ for name, attempt in attempts:
         print(name, "refused")
 """
     run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=Path(__file__).parent.parent)
-    assert run.stdout.split() == ["open", "refused", "dir_fd", "refused", "child", "refused", "link", "refused", "data", "reached"], run.stderr
+    seen = dict(line.split() for line in run.stdout.splitlines())
+    assert seen == {"open": "refused", "dir_fd": "refused", "program": "refused", "interpreter": "refused", "link": "refused",
+                    "data": "reached", "write_unit": "refused", "write_data": "refused", "create": "refused", "remove": "refused",
+                    "private": "reached", "tcp": "refused"}, run.stderr
 
 
 def test_the_port_may_not_read_the_originals_code_its_bytecode_or_the_recording(tmp_path):
@@ -229,9 +250,11 @@ def test_the_port_may_not_read_the_originals_code_its_bytecode_or_the_recording(
     for name in ("u.py", "helper.py", "data.txt", "__pycache__/u.cpython-313.pyc", "__pycache__/helper.cpython-313.pyc", "other.py"):
         (unit / name).write_text("")
     (tmp_path / "rec").mkdir()
+    (tmp_path / ".git").mkdir()  # the history above the unit holds copies of it
     fingerprint = {"files": {"u.py": "h", "helper.py": "h", "data.txt": "h", "./": "h", "{python}/x.py": "h", "?gone": "absent"}}
-    denied = {Path(p).relative_to(tmp_path).as_posix() for p in denied_paths(str(unit / "u.py"), fingerprint, tmp_path / "rec")}
-    assert denied == {"unit/u.py", "unit/helper.py", "unit/__pycache__/u.cpython-313.pyc", "unit/__pycache__/helper.cpython-313.pyc", "rec"}
+    denied = {Path(p).relative_to(tmp_path).as_posix() for p in denied_paths(str(unit / "u.py"), fingerprint, tmp_path / "rec")
+              if Path(p).is_relative_to(tmp_path)}
+    assert denied == {"unit/u.py", "unit/helper.py", "unit/__pycache__/u.cpython-313.pyc", "unit/__pycache__/helper.cpython-313.pyc", "rec", ".git"}
 
 
 def test_a_stale_recording_is_refused(kit, tmp_path):
@@ -388,6 +411,8 @@ def test_python_calls_flag_walks_from_a_value_to_the_interpreter(tmp_path):
     assert [h.split(": ")[1] for h in hits] == [".__class__", ".__mro__", ".__subclasses__"]
     (tmp_path / "port.mojo").write_text('def f(x: PythonObject) raises -> PythonObject:\n    return x.__getattr__("__class__")\n')
     assert [h.split(": ")[1] for h in bridge.python_calls(tmp_path, set())] == [".__getattr__"]
+    (tmp_path / "port.mojo").write_text('from std.subprocess import run\nfrom std import ffi\n\n\ndef f() raises -> String:\n    return run("git show")\n')
+    assert [h.split(": ")[1] for h in bridge.python_calls(tmp_path, set())] == ["std.subprocess", "from std import ffi"]
 
 
 def test_reaching_the_original_or_a_missing_function_is_never_accepted(tmp_path):

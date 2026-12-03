@@ -44,14 +44,16 @@ compared as well as Python's; output that is not UTF-8 is a difference.
 A port that calls the original instead of porting it would match every case. Three layers stop
 it:
 
-1. **OS isolation** (`mojo_anything/isolate.py`, Linux Landlock). The kernel refuses the port's
-   process, every process it starts and any native code it runs reading the original's code: its
-   file, the code files next to it that the recording fingerprinted (the helpers it imports), all
-   of a package unit, their cached bytecode, and the recording's folder. Everything else stays
-   readable, data files next to the original included. This is the barrier: it does not depend
-   on what the port's code looks like. Where Landlock is not available (macOS, old kernels), diff
-   fails unless run with `--no-isolation`, which the verdict's first line then states; isolation
-   on macOS is future work.
+1. **OS isolation** (`mojo_anything/isolate.py`, Linux Landlock), for the port's process and
+   anything it runs, native code included. It cannot read the original's code: its file, the code
+   files next to it that the recording fingerprinted (the helpers it imports), all of a package
+   unit, their cached bytecode, the version-control folders above it (`.git` holds copies), and
+   the recording's folder. It cannot start any program (no second interpreter, no `git show`),
+   write outside a private temporary folder (`TMPDIR` points there), or open TCP connections.
+   Everything else stays readable, data files next to the original included. This is the
+   barrier: it does not depend on what the port's code looks like. Where Landlock is not
+   available (macOS, old kernels), diff fails unless run with `--no-isolation`, which the
+   verdict's first line then states; isolation on macOS is future work.
 2. **Hooks in the port's interpreter** (`_port_worker.py`), for clear reports. The original's
    module name cannot be imported; opening the files above, linking files, starting processes,
    ctypes, garbage-collector walks and tracing are refused. A case where the port tried one of
@@ -61,15 +63,17 @@ it:
    level and the case is a plain difference. diff refuses to run when its own process already
    imported the unit (a unit named like a module the harness uses).
 3. **`build.json`'s `python_calls`**, recomputed by `bridge check`: every direct use of Python in
-   the port's own Mojo code, including any dunder attribute (`.__class__`, `.__getattr__`, ...).
+   the port's own Mojo code, including any dunder attribute (`.__class__`, `.__getattr__`, ...),
+   and every way out to native code (`external_call`, `DLHandle`, `std.ffi`, `std.subprocess`,
+   `popen`, `fork`, `exec*`, `system`).
    diff prints how many on the first line and lists them; `gate` refuses the ones not declared
    (DECISIONS.md S3). `gate`'s held-out inputs (#11) then catch a port that memorized the
    recording.
 
-What isolation does not cover: copies of the original's code elsewhere (an agent can copy it
-into the port folder before `bridge build`; the port then needs a direct Python call to run it,
-which layer 3 lists), and the modules the original imports from outside its folder, which are
-dependencies a port may also call.
+What isolation does not cover: copies of the original's code outside its folder and history
+(an agent can copy it into the port folder before `bridge build`, or anywhere else), and the
+modules the original imports from outside its folder, which are dependencies a port may also
+call. Running such a copy needs Python or a way out to native code, which layer 3 lists.
 
 ## What matches
 

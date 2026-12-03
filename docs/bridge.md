@@ -21,7 +21,7 @@ pixi run python -m mojo_anything.bridge check ports/unit --target path/to/unit.p
 | `bridge.json` | `new` | The original's signatures: names, kinds (positional-only, keyword-only), defaults, which parameters it changes in place; and what was left out and why. |
 | `_mojo_<module>.mojo` | `refresh` | Bindings: `PyInit__mojo_<module>` with `PythonModuleBuilder`, converting each argument to the port's Mojo type and the result back. Do not edit. |
 | `<module>_port.py` | `refresh` | The shim Python imports: the original's exact signatures, so keywords and defaults bind as in the original. Do not edit. |
-| `_mojo_<module>.so`, `build.json` | `build` | The extension, a hash of every other file in the folder, and the places the port calls Python directly. |
+| `_mojo_<module>.so`, `build.json` | `build` | The extension, a hash of every other file in the folder, and the places the port reaches Python or native code directly. |
 
 ## Trusting a built folder
 
@@ -80,7 +80,8 @@ A `PythonObject` value is a declared call back into Python: operations on it run
 A port that reaches Python, or native code, any other way is not declared by any type. `build`
 reads the port's own Mojo files and lists in `build.json` (`python_calls`), with a warning:
 any import from `std.python` other than `PythonObject` (so also `Python as P`), `import
-std.python`, `Python.<anything>`, `external_call`, `DLHandle`, any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...: the walks
+std.python`, `Python.<anything>`, `external_call`, `DLHandle`, `std.ffi`, `std.subprocess`,
+`popen`, `fork`, `exec*` and `system` calls, any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...: the walks
 from a value to the interpreter's internals need no `Python.` at all); and every precompiled
 `.mojoc` or `.mojopkg`, which cannot be read. `check` recomputes the list, so editing
 `build.json` does not hide it, and `gate` refuses a port with any. The stubs import
