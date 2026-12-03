@@ -159,14 +159,16 @@ def handle(state: State, target: str, request) -> object:
 
 
 class Opened:
-    """Files opened while a call runs, seen through an audit hook (imports excluded)."""
+    """Files opened and folders listed while a call runs, seen through an audit hook (imports
+    excluded)."""
 
     active = False
     paths: set[str] = set()
 
     @classmethod
     def hook(cls, event: str, args: tuple) -> None:
-        if cls.active and event == "open" and args and isinstance(args[0], (str, bytes, os.PathLike)):
+        # Listing a folder is reading it too: a file added later changes the result.
+        if cls.active and event in ("open", "os.listdir", "os.scandir") and args and isinstance(args[0], (str, bytes, os.PathLike)):
             path = os.fsdecode(args[0])
             if not path.endswith((".py", ".pyc")):
                 cls.paths.add(os.path.realpath(path))

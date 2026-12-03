@@ -43,7 +43,7 @@ is what exposes float-only ports. Anything else gets a mix of types (`int(s)`, `
 
 A function whose behavior a recording cannot capture is left out and listed with its reason. The
 body is checked, together with the project's own functions it calls (in the unit or a sibling
-module, static and class methods of its classes, through `functools.cache` and `lru_cache` too),
+module, methods of its classes and of module-level instances of them, through `functools.cache` and `lru_cache` too),
 and names imported inside the body:
 
 - generators, async functions, `*args` or `**kwargs`;
@@ -65,8 +65,8 @@ A function whose results differ between the runs reads something besides its arg
 object or counter kept at module level, a cache) and is left out too. A function that finishes
 in some runs and times out in others is left out with its own reason: raise `--timeout`.
 
-Files the calls open are watched too. A data file in the unit's folder is added to the
-fingerprint, so editing it makes the recording stale. A function that reads a file anywhere else
+Files the calls open and folders they list are watched too. A data file or listed folder in the
+unit's folder is added to the fingerprint, so changing it makes the recording stale. A function that reads a file anywhere else
 (outside Python's own installation) depends on the machine and is left out.
 
 A function named with `--fn` is never left out silently: `record` fails and says why.

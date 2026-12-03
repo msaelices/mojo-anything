@@ -179,3 +179,19 @@ def data(x: int) -> str:
 def outside(x: int) -> str:
     with open("/etc/hostname" if os.path.exists("/etc/hostname") else "/etc/hosts") as f:
         return f.read()[:0] + str(x)
+
+
+class _Settings:
+    def lang(self) -> str:
+        return os.environ.get("LANG", "")
+
+
+_settings = _Settings()
+
+
+def via_instance_method(x: int) -> str:
+    return _settings.lang() + str(x)
+
+
+def listing(x: int) -> int:
+    return len(os.listdir(os.path.dirname(__file__))) * 0 + x

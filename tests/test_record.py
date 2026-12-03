@@ -210,6 +210,7 @@ def traps(tmp_path, *functions, **kw):
         ("uid", "environment (os.getuid)"),
         ("computed_lookup", "computed name"),
         ("via_static_method", "environment (os.environ) (through Cfg.user)"),
+        ("via_instance_method", "environment (os.environ) (through _Settings.lang)"),
         ("outside", "reads a file outside the unit's folder"),
         ("clock_via_helper", "--pin-clock is not available yet (through _helper_clock)"),
     ],
@@ -324,3 +325,8 @@ def test_unknown_parameters_reach_every_edge_int():
 def test_data_files_the_calls_read_are_fingerprinted(tmp_path):
     _, rec = traps(tmp_path, "data", count=3)
     assert "data.txt" in rec.fingerprint["files"]
+
+
+def test_folders_the_calls_list_are_fingerprinted(tmp_path):
+    _, rec = traps(tmp_path, "listing", count=3)
+    assert "./" in rec.fingerprint["files"]

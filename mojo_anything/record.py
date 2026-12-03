@@ -295,6 +295,9 @@ def record(
                     p = Path(path)
                     if unit_root is not None and p.is_relative_to(unit_root) and p.is_file():
                         fingerprint["files"][str(p.relative_to(unit_root))] = hashlib.sha256(p.read_bytes()).hexdigest()
+                    elif unit_root is not None and p.is_relative_to(unit_root) and p.is_dir():
+                        listing = "\n".join(sorted(e.name for e in p.iterdir()))
+                        fingerprint["files"][(str(p.relative_to(unit_root)) or ".") + "/"] = hashlib.sha256(listing.encode()).hexdigest()
                     elif not any(p.is_relative_to(d) for d in python_dirs):
                         reads_outside.setdefault(calls[i]["fn"], path)
             for fn, path in sorted(reads_outside.items()):

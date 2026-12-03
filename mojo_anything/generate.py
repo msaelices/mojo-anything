@@ -299,9 +299,10 @@ def _check_body(fn, module, seen: set, top: bool) -> None:
                 raise Unrecordable(f"reads the environment (os.{node.attr}){where}")
             if inspect.ismodule(value) and value.__name__ in MACHINE_MODULES and node.attr not in MACHINE_HARMLESS.get(value.__name__, ()):
                 raise Unrecordable(f"reads the machine or the user ({base}.{node.attr}){where}")
-            # A method of a class of the project: `Config.user()`.
-            if isinstance(value, type) and getattr(sys.modules.get(value.__module__), "__file__", None) and _is_project_code(sys.modules[value.__module__]):
-                member = inspect.getattr_static(value, node.attr, None)
+            # A method of a class of the project: `Config.user()`, or `_config.user()` on an instance.
+            cls = value if isinstance(value, type) else type(value)
+            if getattr(sys.modules.get(cls.__module__), "__file__", None) and _is_project_code(sys.modules[cls.__module__]):
+                member = inspect.getattr_static(cls, node.attr, None)
                 if isinstance(member, (staticmethod, classmethod)):
                     member = member.__func__
                 if member is not None:
