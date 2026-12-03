@@ -145,8 +145,8 @@ class Found:
     where: str
     how: str
     expected: dict  # the original's line
-    confirmed: bool = True  # the original did the same again, in a fresh process
     appended: bool = False
+    not_appended: str = ""  # why --append left it out
 
     def call_text(self) -> str:
         return _call_text(Case(self.fn, [decode_value(a) for a in self.args], {k: decode_value(v) for k, v in self.kwargs.items()}, [], {}))
@@ -160,8 +160,12 @@ class Result:
     seed: int
     examples: int
     isolated: bool = True
+    settings: dict = field(default_factory=dict)  # the recording's
+    timeout: float | None = None  # per call, when fuzz ran with another than the recording's
+    known_name: str = KNOWN_DIFFS_FILE
     compared: dict[str, int] = field(default_factory=dict)  # per function
     undefined: dict[str, int] = field(default_factory=dict)  # the original crashed or timed out
+    accepted: dict[str, int] = field(default_factory=dict)  # differences known-diffs accepted
     found: list[Found] = field(default_factory=list)
     unstable: list[Found] = field(default_factory=list)  # the original did something else again
     missing: list[str] = field(default_factory=list)  # recorded, but not in the port
@@ -173,24 +177,47 @@ class Result:
 
     @property
     def passed(self) -> bool:
-        return not self.found and not self.missing and not self.not_compared
+        # An input the original answered differently in a fresh process is not a pass either:
+        # fuzz could not tell whether the port is right there.
+        return not self.found and not self.unstable and not self.missing and not self.not_compared
 
     def first_line(self) -> str:
         total = sum(self.compared.values())
         line = f"fuzz: seed {self.seed}, up to {self.examples} inputs per function: {total} compared in {len(self.compared)} functions"
         if self.found:
             line += f"; {len(self.found)} differ"
+        if self.unstable:
+            line += f"; {len(self.unstable)} inconclusive"
+        loosened = []
+        if sum(self.accepted.values()):
+            loosened.append(f"{sum(self.accepted.values())} differences accepted by {self.known_name}")
+        if sum(self.undefined.values()):
+            loosened.append(f"{sum(self.undefined.values())} inputs not compared: the original crashed or timed out")
+        if self.settings.get("float_tolerance") is not None:
+            loosened.append(f"floats within a relative {self.settings['float_tolerance']:g}")
+        if self.settings and not self.settings.get("compare_messages"):
+            loosened.append("exception messages not compared")
+        if self.timeout is not None:
+            loosened.append(f"--timeout {self.timeout:g}s per call instead of the recording's")
         if not self.isolated:
-            line += " (the port was not isolated from the original: --no-isolation)"
-        return line
+            loosened.append("the port was not isolated from the original (--no-isolation)")
+        return line + (f" ({'; '.join(loosened)})" if loosened else "")
 
     def text(self) -> str:
-        out = [self.first_line()]
+        out = [self.first_line(), ""]
+        for fn in self.compared:
+            out.append(f"  {fn}: {self.compared[fn]} compared" + (f", {self.undefined[fn]} not compared" if self.undefined.get(fn) else "")
+                       + (f", {self.accepted[fn]} accepted" if self.accepted.get(fn) else ""))
+            if self.undefined.get(fn, 0) > self.compared[fn]:
+                out[-1] += ": the original crashed or timed out on most inputs, so fuzz says little about it"
         for f in self.found:
             out += ["", f"{f.fn}: {f.channel}", f"  {f.call_text()}", f"    {f.where + ': ' if f.where else ''}{f.how}".rstrip(),
                     f"  inputs.jsonl: {f.inputs_line()}" + ("  (appended to the recording)" if f.appended else "")]
+            if f.not_appended:
+                out.append(f"  not appended: {f.not_appended}")
         for f in self.unstable:
-            out.append(f"\n{f.fn}: the original did something else when called again on {f.call_text()}: not reported as a difference")
+            out.append(f"\n{f.fn}: inconclusive: the original did something else when called again on {f.call_text()}, "
+                       "so fuzz cannot tell whether the port is right there; it depends on more than its arguments")
         for fn in self.missing:
             out.append(f"\n{fn}: recorded, but not in the port")
         for fn in self.not_compared:
@@ -204,15 +231,22 @@ class Result:
             "seed": self.seed,
             "examples": self.examples,
             "isolated": self.isolated,
+            "settings": self.settings,
+            "timeout": self.timeout,
             "compared": self.compared,
             "undefined": self.undefined,
+            "accepted": self.accepted,
             "found": [{"fn": f.fn, "args": f.args, "kwargs": f.kwargs, "channel": f.channel, "where": f.where, "how": f.how,
-                       "inputs_line": f.inputs_line(), "appended": f.appended} for f in self.found],
+                       "inputs_line": f.inputs_line(), "appended": f.appended, "not_appended": f.not_appended} for f in self.found],
             "unstable": [{"fn": f.fn, "args": f.args, "kwargs": f.kwargs} for f in self.unstable],
             "missing": self.missing,
             "not_compared": self.not_compared,
             "warnings": self.warnings,
         }
+
+
+def _key(args: list, kwargs: dict) -> str:
+    return json.dumps([args, kwargs], sort_keys=True)
 
 
 def _kind_of(channel: str) -> str:
@@ -221,8 +255,9 @@ def _kind_of(channel: str) -> str:
 
 
 def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, *, seed: int, examples: int, settings: dict,
-                   known: list, counter: list[int], result: Result, skip: set[str]) -> Found | None:
-    """Look for one difference of a kind not in `skip`; return it shrunk to a minimal input."""
+                   known: list, counter: list[int], result: Result, skip: set[str], skip_calls: set[str]) -> Found | None:
+    """Look for one difference of a kind not in `skip`, on a call not in `skip_calls`; return it
+    shrunk to a minimal input."""
     from hypothesis import HealthCheck, Phase, Verbosity, given, reject
     from hypothesis import seed as hypothesis_seed
     from hypothesis import settings as hypothesis_settings
@@ -231,6 +266,7 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
     last: list[Found] = []
     result.compared.setdefault(fn, 0)
     result.undefined.setdefault(fn, 0)
+    result.accepted.setdefault(fn, 0)
 
     @hypothesis_settings(max_examples=examples, database=None, deadline=None, derandomize=False, print_blob=False,
                          suppress_health_check=list(HealthCheck), phases=[Phase.generate, Phase.shrink], verbosity=Verbosity.quiet,
@@ -242,6 +278,8 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
         try:
             args_enc, kwargs_enc = [encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()}
         except UnencodableValue:
+            reject()
+        if _key(args_enc, kwargs_enc) in skip_calls:
             reject()
         status, line = original.request(("call", fn, args_enc, kwargs_enc))
         if status == "error":
@@ -256,6 +294,7 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
         if found is None or _kind_of(found[0]) in skip:
             return
         if _accepted_by(known, Case(fn, [decode_value(a) for a in args_enc], {k: decode_value(v) for k, v in kwargs_enc.items()}, [], {}), got):
+            result.accepted[fn] += 1
             return
         last.append(Found(fn, args_enc, kwargs_enc, *found, expected=line))
         raise _Differs()
@@ -267,6 +306,37 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
     except Unsatisfiable:
         return None
     return None
+
+
+def confirm(target: str, found: Found, settings: dict, per_call: float, load_timeout: float) -> bool:
+    """Whether the original, in a fresh process, does the same again on the input: a difference
+    counts only if it is the original's behavior and not state left by earlier calls."""
+    again = Original(target, per_call, load_timeout)
+    try:
+        status, line = again.request(("call", found.fn, found.args, found.kwargs))
+    finally:
+        again.close()
+    return (status == "ok" and "dropped" not in line
+            and _comparable(line, settings["compare_messages"]) == _comparable(found.expected, settings["compare_messages"]))
+
+
+def unrecorded_reads(line: dict, fingerprint: dict, unit_file: str) -> list[str]:
+    """What the original's call read or tried to import that the recording's fingerprint does
+    not cover: a case depending on them would not go stale when they change."""
+    root = Path(unit_file).parent
+    python_dirs = [Path(p).resolve() for p in {sys.prefix, sys.base_prefix}]
+    files = fingerprint.get("files", {})
+    out = []
+    for path in line.get("_opened", []):
+        p = Path(path)
+        if p.is_relative_to(root):
+            key = str(p.relative_to(root)) or "."
+            if key not in files and key + "/" not in files:
+                out.append(key)
+        elif not any(p.is_relative_to(d) for d in python_dirs):
+            out.append(path)
+    out += [name for name in line.get("_absent", []) if "?" + name not in files]
+    return out
 
 
 def fuzz(
@@ -299,13 +369,18 @@ def fuzz(
         raise FuzzFailed(str(e)) from None
     rec = verified.recording
     known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
+    if known_diffs is not None and not known_diffs.is_file():
+        raise FuzzFailed(f"{known_diffs} does not exist")
+    result.settings, result.known_name = dict(rec.settings), known_path.name
     try:
         known = read_known_diffs(known_path, {c.fn for c in rec.cases})
     except DiffFailed as e:
         raise FuzzFailed(str(e)) from None
     functions = [fn for fn in rec.unit["functions"] if fn in spec["functions"]]
     result.missing = [fn for fn in rec.unit["functions"] if fn not in spec["functions"]]
-    per_call = timeout if timeout is not None else float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
+    recorded_timeout = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
+    per_call = timeout if timeout is not None else recorded_timeout
+    result.timeout = timeout if timeout is not None and timeout != recorded_timeout else None
 
     original = Original(target, per_call, load_timeout)
     port = Port(shim, verified.module, verified.file, port_dir, recording_dir,
@@ -316,24 +391,33 @@ def fuzz(
             raise FuzzFailed(f"could not read the signatures of {target}: {status}: {params}")
         counter = [0]
         for fn in functions:
+            # Each round looks past what earlier rounds found: kinds of difference confirmed, and
+            # the exact inputs that were inconclusive (never a whole kind for those: a real
+            # difference of the same kind elsewhere must still be found).
             skip: set[str] = set()
+            skip_calls: set[str] = set()
             for round_ in range(MAX_ROUNDS):
                 found = _fuzz_function(fn, params[fn], original, port, seed=seed + round_, examples=examples, settings=rec.settings,
-                                       known=known, counter=counter, result=result, skip=skip)
+                                       known=known, counter=counter, result=result, skip=skip, skip_calls=skip_calls)
                 if found is None:
                     break
-                skip.add(_kind_of(found.channel))
-                # The original again, in a fresh process: a difference only counts if it is the
-                # original's behavior and not a state left by earlier calls.
-                again = Original(target, per_call, load_timeout)
-                try:
-                    status, line = again.request(("call", fn, found.args, found.kwargs))
-                finally:
-                    again.close()
-                same = status == "ok" and "dropped" not in line and _comparable(line, rec.settings["compare_messages"]) == _comparable(found.expected, rec.settings["compare_messages"])
-                (result.found if same else result.unstable).append(found)
+                if confirm(target, found, rec.settings, per_call, load_timeout):
+                    result.found.append(found)
+                    skip.add(_kind_of(found.channel))
+                else:
+                    result.unstable.append(found)
+                    skip_calls.add(_key(found.args, found.kwargs))
     except RecordFailed as e:
         raise FuzzFailed(str(e)) from None
+    except DiffFailed as e:
+        raise FuzzFailed(str(e)) from None
+    except Exception as e:
+        from hypothesis.errors import FlakyFailure
+
+        if isinstance(e, FlakyFailure):
+            raise FuzzFailed("the same input gave different results on the port or the original when Hypothesis ran it again: "
+                             "one of them depends on more than its arguments") from None
+        raise
     finally:
         original.close()
         port.close()
@@ -344,6 +428,11 @@ def fuzz(
         recorded = {_call_key(c) for c in rec.cases}
         cases = []
         for f in result.found:
+            reads = unrecorded_reads(f.expected, rec.fingerprint, verified.file)
+            if reads:
+                f.not_appended = (f"the original read {', '.join(reads)}, which the recording does not fingerprint: "
+                                  "record again with this input in inputs.jsonl")
+                continue
             line = {k: v for k, v in f.expected.items() if not k.startswith("_")}
             case = Case.from_json({**line, "src": "fuzz"})
             if _call_key(case) not in recorded:

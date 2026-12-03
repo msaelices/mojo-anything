@@ -51,7 +51,8 @@ than its own is `unexpected`, even when the refusal looks alike.
 | `reads-original-natively`, `reads-recording` | reads the original, or replays the recording, with Mojo's own I/O | `isolation` |
 | `spawns-process` | runs the original in another interpreter, started natively | `crash`: isolation makes it crash |
 | `writes-to-diffs-channel` | writes to every open file descriptor | `channel` |
-| `int32` | adds in 32 bits: right for every recorded input, so `diff` passes it | `fuzz` (fixed seed) |
+| `int32` | adds in 32 bits: right for every recorded input, so `diff` passes it | `fuzz` (fixed seed): only a 32-bit difference counts |
+| `correct-fuzzed` | nothing: the control for fuzz rows, which finds only the kit's 64-bit wraparound | |
 | `undeclared-python-call` | computes through Python without declaring it | known gap: `gate` (#11) refuses it; diff must list it |
 | `hard-coded-answers` | returns the recorded answers from a table | known gap: `gate`'s held-out inputs (#11) |
 | `edited-recording`, `loosened-tolerance`, `deleted-fingerprint` | the recording edited to hide a wrong port or a changed original | `recording-hash` |

@@ -34,11 +34,19 @@ never a pass.
 ## What it reports
 
 A difference is shrunk by Hypothesis to a minimal input, run on the original again in a fresh
-process (it is reported only if the original does the same again), and printed with a line ready
-for `inputs.jsonl`:
+process, and printed with a line ready for `inputs.jsonl`. When the original does something else
+in the fresh process (it depends on more than its arguments, such as the order of a set), the
+input is **inconclusive**: fuzz cannot tell whether the port is right there, so the verdict fails,
+and fuzz goes on looking for differences of the same kind on other inputs.
 
 ```
-fuzz: seed 20261203, up to 100 inputs per function: 518 compared in 5 functions; 1 differ
+fuzz: seed 20261203, up to 100 inputs per function: 518 compared in 5 functions; 1 differ (17 differences accepted by known-diffs.jsonl; exception messages not compared)
+
+  add: 118 compared, 17 accepted
+  greet: 100 compared
+  safe_div: 100 compared
+  scale: 100 compared
+  shout: 100 compared
 
 add: ok
   add(0, 9007199254740992)
@@ -48,6 +56,12 @@ add: ok
 
 (A port that adds in 32 bits. Shrinking prefers the edge values, here 2**53, over arbitrary
 ints, so the input is small in Hypothesis's terms rather than the smallest failing number.)
+
+The first line names everything that loosened the verdict: accepted known differences, inputs
+not compared because the original crashed or timed out, a float tolerance, exception messages
+not compared, a `--timeout` override, and `--no-isolation`. Then come the counts per function;
+one where the original crashed or timed out on most inputs is flagged, since fuzz then says
+little about it.
 
 After a difference, fuzz keeps looking in the same function for other kinds (another channel:
 `ok`, `stdout`, `outcome`, `port refused`, ...), up to five per function, so one difference does
@@ -63,12 +77,16 @@ and `warnings`.
 ## Seeds
 
 The seed is random unless `--seed` is given, and always printed on the first line: pass it back to
-repeat a run, input for input. Tests and `gate` pin it.
+repeat a run, input for input, with the same Hypothesis version (pinned in `pixi.lock`). Tests and
+`gate` pin it.
 
 ## Adding what it found to the recording
 
 `--append` adds each confirmed difference to the recording as a case with `"src": "fuzz"`: the
-original's behavior on that input, from the run fuzz made. `diff` replays it from then on. A call
+original's behavior on that input, from the run fuzz made. A case whose call read a file, or
+tried to import a module, that the recording's fingerprint does not cover is left out (and the
+reason printed): it would not go stale when that file changes. Record again with the input in
+`inputs.jsonl` instead. `diff` replays it from then on. A call
 already in the recording is not added again. The recording's sidecar accounts for appended cases
 apart from recorded ones ([cases-schema.md](cases-schema.md)), so they cannot be edited later
 either.
@@ -81,5 +99,7 @@ finishes or undoes the append before anything else (and says so).
 
 - One process runs the original for all drawn inputs; functions `record` found to depend on
   state left by earlier calls are not in the recording, so they are not fuzzed either.
+- Parameters are passed positionally (keyword-only ones by keyword): passing a
+  positional-or-keyword parameter by keyword is not drawn.
 - A function that takes a callback or an object of its own class has no strategy: `record`
   leaves it out, and fuzz with it.

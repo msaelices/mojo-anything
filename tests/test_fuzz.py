@@ -177,3 +177,48 @@ def test_cli_prints_json_and_exits_by_verdict(kit, rec, capsys):
     assert fuzz.main([str(rec), str(kit / "ports" / "int32"), "--target", unit, "--seed", str(SEED), "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["found"][0]["fn"] == "add"
     assert fuzz.main([str(rec), str(kit / "ports" / "correct"), "--target", unit, "--examples", "0", "--json"]) == 2
+
+
+def test_an_inconclusive_input_fails_the_verdict_and_hides_no_other_difference(kit, rec, monkeypatch):
+    # The review's case: an input the original answers differently in a fresh process (it
+    # iterated a set: hash order changes per process) must not make fuzz look past every other
+    # difference of the same kind.
+    unstable = fuzz.Found("add", [1, 1], {}, "ok", "ok", "", expected={})
+    real = fuzz.Found("add", [0, 2**40], {}, "ok", "ok", "", expected={})
+    rounds = []
+
+    def fake(fn, *a, skip, skip_calls, **k):
+        if fn != "add":
+            k["result"].compared.setdefault(fn, 1)
+            return None
+        k["result"].compared["add"] = 10
+        rounds.append((set(skip), set(skip_calls)))
+        return [unstable, real, None][len(rounds) - 1]
+
+    monkeypatch.setattr(fuzz, "_fuzz_function", fake)
+    monkeypatch.setattr(fuzz, "confirm", lambda target, found, *a: found is real)
+    result = fuzz.fuzz(rec, kit / "ports" / "correct", str(kit / "unit" / "planted.py"), seed=SEED, examples=5)
+    assert result.found == [real] and result.unstable == [unstable] and not result.passed
+    assert rounds[1] == (set(), {fuzz._key([1, 1], {})})  # the second round still looked for `ok` differences
+    assert "1 inconclusive" in result.first_line() and "inconclusive" in result.text()
+
+
+def test_append_leaves_out_a_case_that_read_what_the_recording_does_not_fingerprint(tmp_path):
+    unit = tmp_path / "unit.py"
+    fingerprint = {"files": {"unit.py": "x", "data/": "y", "?fast": "absent"}}
+    line = {"_opened": [str(tmp_path / "other.txt"), str(tmp_path / "data"), "/etc/hostname"], "_absent": ["fast", "faster"]}
+    assert fuzz.unrecorded_reads(line, fingerprint, str(unit)) == ["other.txt", "/etc/hostname", "faster"]
+    assert fuzz.unrecorded_reads({"_opened": [], "_absent": []}, fingerprint, str(unit)) == []
+
+
+def test_the_first_line_names_what_loosened_the_verdict(kit, rec):
+    _known_i64(rec)
+    result = fuzz.fuzz(rec, kit / "ports" / "int32", str(kit / "unit" / "planted.py"), seed=SEED, examples=100, timeout=7)
+    line = result.first_line()
+    assert "accepted by known-diffs.jsonl" in line and "exception messages not compared" in line and "--timeout 7s" in line, line
+    assert "  add: " in result.text()  # counts per function
+
+
+def test_a_known_diffs_file_that_does_not_exist_is_refused(kit, rec, tmp_path):
+    with pytest.raises(fuzz.FuzzFailed, match="does not exist"):
+        fuzz.fuzz(rec, kit / "ports" / "correct", str(kit / "unit" / "planted.py"), seed=SEED, examples=5, known_diffs=tmp_path / "nope.jsonl")

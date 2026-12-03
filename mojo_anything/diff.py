@@ -468,7 +468,10 @@ def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bo
     try:
         verified = verify(recording_dir, target, load_timeout=load_timeout)
     except Stale as e:
-        raise DiffFailed(f"the recording cannot be trusted: {e}") from None
+        hint = ""
+        if list(recording_dir.glob("*.bak")):
+            hint = " (an interrupted `fuzz --append` left its .bak files there: run fuzz on it again, which finishes or undoes the append)"
+        raise DiffFailed(f"the recording cannot be trusted: {e}{hint}") from None
     if Path(verified.file).parent.is_relative_to(port_dir.resolve()):
         raise DiffFailed(f"{verified.file} is inside the port folder {port_dir}: the port could read it; keep the port in its own folder")
     if recording_dir.resolve().is_relative_to(port_dir.resolve()):
