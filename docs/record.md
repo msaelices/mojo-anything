@@ -51,9 +51,12 @@ before any test is collected, so `import unit` and `from unit import f` both rea
 The wrapper writes down the arguments as they were before the call, then calls the original
 unchanged: the tests see nothing different.
 
-- Only the tests' own calls are captured: calls the unit makes to itself (recursion, one public
-  function calling another) are not. The recursion limit is raised by the frames the wrapper
-  adds, so deep recursion behaves as without it.
+- Only the tests' own calls are captured: calls the unit makes to itself while a test's call
+  runs (recursion, one public function calling another) are not. That includes a call the test
+  makes from inside a callback it passed to the unit. Calls made later, from a generator the unit
+  returned or a thread it started, are captured; they are real calls too.
+- The recursion limit is raised by the frames the wrapper adds while any thread is inside the
+  unit, so deep recursion behaves as without it; a limit the unit sets itself is kept.
 - If the tests import the unit's file a second time under another name (`pkg.unit` next to
   `unit`), calls through that copy cannot be seen, and `record` fails: record the unit under the
   name the tests use.

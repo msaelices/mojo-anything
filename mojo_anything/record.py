@@ -236,7 +236,7 @@ def _capture_from_tests(target: str, pytest_args: list[str], limit: int, seed: i
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
-            raise RecordFailed(f"the tests ran longer than {timeout}s (--tests-timeout)") from None
+            raise RecordFailed(f"the tests ran longer than {timeout}s (--tests-timeout), or a process they started kept their output open") from None
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)  # anything the tests left running

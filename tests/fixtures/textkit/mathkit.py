@@ -12,3 +12,10 @@ def fib(n: int) -> int:
 
 def ident(s: str) -> str:
     return s
+
+
+def nap(seconds: float) -> float:
+    import time
+
+    time.sleep(seconds)
+    return seconds

@@ -434,7 +434,7 @@ def test_a_name_bound_in_a_conftest_is_seen(tmp_path):
 
 
 def test_recursion_is_unchanged_and_only_the_tests_calls_are_kept(tmp_path):
-    report = record(MATHKIT, tmp_path / "rec", functions=["depth", "fib"], count=0, from_tests=[MATH_SUITE])
+    report = record(MATHKIT, tmp_path / "rec", functions=["depth", "fib"], count=0, from_tests=[MATH_SUITE], timeout=2.0)
     assert not any("tests fail" in w for w in report.warnings), report.warnings
     rec = read_recording(tmp_path / "rec")
     assert sorted((c.fn, c.args[0]) for c in rec.cases) == [("depth", 700), ("fib", 10)]

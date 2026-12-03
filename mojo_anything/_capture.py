@@ -4,9 +4,10 @@ Loaded into the test run with `-p mojo_anything._capture`; never imported by the
 is imported (before any conftest or test module) it replaces the unit's public functions with
 wrappers, so both `import unit` and `from unit import f` get the wrapper. A wrapper writes down
 the arguments of an outermost call into the unit as they were before the call, then calls the
-original. Calls the unit makes to itself (recursion, one public function calling another) are not
-captured, and the recursion limit is raised by the frames the wrapper adds, so a test sees the
-same results as without the plugin.
+original. Calls the unit makes to itself while a test's call runs (recursion, one public function
+calling another) are not captured, and the recursion limit is raised by the frames the wrapper
+adds, so a test sees the same results as without the plugin. Calls made later, from a generator
+the unit returned or a thread it started, are captured: they are real calls too.
 
 Only the arguments are kept; `record` runs them again on the original in a fresh process, so
 fixtures and mocks of the test run never leak into the recording. Configured by environment
@@ -102,6 +103,31 @@ def _why_unencodable(values: list) -> str:
 _inside = threading.local()
 
 
+class _Limit:
+    """The recursion limit is per interpreter, not per thread: raise it while any thread is
+    inside the unit, and put it back when the last one leaves, unless the unit changed it."""
+
+    lock = threading.Lock()
+    active = 0
+    original = raised = 0
+
+    @classmethod
+    def enter(cls) -> None:
+        with cls.lock:
+            if cls.active == 0:
+                cls.original = sys.getrecursionlimit()
+                cls.raised = cls.original * 2
+                sys.setrecursionlimit(cls.raised)
+            cls.active += 1
+
+    @classmethod
+    def leave(cls) -> None:
+        with cls.lock:
+            cls.active -= 1
+            if cls.active == 0 and sys.getrecursionlimit() == cls.raised:
+                sys.setrecursionlimit(cls.original)
+
+
 def _wrap(capture: Capture, name: str, fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
@@ -112,14 +138,13 @@ def _wrap(capture: Capture, name: str, fn):
         except Exception as e:  # noqa: BLE001 - capturing must never change what the test sees
             capture.error = capture.error or f"capturing a call to {name} failed: {type(e).__name__}: {e}"
         # Each recursive call now goes through one extra frame (this wrapper): allow for it.
-        limit = sys.getrecursionlimit()
-        sys.setrecursionlimit(limit * 2)
+        _Limit.enter()
         _inside.depth = 1
         try:
             return fn(*args, **kwargs)
         finally:
             _inside.depth = 0
-            sys.setrecursionlimit(limit)
+            _Limit.leave()
 
     return wrapper
 
