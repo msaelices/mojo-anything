@@ -1,5 +1,14 @@
 """The unit selftest ports wrongly on purpose: values, output, an exception and a list changed in
-place."""
+place.
+
+It imports `planted_fast` only when PLANTED_FAST is set: selftest's `new-import` row sets it, so
+the original imports a module its recording never saw.
+"""
+
+import os
+
+if os.environ.get("PLANTED_FAST"):
+    import planted_fast  # noqa: F401
 
 
 def add(a: int, b: int) -> int:

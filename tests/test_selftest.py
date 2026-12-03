@@ -1,13 +1,12 @@
-"""selftest: every planted wrong port is refused by the check meant to refuse it, and only
-because of that check. Builds one port per row with mojo."""
+"""selftest: every planted wrong port is refused by the check meant to refuse it, and only by
+that check: with it deleted from a copy of the code, the port passes diff. Builds one port per
+row with mojo."""
 
 import json
 
 import pytest
 
-from mojo_anything import bridge, diff, selftest
-from mojo_anything.cases import Case, Recording
-from mojo_anything.verify import Verified
+from mojo_anything import bridge, selftest
 
 ROWS = {row.name: row for row in selftest.ROWS}
 
@@ -19,45 +18,55 @@ def work(tmp_path_factory):
     return work
 
 
+def test_every_check_names_one_line_of_code_and_a_row_exercises_it():
+    for check in selftest.CHECKS.values():
+        if check.file:
+            check.removed((selftest.PACKAGE / check.file).read_text())  # raises unless exactly once
+    used = {name for row in selftest.ROWS for name in (*row.expect, *row.removed)}
+    assert used == set(selftest.CHECKS)
+
+
 def test_every_row_is_refused_by_its_check(work):
     outcomes = {o.row: o for o in (selftest.run_row(work, row) for row in selftest.ROWS)}
-    statuses = {name: o.status for name, o in outcomes.items()}
     expected = {name: ("known-gap" if row.gap else "ok") for name, row in ROWS.items()}
-    assert statuses == expected, {n: (o.observed, o.detail) for n, o in outcomes.items() if o.status != expected[n]}
-    assert not selftest.failed(list(outcomes.values()))
+    assert {n: o.status for n, o in outcomes.items()} == expected, \
+        {n: (o.observed, o.detail) for n, o in outcomes.items() if o.status != expected[n]}
 
 
-def _unchecked_verify(recording_dir, target, **_):
-    """verify() with its checks removed: reads the recording as it is."""
-    sidecar = json.loads((recording_dir / "recording.json").read_text())
-    cases = [Case.from_json(json.loads(line)) for line in (recording_dir / "cases.jsonl").read_text().splitlines()]
-    rec = Recording(cases=cases, fingerprint=sidecar["fingerprint"] or {"files": {}}, settings=sidecar["settings"], unit=sidecar["unit"])
-    return Verified(rec, "planted", str(__import__("pathlib").Path(target).resolve()))
+@pytest.mark.parametrize("name", [name for name, row in ROWS.items() if row.expect])
+def test_each_row_passes_diff_once_its_check_is_removed(work, name):
+    """rust-anything: run each row once with its check removed, to prove the row exercises it."""
+    outcome = selftest.run_without(work, ROWS[name])
+    assert outcome.status == "ok", (outcome.observed, outcome.detail)
 
 
-WITHOUT = [name for name, row in ROWS.items() if name != "correct" and not row.gap]
+def test_a_wrong_port_that_passes_is_a_failure_and_a_refused_gap_is_unexpected(work, monkeypatch):
+    # The off-by-one row judged as if its port were right: diff refuses it by `value`, so a row
+    # expecting another check is `unexpected`, and a known gap that diff refuses is too.
+    row = ROWS["off-by-one"]
+    assert selftest.run_row(work, selftest.Row(row.name, ("stdout",), row.why, row.port)).status == "unexpected"
+    assert selftest.run_row(work, selftest.Row(row.name, (), row.why, row.port, gap="#0")).status == "unexpected"
+    # A known gap whose warning diff no longer gives fails.
+    hard = ROWS["hard-coded-answers"]
+    assert selftest.run_row(work, selftest.Row(hard.name, (), hard.why, hard.port, gap="#0", note="python_calls")).status == "FAIL"
 
 
-@pytest.mark.parametrize("name", WITHOUT)
-def test_each_row_is_refused_only_because_of_its_check(work, monkeypatch, name):
-    """Remove the row's check and the row must no longer be refused by it (rust-anything ran each
-    new selftest row once without its check, to prove the row exercises it)."""
-    row = ROWS[name]
-    isolation = True
-    if "stale-recording" in row.expect:
-        monkeypatch.setattr(diff, "verify", _unchecked_verify)
-    elif "stale-build" in row.expect:
-        monkeypatch.setattr(bridge, "check", lambda *a, **k: None)
-    elif "port refused" in row.expect:  # stopped by OS isolation
-        isolation = False
-    else:
-        compare = diff.compare
+def test_a_kept_folder_rebuilds_a_port_whose_row_changed(tmp_path, monkeypatch):
+    rows = [ROWS["correct"], ROWS["off-by-one"]]
+    selftest.prepare(tmp_path, rows)
+    sha = json.loads((tmp_path / "ports" / "off-by-one" / bridge.BUILD_FILE).read_text())["extension_sha256"]
+    fixed = selftest.Row("off-by-one", ("value",), "now right", {})
+    monkeypatch.setitem(selftest.BY_NAME, "off-by-one", fixed)
+    selftest.prepare(tmp_path, [ROWS["correct"], fixed])
+    assert json.loads((tmp_path / "ports" / "off-by-one" / bridge.BUILD_FILE).read_text())["extension_sha256"] != sha
+    assert selftest.run_row(tmp_path, fixed).status == "FAIL"  # the row's port is now right, and passes
 
-        def without(expected, got, **kw):
-            found = compare(expected, got, **kw)
-            return None if found and selftest.checks_of(found[0]) & set(row.expect) else found
 
-        monkeypatch.setattr(diff, "compare", without)
-    outcome = selftest.run_row(work, row, isolation=isolation)
-    assert outcome.status in ("FAIL", "unexpected"), (outcome.observed, outcome.detail)
-    assert not set(row.expect) & set(outcome.observed)
+def test_cli_exits_nonzero_when_a_row_fails(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(selftest, "ROWS", [ROWS["correct"]])
+    assert selftest.main(["--keep", str(tmp_path)]) == 0
+    right = selftest.Row("off-by-one", ("value",), "a wrong row: its port is right", {})
+    monkeypatch.setattr(selftest, "ROWS", [ROWS["correct"], right])
+    monkeypatch.setitem(selftest.BY_NAME, "off-by-one", right)
+    assert selftest.main(["--keep", str(tmp_path)]) == 1
+    assert "FAIL" in capsys.readouterr().out

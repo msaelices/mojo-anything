@@ -154,7 +154,7 @@ def compare(expected: dict, got: dict, *, compare_messages: bool, tolerance: flo
         return None if expected["crash"] == got["crash"] else (f"crash: {expected['crash']} expected, got {got['crash']}", "", "")
     if exp_kind == "err":
         if expected["err"]["type"] != got["err"]["type"]:
-            return f"outcome: {_describe(expected)} expected, got {_describe(got)}", "", got["err"]["message"]
+            return f"exception type: {expected['err']['type']} expected, got {got['err']['type']}", "", got["err"]["message"]
         if compare_messages and expected["err"]["message"] != got["err"]["message"]:
             where = first_difference(expected["err"]["message"], got["err"]["message"], "message", None)
             return f"err.message of {expected['err']['type']}", where[0], where[1]
