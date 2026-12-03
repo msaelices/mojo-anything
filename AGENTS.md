@@ -26,6 +26,7 @@ pixi run python -m mojo_anything.record path/to/unit.py --out DIR   # record a u
 pixi run python -m mojo_anything.bridge new path/to/unit.py --out PORT_DIR   # stubs + bindings (docs/bridge.md)
 pixi run python -m mojo_anything.bridge build PORT_DIR
 pixi run python -m mojo_anything.diff REC_DIR PORT_DIR --target path/to/unit.py   # port vs recording (docs/diff.md)
+pixi run selftest                  # planted wrong ports must be refused (docs/selftest.md)
 ```
 
 - There is no `mojo test`: a Mojo test file ends with

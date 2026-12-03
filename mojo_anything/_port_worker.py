@@ -129,6 +129,28 @@ def _libpython() -> str | None:
     return None
 
 
+def close_inherited(keep: set[int]) -> list[int]:
+    """Close every file descriptor but `keep` and the standard three: whatever the process
+    inherited (multiprocessing's resource tracker, for one) leads to processes outside the
+    sandbox. Returns the ones closed."""
+    closed = []
+    for name in os.listdir("/proc/self/fd") if os.path.isdir("/proc/self/fd") else []:
+        fd = int(name)
+        if fd > 2 and fd not in keep:
+            try:
+                os.close(fd)
+                closed.append(fd)
+            except OSError:
+                pass  # the descriptor of the listing itself, already gone
+    try:
+        from multiprocessing import resource_tracker
+
+        resource_tracker._resource_tracker._fd = None  # never write to a number reused later
+    except (ImportError, AttributeError):
+        pass
+    return closed
+
+
 _capture_file = None  # made before isolation: new files in expanded folders cannot be read after
 
 
@@ -188,6 +210,12 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
     devnull = os.open(os.devnull, os.O_RDONLY)
     os.dup2(devnull, 0)
     os.close(devnull)
+    # Its standard output is diff's: the port must never write there (it would corrupt --json).
+    # Each call's output is captured from a file put on fd 1 for the call.
+    sys.stdout.flush()
+    sink = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(sink, 1)
+    os.close(sink)
     sys.stdin = open(0, closefd=False)
     sys.dont_write_bytecode = True
     loaded, refused = None, None
@@ -199,6 +227,7 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
     os.environ["TMPDIR"] = private
     tempfile.tempdir = private
     _capture_file = tempfile.TemporaryFile()
+    close_inherited({conn.fileno(), _capture_file.fileno()})
     try:
         if denied is not None:
             # Landlock restricts the calling thread and the threads and processes it starts

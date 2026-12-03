@@ -26,3 +26,4 @@ nightly = ["nightly"]
 [tasks]
 test = "pytest"
 format = "python scripts/format_mojo.py"
+selftest = "python -m mojo_anything.selftest"

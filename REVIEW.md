@@ -33,8 +33,8 @@ The tooling must refuse wrong ports. For any change to it, ask how a wrong port 
 - Can a stale result, a stale build or an edited recording be mistaken for a fresh pass?
 - Does any new option loosen a verdict? If so, is it explicit, bounded and printed on the
   verdict's first line?
-- Once `selftest` exists: is there a planted wrong port in it that this check, and only this check, refuses?
-  Does the row fail when the check is removed?
+- Is there a planted wrong port in `selftest` that this check, and only this check, refuses?
+  Does `tests/test_selftest.py` show the row is no longer refused by it once the check is removed?
 - `3` and `3.0`, NaN, `-0.0`, ints beyond 64 bits, non-ASCII strings, explicit `None` against an
   omitted argument: are they kept distinct where they should be?
 

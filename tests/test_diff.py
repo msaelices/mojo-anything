@@ -520,3 +520,24 @@ def test_answers_of_the_ports_process_are_checked(answer, problem):
 def test_writing_to_diffs_channel_never_matches():
     found = compare(line(ok=1), {"channel": "an answer of the wrong shape"}, compare_messages=False, tolerance=None)
     assert found[0] == "wrote to diff's channel"
+
+
+def test_the_ports_process_keeps_no_inherited_descriptor(tmp_path):
+    script = """
+import fcntl, os
+from mojo_anything import _port_worker
+r, w = os.pipe()  # stands for what the process inherited, such as the resource tracker's pipe
+keep = os.open(os.devnull, os.O_RDONLY)
+
+def is_open(fd):
+    try:
+        fcntl.fcntl(fd, fcntl.F_GETFD)
+        return True
+    except OSError:
+        return False
+
+_port_worker.close_inherited({keep})
+print(is_open(r), is_open(w), is_open(keep))
+"""
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=Path(__file__).parent.parent)
+    assert run.stdout.split() == ["False", "False", "True"], run.stderr
