@@ -4,7 +4,7 @@ Rewrite the slow part of a Python or C codebase in [Mojo](https://mojolang.org/)
 time, and check that it still behaves exactly like the original.
 
 The original stays the source of truth. The tooling records what it returns, raises and prints on
-edge cases and on your own inputs; a port is done only when every recorded case and a batch of
+edge cases, on your own inputs and on the calls its own tests make; a port is done only when every recorded case and a batch of
 fresh inputs match, and the anti-cheat checks pass. An agent skill drives the loop.
 
 > **Status:** early. The environment is set up; the verification tooling and the skill are being

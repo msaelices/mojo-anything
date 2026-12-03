@@ -9,6 +9,7 @@ at test resources.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import hashlib
 import json
@@ -16,15 +17,18 @@ import multiprocessing
 import os
 import random
 import re
+import shlex
 import signal
 import socket
+import subprocess
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mojo_anything import _worker
+from mojo_anything import _capture_env, _worker
 from mojo_anything.cases import Case, Recording, RecordingError, write_recording
 from mojo_anything.lock import unit_lock
 
@@ -32,6 +36,8 @@ DEFAULT_CASES = 200
 DEFAULT_SEED = 0
 DEFAULT_TIMEOUT = 5.0
 DEFAULT_LOAD_TIMEOUT = 60.0
+DEFAULT_TEST_CALLS = 500
+DEFAULT_TESTS_TIMEOUT = 600.0
 MAX_TOLERANCE_WITHOUT_FLAG = 1e-6
 SECRET_NAME = re.compile(r"SECRET|TOKEN|PASSW|API_?KEY|PRIVATE|CREDENTIAL", re.IGNORECASE)
 
@@ -46,9 +52,16 @@ class Report:
     per_fn: dict[str, Counter] = field(default_factory=lambda: defaultdict(Counter))
     skipped: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    tests: dict | None = None  # what --from-tests saw, kept and could not keep
 
     def text(self) -> str:
         lines = [f"Recorded {self.cases} cases."]
+        if self.tests is not None:
+            t = self.tests
+            lines.append(f"From tests: {sum(t['seen'].values())} calls seen, {sum(t['distinct'].values())} distinct, {t['kept']} recorded.")
+            lines.extend(f"  not recorded: {n} calls with {why}" for why, n in t["skipped"].items())
+            if t["left_out"]:
+                lines.append(f"  not recorded: {t['left_out']} calls to functions left out")
         for fn, counts in sorted(self.per_fn.items()):
             parts = ", ".join(f"{counts[k]} {k}" for k in ("ok", "err", "timeout", "crash") if counts[k])
             lines.append(f"  {fn}: {parts}")
@@ -198,6 +211,65 @@ def _run_one(original: Original, call: dict) -> dict:
     return answer
 
 
+def _capture_from_tests(target: str, pytest_args: list[str], limit: int, seed: int, timeout: float) -> tuple[dict, list[str]]:
+    """Run the original's tests with the capture plugin; return what it captured and warnings."""
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-capture-") as scratch:
+        out = Path(scratch) / "captured.json"
+        package_root = str(Path(__file__).resolve().parent.parent)
+        env = {
+            **os.environ,
+            _capture_env.ENV_TARGET: str(Path(target).resolve()) if Path(target).suffix == ".py" else target,
+            _capture_env.ENV_OUT: str(out),
+            _capture_env.ENV_LIMIT: str(limit),
+            _capture_env.ENV_SEED: str(seed),
+            "PYTHONPATH": os.pathsep.join(filter(None, [package_root, os.environ.get("PYTHONPATH")])),
+            "PYTHONDONTWRITEBYTECODE": "1",  # leave the original's folders as they were
+            "PYTHONHASHSEED": "0",  # set iteration order in the tests, so the same seed gives the same sample
+        }
+        # One process: with pytest-xdist, workers would each see part of the calls.
+        command = [sys.executable, "-m", "pytest", "-p", "mojo_anything._capture", "-p", "no:cacheprovider", "-p", "no:xdist", "-q", *pytest_args]
+        # Its own process group, so a timeout also stops whatever the tests started.
+        proc = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, start_new_session=True)
+        try:
+            output, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise RecordFailed(f"the tests ran longer than {timeout}s (--tests-timeout), or a process they started kept their output open") from None
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)  # anything the tests left running
+        run = subprocess.CompletedProcess(command, proc.returncode, output, "")
+        tail = "\n".join(output.strip().splitlines()[-15:])
+        # pytest exit codes: 0 passed, 1 some tests failed, 5 no tests collected, others: the run broke.
+        if run.returncode not in (0, 1):
+            what = "collected no tests" if run.returncode == 5 else f"could not run (pytest exit {run.returncode})"
+            raise RecordFailed(f"the tests {what}: {' '.join(pytest_args)}\n{tail}")
+        if not out.is_file():
+            raise RecordFailed(f"the capture plugin wrote nothing; the test run said:\n{tail}")
+        captured = json.loads(out.read_text("utf-8"))
+    if captured["error"]:
+        raise RecordFailed(captured["error"])
+    warnings = []
+    if run.returncode == 1:
+        warnings.append(f"some of the original's tests fail; their calls are recorded with what the original does now:\n{tail}")
+    if not captured["seen"]:
+        raise RecordFailed(f"the tests never called a public function of {target}: {' '.join(pytest_args)}")
+    return captured, warnings
+
+
+def _portable_arg(arg: str) -> str:
+    """A pytest argument as stored in the sidecar: a path relative to the working directory, or
+    only its name when it is elsewhere; never a path that names the machine."""
+    path = Path(arg.split("::")[0])
+    if not path.exists():
+        return arg
+    resolved, cwd = path.resolve(), Path.cwd().resolve()
+    rest = arg[len(arg.split("::")[0]):]
+    return (str(resolved.relative_to(cwd)) if resolved.is_relative_to(cwd) else "{elsewhere}/" + resolved.name) + rest
+
+
 def _require_named(functions: list[str] | None, skipped: dict[str, str]) -> None:
     lost = {fn: skipped[fn] for fn in functions or [] if fn in skipped}
     if lost:
@@ -225,6 +297,9 @@ def record(
     float_tolerance: float | None = None,
     allow_large_tolerance: bool = False,
     require_named: bool = True,
+    from_tests: list[str] | None = None,
+    test_calls: int = DEFAULT_TEST_CALLS,
+    tests_timeout: float = DEFAULT_TESTS_TIMEOUT,
 ) -> Report:
     """Record the unit into `out`. Raises `RecordFailed` instead of writing a partial recording.
 
@@ -232,7 +307,15 @@ def record(
     differ between the runs depends on the clock, random, the environment or state left by
     earlier calls; it is left out with that reason. A function named in `functions` that is left
     out makes the recording fail, unless `require_named` is false.
+
+    `from_tests` are pytest arguments: the calls the original's test suite makes to the unit are
+    captured (up to `test_calls` distinct calls per function, sampled across the whole run) and
+    recorded like the generated ones, with `"src": "tests"`.
     """
+    if count < 0 or (count == 0 and not from_tests and inputs is None):
+        raise RecordFailed("--cases must be positive (0 only with --from-tests or --inputs)")
+    if test_calls < 1:
+        raise RecordFailed("--test-calls must be positive")
     if float_tolerance is not None:
         if not (float_tolerance > 0):
             raise RecordFailed("--float-tolerance must be positive")
@@ -244,6 +327,10 @@ def record(
     try:
         with unit_lock(out):
             planner, first, second = originals
+            captured = None
+            if from_tests:
+                captured, test_warnings = _capture_from_tests(target, from_tests, test_calls, seed, tests_timeout)
+                report.warnings.extend(test_warnings)
             status, plan = planner.request(("plan", functions, count, seed, extra), load_timeout)
             if status != "ok":
                 raise RecordFailed(f"could not plan {target}: {status}: {plan}")
@@ -258,6 +345,17 @@ def record(
                     reason = plan["skipped"].get(call["fn"], "is not an exported function of the unit")
                     raise RecordFailed(f"{inputs}: {call['fn']} {reason}")
                 calls.append({**call, "src": "inputs"})
+            if captured is not None:
+                wanted = [c for c in captured["calls"] if c["fn"] in plan["functions"]]
+                calls.extend({**c, "src": "tests"} for c in wanted)
+                report.tests = {
+                    "command": [_portable_arg(a) for a in from_tests],
+                    "seen": captured["seen"],
+                    "distinct": captured["distinct"],
+                    "skipped": captured["skipped"],
+                    "left_out": sum(n for fn, n in captured["seen"].items() if fn not in plan["functions"]),
+                    "kept": len(wanted),
+                }
             _require_named(functions if require_named else None, report.skipped)
             if not calls:
                 raise RecordFailed(f"nothing to record in {target}: " + ("; ".join(f"{k} {v}" for k, v in plan["skipped"].items()) or "no exported functions"))
@@ -326,6 +424,11 @@ def record(
             if dropped:
                 shown = "\n  ".join(dropped[:10]) + (f"\n  ... and {len(dropped) - 10} more" if len(dropped) > 10 else "")
                 raise RecordFailed(f"{len(dropped)} of {expected} calls could not be recorded; nothing was written:\n  {shown}")
+            # With --cases 0, a function no test or input calls has no cases: say so, or a port of
+            # it would pass with nothing checked.
+            for fn in plan["functions"]:
+                if fn not in report.per_fn and fn not in report.skipped:
+                    report.skipped[fn] = "has no cases: no generated, test or input call reached it"
             if not cases:
                 raise RecordFailed(f"nothing left to record in {target}: " + "; ".join(f"{k} {v}" for k, v in report.skipped.items()))
             if len(cases) != expected:
@@ -358,6 +461,7 @@ def record(
                 "functions": sorted(report.per_fn),
                 "skipped": report.skipped,
                 "generator": {"cases_per_function": count, "seed": seed},
+                **({"from_tests": {k: v for k, v in report.tests.items() if k != "kept"} | {"calls_per_function": test_calls}} if report.tests else {}),
                 "timeout": timeout,
             }
             settings = {"compare_messages": compare_messages, "float_tolerance": float_tolerance}
@@ -366,6 +470,8 @@ def record(
             except RecordingError as e:
                 raise RecordFailed(f"{e}; nothing was written") from None
             report.cases = len(cases)
+            if report.tests is not None:
+                report.tests["kept"] = sum(1 for c in cases if c.src == "tests")
     finally:
         for original in originals:
             original.close()
@@ -378,7 +484,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="directory for cases.jsonl and recording.json")
     parser.add_argument("--fn", action="append", dest="functions", help="record only this function (repeatable)")
     parser.add_argument("--inputs", type=Path, help='JSONL of extra calls: {"fn": name, "args": [...], "kwargs": {...}}, values encoded as in docs/cases-schema.md')
-    parser.add_argument("--cases", type=int, default=DEFAULT_CASES, help=f"generated cases per function (default {DEFAULT_CASES})")
+    parser.add_argument("--cases", type=int, default=DEFAULT_CASES, help=f"generated cases per function (default {DEFAULT_CASES}); 0 with --from-tests or --inputs")
+    parser.add_argument("--from-tests", metavar="PYTEST_ARGS", help="also record the calls the original's tests make: pytest arguments as one string, e.g. tests/ or 'tests/test_x.py -k fast'")
+    parser.add_argument("--test-calls", type=int, default=DEFAULT_TEST_CALLS, help=f"distinct test calls kept per function, sampled across the whole run (default {DEFAULT_TEST_CALLS})")
+    parser.add_argument("--tests-timeout", type=float, default=DEFAULT_TESTS_TIMEOUT, help=f"seconds for the whole test run (default {DEFAULT_TESTS_TIMEOUT})")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help=f"seconds per call (default {DEFAULT_TIMEOUT})")
     parser.add_argument("--load-timeout", type=float, default=DEFAULT_LOAD_TIMEOUT, help=f"seconds to import the unit (default {DEFAULT_LOAD_TIMEOUT})")
@@ -390,7 +499,8 @@ def main(argv: list[str] | None = None) -> int:
         report = record(
             args.target, args.out, functions=args.functions, inputs=args.inputs, count=args.cases, seed=args.seed,
             timeout=args.timeout, load_timeout=args.load_timeout, compare_messages=args.messages, float_tolerance=args.float_tolerance,
-            allow_large_tolerance=args.allow_large_tolerance,
+            allow_large_tolerance=args.allow_large_tolerance, from_tests=shlex.split(args.from_tests) if args.from_tests is not None else None, test_calls=args.test_calls,
+            tests_timeout=args.tests_timeout,
         )
     except RecordFailed as e:
         print(f"record failed: {e}", file=sys.stderr)

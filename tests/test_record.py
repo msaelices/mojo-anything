@@ -245,7 +245,11 @@ def test_sleeping_is_not_reading_the_clock(tmp_path):
 
 
 def test_call_close_to_the_timeout_gets_its_own_reason(tmp_path):
-    report = record(TRAPS, tmp_path / "t", functions=["slowish", "same"], count=4, timeout=0.4, require_named=False)
+    import shutil
+
+    unit = tmp_path / "unit"
+    shutil.copytree(FIXTURES, unit, ignore=shutil.ignore_patterns("__pycache__", "*.marker"))
+    report = record(str(unit / "traps.py"), tmp_path / "t", functions=["slowish", "same"], count=1, timeout=1.0, require_named=False)
     assert "close to --timeout" in report.skipped["slowish"]
 
 
@@ -330,3 +334,163 @@ def test_data_files_the_calls_read_are_fingerprinted(tmp_path):
 def test_folders_the_calls_list_are_fingerprinted(tmp_path):
     _, rec = traps(tmp_path, "listing", count=3)
     assert "./" in rec.fingerprint["files"]
+
+
+# --from-tests ---------------------------------------------------------------------------------
+
+SUITE = str(FIXTURES.parent / "suite" / "test_textkit.py")
+MATH_SUITE = str(FIXTURES.parent / "suite" / "test_mathkit.py")
+MATHKIT = str(FIXTURES / "mathkit.py")
+
+
+def from_tests(tmp_path, *pytest_args, **kw):
+    kw.setdefault("functions", ["slugify", "add", "divide"])
+    kw.setdefault("count", 0)
+    report = record(FIXTURE, tmp_path / "rec", from_tests=list(pytest_args or [SUITE]), **kw)
+    return report, read_recording(tmp_path / "rec")
+
+
+def test_the_suites_calls_are_recorded_as_tests(tmp_path):
+    report, rec = from_tests(tmp_path)
+    tests = [c for c in rec.cases if c.src == "tests"]
+    assert len(tests) == len(rec.cases)
+    assert any(c.fn == "slugify" and c.args == ["Hello World"] and c.kwargs == {"sep": "_"} for c in tests)
+    assert any(c.fn == "divide" and c.args == [6, 3] and c.ok == 2.0 for c in tests), "a call through the module object"
+    assert any(c.fn == "divide" and c.err == {"type": "ZeroDivisionError", "message": "division by zero"} for c in tests)
+    assert report.tests["kept"] == len(tests)
+
+
+def test_an_explicit_none_is_kept_apart_from_an_omitted_argument(tmp_path):
+    _, rec = from_tests(tmp_path)
+    slugs = [c for c in rec.cases if c.fn == "slugify" and c.args == ["Hello World"]]
+    assert {"max_length": None} in [c.kwargs for c in slugs]
+    assert {} in [c.kwargs for c in slugs]
+
+
+def test_calls_that_cannot_be_recorded_are_counted_by_reason(tmp_path):
+    report, _ = from_tests(tmp_path)
+    skipped = report.tests["skipped"]
+    assert skipped == {
+        "a callable (a callback or a mock)": 1,
+        "an open file": 1,
+        "an argument nested too deeply or containing itself": 1,
+        "a value of type object": 1,
+    }
+    assert "not recorded: 1 calls with an open file" in report.text()
+
+
+def test_calls_are_sampled_across_the_whole_run(tmp_path):
+    report, rec = from_tests(tmp_path, functions=["add"], test_calls=100)
+    adds = [c.args[0] for c in rec.cases if c.fn == "add" and isinstance(c.args[0], int)]
+    assert len(adds) == 100
+    assert report.tests["distinct"]["add"] == 5000
+    assert max(adds) > 2500, "only the first calls were kept"
+    # The same seed keeps the same sample.
+    _, again = from_tests(tmp_path / "again", functions=["add"], test_calls=100)
+    assert [c.to_json() for c in again.cases] == [c.to_json() for c in rec.cases]
+
+
+def test_generated_cases_and_test_calls_go_together(tmp_path):
+    _, rec = from_tests(tmp_path, functions=["divide"], count=10)
+    assert {c.src for c in rec.cases} == {"generated", "tests"}
+
+
+def test_the_original_is_left_untouched(tmp_path):
+    import hashlib
+    import shutil
+
+    project = tmp_path / "project"
+    shutil.copytree(FIXTURES, project / "textkit", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(FIXTURES.parent / "suite", project / "suite", ignore=shutil.ignore_patterns("__pycache__"))
+
+    def tree():
+        return {str(p.relative_to(project)): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None for p in project.rglob("*")}
+
+    (project / "pytest.ini").write_text("[pytest]\n")  # the project's own root, as in real use
+    before = tree()
+    record(str(project / "textkit" / "textkit.py"), tmp_path / "rec", functions=["add"], count=3, from_tests=[str(project / "suite")])
+    assert tree() == before
+
+
+def test_a_run_that_collects_no_tests_fails(tmp_path):
+    with pytest.raises(RecordFailed, match="collected no tests"):
+        from_tests(tmp_path, SUITE, "-k", "no_such_test")
+
+
+def test_failing_tests_warn(tmp_path):
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "conftest.py").write_text((FIXTURES.parent / "suite" / "conftest.py").read_text().replace("parent.parent", f"parent.parent.parent / {str(FIXTURES.parent)!r}"))
+    (suite / "test_bad.py").write_text("from textkit import add\n\n\ndef test_bad():\n    assert add(1, 1) == 3\n")
+    report, rec = from_tests(tmp_path, str(suite), functions=["add"])
+    assert any("tests fail" in w for w in report.warnings)
+    assert [c.ok for c in rec.cases] == [2]
+
+
+def test_cases_zero_needs_another_source(tmp_path):
+    with pytest.raises(RecordFailed, match="--cases must be positive"):
+        record(FIXTURE, tmp_path / "rec", functions=["add"], count=0)
+
+
+def test_a_name_bound_in_a_conftest_is_seen(tmp_path):
+    _, rec = from_tests(tmp_path, functions=["divide"])
+    assert any(c.args == [9, 3] and c.src == "tests" for c in rec.cases)
+
+
+def test_recursion_is_unchanged_and_only_the_tests_calls_are_kept(tmp_path):
+    report = record(MATHKIT, tmp_path / "rec", functions=["depth", "fib"], count=0, from_tests=[MATH_SUITE], timeout=2.0)
+    assert not any("tests fail" in w for w in report.warnings), report.warnings
+    rec = read_recording(tmp_path / "rec")
+    assert sorted((c.fn, c.args[0]) for c in rec.cases) == [("depth", 700), ("fib", 10)]
+
+
+def test_the_sample_does_not_depend_on_hash_randomization(tmp_path):
+    def sample(name):
+        record(MATHKIT, tmp_path / name, functions=["ident"], count=0, test_calls=20, from_tests=[MATH_SUITE])
+        return (tmp_path / name / CASES_FILE).read_bytes()
+
+    assert sample("a") == sample("b") == sample("c")
+
+
+def test_the_unit_imported_twice_fails(tmp_path):
+    with pytest.raises(RecordFailed, match="also import the unit as pkg_textkit"):
+        from_tests(tmp_path, str(FIXTURES.parent / "suite" / "check_copy.py"), functions=["add"])
+
+
+def test_a_function_the_tests_never_call_is_left_out_and_named_ones_fail(tmp_path):
+    report, rec = from_tests(tmp_path, SUITE, functions=["divide", "shout"], require_named=False)
+    assert "no generated, test or input call" in report.skipped["shout"]
+    with pytest.raises(RecordFailed, match="shout has no cases"):
+        from_tests(tmp_path / "named", SUITE, functions=["divide", "shout"])
+
+
+def test_a_timed_out_test_run_leaves_nothing_running(tmp_path):
+    import subprocess
+
+    with pytest.raises(RecordFailed, match="longer than 3"):
+        from_tests(tmp_path, str(FIXTURES.parent / "suite" / "check_hang.py"), functions=["add"], tests_timeout=3)
+    import time
+
+    # Killed processes take a moment to be reaped by init.
+    deadline = time.monotonic() + 5
+    while subprocess.run(["pgrep", "-f", "^sleep 31.5$"], capture_output=True).returncode == 0:
+        assert time.monotonic() < deadline, "the process the tests started is still running"
+        time.sleep(0.1)
+
+
+def test_the_cli_takes_pytest_options_and_stores_portable_paths(tmp_path):
+    import subprocess
+    import sys
+
+    out = tmp_path / "cli"
+    root = Path(__file__).parent.parent
+    suite = Path(SUITE).relative_to(root)
+    run = subprocess.run(
+        [sys.executable, "-m", "mojo_anything.record", FIXTURE, "--out", str(out), "--fn", "slugify", "--cases", "0",
+         "--from-tests", f"{suite} -k test_slugify"],
+        cwd=root, capture_output=True, text=True,
+    )
+    assert run.returncode == 0, run.stderr
+    rec = read_recording(out)
+    assert {c.fn for c in rec.cases} == {"slugify"}
+    assert rec.unit["from_tests"]["command"] == [str(suite), "-k", "test_slugify"]

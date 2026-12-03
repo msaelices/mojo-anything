@@ -214,6 +214,8 @@ def main(conn, target: str) -> None:
     os.dup2(devnull, 0)
     os.close(devnull)
     sys.stdin = open(0, closefd=False)
+    # Leave the original's folders as they were: no __pycache__ next to its files.
+    sys.dont_write_bytecode = True
     sys.addaudithook(Opened.hook)
     state = State()
     while True:

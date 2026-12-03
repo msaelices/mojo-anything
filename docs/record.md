@@ -10,13 +10,18 @@ returned or raised, printed, and left in its arguments to a recording (`cases.js
 ```sh
 pixi run python -m mojo_anything.record path/to/unit.py --out recordings/unit
 pixi run python -m mojo_anything.record colorsys --out recordings/colorsys      # an importable module
+pixi run python -m mojo_anything.record path/to/unit.py --out recordings/unit --from-tests tests/
+pixi run python -m mojo_anything.record path/to/unit.py --out recordings/unit --from-tests 'tests/test_x.py -k fast'
 ```
 
 | Option | Meaning |
 | --- | --- |
 | `--fn NAME` | Record only this function (repeatable). Default: every public function defined in the unit. |
 | `--inputs FILE` | Extra calls, one per line: `{"fn": name, "args": [...], "kwargs": {...}}`, values encoded as in the schema. Recorded with `"src": "inputs"`. |
-| `--cases N` | Generated cases per function (default 200). |
+| `--cases N` | Generated cases per function (default 200). `0` records only `--from-tests` and `--inputs`. |
+| `--from-tests ARGS` | Also record the calls the original's own tests make. Pytest arguments as one string: `tests/`, `'tests/test_x.py -k fast'`. Recorded with `"src": "tests"`. |
+| `--test-calls N` | Distinct test calls kept per function (default 500), sampled across the whole run. |
+| `--tests-timeout SECONDS` | Limit for the whole test run (default 600). |
 | `--seed S` | Generator seed (default 0). The same unit, seed and count give the same `cases.jsonl`. |
 | `--timeout SECONDS` | Limit per call (default 5). A call that runs longer is recorded as a timeout and the original is restarted. |
 | `--load-timeout SECONDS` | Limit for importing the unit in each process (default 60), counted apart from the calls. |
@@ -38,6 +43,45 @@ only does arithmetic and comparisons with it; every fourth numeric case passes a
 is what exposes float-only ports. Anything else gets a mix of types (`int(s)`, `s * "ab"` or
 `s.lower()` do not make a parameter a number). If more than half a function's cases raise,
 `record` warns: the generated inputs probably have the wrong types; add hints or `--inputs`.
+
+## Calls from the original's tests
+
+`--from-tests` runs the tests with pytest and a plugin that wraps the unit's public functions
+before any test is collected, so `import unit` and `from unit import f` both reach the wrapper.
+The wrapper writes down the arguments as they were before the call, then calls the original
+unchanged: the tests see nothing different.
+
+- Only the tests' own calls are captured: calls the unit makes to itself while a test's call
+  runs (recursion, one public function calling another) are not. That includes a call the test
+  makes from inside a callback it passed to the unit. Calls made later, from a generator the unit
+  returned or a thread it started, are captured; they are real calls too.
+- The recursion limit is raised by the frames the wrapper adds while any thread is inside the
+  unit, so deep recursion behaves as without it; a limit the unit sets itself is kept.
+- If the tests import the unit's file a second time under another name (`pkg.unit` next to
+  `unit`), calls through that copy cannot be seen, and `record` fails: record the unit under the
+  name the tests use.
+
+- Only the arguments are kept. Every captured call then runs again like a generated one, in fresh
+  processes, so mocks, monkeypatching and fixtures of the test run never reach the recording.
+  A call that only worked because of a fixture (a temporary file, a patched clock) records what
+  the original does without it.
+- Repeated calls count once. When a function gets more distinct calls than `--test-calls`, the
+  ones kept are a seeded sample of the whole run, not the first ones: the first calls of a suite
+  are usually its simplest.
+- Arguments are kept as passed: an explicit `None` stays apart from an omitted argument, and
+  keyword arguments stay keywords.
+- A call whose arguments cannot be recorded (a callback, an open file, a value that contains
+  itself, an object of another type) is not recorded; the report counts them by reason.
+- With `--cases 0`, a function no test or input calls has no cases: it is listed as left out,
+  and if it was named with `--fn`, `record` fails.
+- The test run writes no `__pycache__` or `.pytest_cache` into the project. It runs in one
+  process (pytest-xdist is turned off) with a fixed `PYTHONHASHSEED`, so the same seed keeps the
+  same sample. On `--tests-timeout`, everything the tests started is stopped too.
+- If some tests fail, `record` warns and goes on; if the tests cannot run, collect nothing or
+  never call the unit, it fails. Calls to functions that are left out are counted, not recorded.
+
+The sidecar's `unit.from_tests` keeps the pytest arguments (paths relative to the working
+directory) and those counts.
 
 ## What it leaves out, and why
 
