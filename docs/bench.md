@@ -41,7 +41,8 @@ calibrated: how many passes over the function's calls make one sample last `--mi
 alternating which goes first, so a change in the machine's load hits both halves of a pair. A
 pair where either process spent more than 10% of the time ready to run but waiting for its CPU
 behind something else (`/proc/self/task/*/schedstat`: a function that sleeps or blocks on
-purpose does not count), or while the CPU's hyper-thread siblings were busy more than half the time (they share
+purpose does not count; where the kernel keeps no such statistics, the first line says a busy
+machine is not detected), or while the CPU's hyper-thread siblings were busy more than half the time (they share
 its core, and slow it), is left out and counted on the first line; a function with fewer than three undisturbed
 pairs is not timed, and bench fails if no function could be.
 

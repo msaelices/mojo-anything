@@ -68,7 +68,7 @@ def test_a_timing_the_port_sends_is_checked():
     assert bench._checked(good, "port", 3) is good
     for bad in ({**good, "per_call_ns": [1.0, 2.0]}, {**good, "per_call_ns": [1.0, -2.0, 3.0]}, {**good, "per_call_ns": [1.0, float("nan"), 3.0]},
                 {**good, "python_share": 2.0}, {**good, "threads": "1"}, {**good, "loops": 1 << 40}, {**good, "all_pinned": 1},
-                {**good, "queued_share": [1.0]}, {**good, "short": None}, [1, 2], None):
+                {**good, "queued_share": [1.0]}, {**good, "queued_share": [0.0, "x", 0.0]}, {**good, "short": None}, [1, 2], None):
         with pytest.raises(bench.BenchFailed, match="cannot read"):
             bench._checked(bad, "port", 3)
 
@@ -133,3 +133,12 @@ def test_timing_nothing_is_a_failure(kit, monkeypatch):
     monkeypatch.setattr(bench, "QUEUED", -1.0)  # every pair counts as disturbed
     with pytest.raises(bench.BenchFailed, match="no function could be timed"):
         _bench(kit, "correct", samples=3, min_time=0.005)
+
+
+def test_a_kernel_without_scheduler_statistics_is_said_so(kit, monkeypatch):
+    from mojo_anything import _timing
+
+    monkeypatch.setattr(_timing, "queued_ns", lambda: None)
+    assert all(q is None for q in _timing.time_calls(lambda: None, [[[], {}]], min_time=0.005, samples=2, cpu=None)["queued_share"])
+    result = bench.Result(cpu=3, wait_unmeasured=True)
+    assert "waiting for the CPU could not be measured" in result.first_line()

@@ -78,6 +78,7 @@ class Result:
     rounds: int = ROUNDS
     unpinned: bool = False  # some thread of a side could run on other CPUs
     disturbed: int = 0  # pairs dropped because a side waited for its CPU
+    wait_unmeasured: bool = False  # this kernel does not say how long a process waited for its CPU
 
     def first_line(self) -> str:
         counts = {v: sum(1 for t in self.timings if t.verdict == v) for v in ("faster", "same", "slower")}
@@ -90,6 +91,8 @@ class Result:
             notes = [f"CPU {self.cpu} asked for, but not every thread was held to it: the port may have used more cores than the original"]
         else:
             notes = [f"both sides pinned to CPU {self.cpu}, every thread"]
+        if self.wait_unmeasured:
+            notes.append("waiting for the CPU could not be measured here (no scheduler statistics): a busy machine is not detected")
         if self.disturbed:
             notes.append(f"{self.disturbed} sample pairs left out: a side waited for its CPU behind something else, or shared its core (the machine was busy)")
         if not self.isolated:
@@ -125,6 +128,7 @@ class Result:
             "rounds": self.rounds,
             "unpinned": self.unpinned,
             "disturbed": self.disturbed,
+            "wait_unmeasured": self.wait_unmeasured,
             "functions": [{"fn": t.fn, "verdict": t.verdict, "speedup": t.speedup, "original_ns": t.original_ns, "port_ns": t.port_ns, "margin": t.margin, "cases": t.cases,
                            "python_share": t.python_share, "port_threads": t.port_threads, "note": t.note,
                            "original_samples_ns": t.original_samples, "port_samples_ns": t.port_samples} for t in self.timings],
@@ -229,7 +233,7 @@ def _checked(answer, side: str, samples: int, status: str = "ok", fn: str = "") 
           and type(answer.get("threads")) is int and type(answer.get("loops")) is int and 0 < answer["loops"] <= MAX_LOOPS
           and type(answer.get("all_pinned")) is bool
           and type(answer.get("queued_share")) is list and len(answer["queued_share"]) == samples
-          and all(type(x) in (int, float) and 0 <= x < 1e6 for x in answer["queued_share"])
+          and all(x is None or (type(x) in (int, float) and 0 <= x < 1e6) for x in answer["queued_share"])
           and type(answer.get("short")) is bool
           and (share is None or (type(share) in (int, float) and 0 <= share <= 1)))
     if not ok:
@@ -328,7 +332,10 @@ def bench(
                     before = _ticks()
                     got = {side: timing(side, fn, calls) for side in order}
                     shared = _busy(before, _ticks(), sibling_cpus) if sibling_cpus else 0.0
-                    if any(got[side]["queued_share"][0] > QUEUED for side in got) or shared > SIBLING_BUSY:
+                    queued = [got[side]["queued_share"][0] for side in got]
+                    if None in queued:
+                        result.wait_unmeasured = True
+                    if any(q is not None and q > QUEUED for q in queued) or shared > SIBLING_BUSY:
                         result.disturbed += 1
                         continue
                     ratios.append(got["original"]["per_call_ns"][0] / got["port"]["per_call_ns"][0])

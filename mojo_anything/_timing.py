@@ -58,24 +58,26 @@ def _decoded(cases: list) -> list:
     return [([decode_value(a) for a in args], {k: decode_value(v) for k, v in kwargs.items()}) for args, kwargs in cases]
 
 
-def queued_ns() -> int:
+def queued_ns() -> int | None:
     """Nanoseconds this process's threads have spent ready to run but waiting for a CPU
-    (/proc/self/task/*/schedstat, second field); 0 where that cannot be read. Unlike CPU time,
-    it does not grow when a function waits on purpose (sleeps, blocks)."""
-    total = 0
+    (/proc/self/task/*/schedstat, second field), or None where that cannot be read (a kernel
+    without scheduler statistics). Unlike CPU time, it does not grow when a function waits on
+    purpose (sleeps, blocks)."""
+    total, read = 0, False
     try:
         for tid in os.listdir("/proc/self/task"):
             try:
                 with open(f"/proc/self/task/{tid}/schedstat") as f:
                     total += int(f.read().split()[1])
+                    read = True
             except (OSError, ValueError, IndexError):
                 pass
     except OSError:
         pass
-    return total
+    return total if read else None
 
 
-def _run(fn, batch: list) -> tuple[int, int]:
+def _run(fn, batch: list) -> tuple[int, int | None]:
     """(wall, queued) nanoseconds: how long the calls took, and how much of it the process
     waited for its CPU behind something else."""
     enabled = gc.isenabled()
@@ -89,7 +91,8 @@ def _run(fn, batch: list) -> tuple[int, int]:
             except BaseException:  # noqa: BLE001 - raising is part of what the function does
                 pass
         wall = time.perf_counter_ns() - start
-        return wall, queued_ns() - queued
+        after = queued_ns()
+        return wall, (after - queued if queued is not None and after is not None else None)
     finally:
         if enabled:
             gc.enable()
@@ -117,7 +120,7 @@ def run_passes(fn, cases: list, loops: int, fresh: bool) -> tuple[int, int, floa
         batch = [call for _ in range(n) for call in pickle.loads(blob)]
         prep += time.perf_counter() - t
         w, q = _run(fn, batch)
-        wall, queued, done = wall + w, queued + q, done + n
+        wall, queued, done = wall + w, (queued + q if queued is not None and q is not None else None), done + n
     return wall, queued, prep
 
 
@@ -152,6 +155,6 @@ def time_calls(fn, cases: list, *, min_time: float, samples: int, cpu: int | Non
         sys.stdout = saved_stdout
         os.dup2(saved_fd, 1)
         os.close(saved_fd)
-    return {"per_call_ns": [w / (loops * len(cases)) for w, _, _ in timed], "queued_share": [q / w if w else 0.0 for w, q, _ in timed],
+    return {"per_call_ns": [w / (loops * len(cases)) for w, _, _ in timed], "queued_share": [None if q is None else (q / w if w else 0.0) for w, q, _ in timed],
             "loops": loops, "short": short, "cpu": pinned, "all_pinned": all_pinned(pinned),
             "threads": threads()}
