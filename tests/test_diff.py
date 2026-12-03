@@ -182,6 +182,7 @@ def test_a_port_that_calls_the_original_is_caught(kit):
     result = diff(root / "rec", root / "cheat", target)
     assert len(result.groups[("shout", "reached the original")]) == 2
     assert any("calls Python directly" in w for w in result.warnings)
+    assert "the port calls Python directly in 2 places" in result.first_line()
 
 
 def test_a_stale_recording_is_refused(kit, tmp_path):
@@ -232,31 +233,132 @@ def test_the_cli_writes_json_and_removes_an_old_result_first(kit, tmp_path, caps
     data = json.loads(out.read_text())
     assert data["verdict"] == "fail" and data["total"] == 12 and data["differ"] == 6
     assert json.loads(capsys.readouterr().out) == data
+    sidecar = json.loads((root / "rec" / "recording.json").read_text())
+    assert len(data["run"]["nonce"]) == 32 and data["run"]["cases_sha256"] == sidecar["cases"]["sha256"]
 
     out.write_text('{"verdict": "pass"}')
     assert main([str(root / "rec"), str(tmp_path / "nothing"), "--target", target, "--out", str(out)]) == 2
     assert not out.exists()  # a run that fails leaves no result behind, never the old one
 
 
-def test_the_port_process_cannot_read_or_import_the_original(tmp_path):
-    unit = tmp_path / "unit"
-    unit.mkdir()
-    (unit / "secret.py").write_text("X = 1\n")
-    (unit / "helper.py").write_text("Y = 2\n")
-    (unit / "data.txt").write_text("ok\n")
-    script = f"""
-import sys
-sys.path.insert(0, {str(unit)!r})
+def test_a_timeout_other_than_the_recordings_is_on_the_first_line(kit, capsys):
+    root, target = kit
+    assert main([str(root / "rec"), str(root / "port"), "--target", target, "--timeout", "2.5"]) == 1
+    assert "per-call timeout 2.5s instead of the recording's" in capsys.readouterr().out.splitlines()[0]
+
+
+GUARD_SCRIPT = """
+import gc, os, subprocess, sys
+sys.path.insert(0, {root!r})
 from mojo_anything import _port_worker
-_port_worker.install_guard("secret", {str(unit / 'secret.py')!r}, [])
-for attempt in (lambda: __import__("secret"), lambda: open({str(unit / 'secret.py')!r}).read(),
-                lambda: __import__("helper")):
+_port_worker.install_guard({module!r}, {unit!r}, {allowed!r}, {hidden!r})
+for name, attempt in {attempts}:
     try:
         attempt()
-        print("reached")
-    except (ImportError, PermissionError) as e:
-        print("refused")
-print(open({str(unit / 'data.txt')!r}).read().strip())
+        print(name, "reached")
+    except (ImportError, PermissionError):
+        print(name, "refused")
+print("log", "|".join(_port_worker.reached_since(0)))
 """
+
+
+def guarded(tmp_path, attempts: str, module="secret", unit=None, allowed=(), hidden=()):
+    root = tmp_path / "unit"
+    script = GUARD_SCRIPT.format(root=str(root), module=module, unit=str(unit or root / "secret.py"), allowed=list(map(str, allowed)),
+                                 hidden=list(map(str, hidden)), attempts=attempts)
     run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=Path(__file__).parent.parent)
-    assert run.stdout.split() == ["refused", "refused", "refused", "ok"], run.stderr
+    assert run.returncode == 0, run.stderr
+    return dict(line.split(" ", 1) for line in run.stdout.splitlines())
+
+
+@pytest.fixture
+def unit_dir(tmp_path):
+    root = tmp_path / "unit"
+    (root / "__pycache__").mkdir(parents=True)
+    (root / "secret.py").write_text("X = 1\n")
+    (root / "helper.py").write_text("Y = 2\n")
+    (root / "data.txt").write_text("ok\n")
+    (root / "__pycache__" / "secret.cpython-313.pyc").write_bytes(b"")
+    (tmp_path / "rec").mkdir()
+    (tmp_path / "rec" / "cases.jsonl").write_text("{}\n")
+    return root
+
+
+def test_the_port_process_cannot_read_or_import_the_original(tmp_path, unit_dir):
+    rec = tmp_path / "rec"
+    seen = guarded(tmp_path, f"""[
+        ("import", lambda: __import__("secret")),
+        ("source", lambda: open({str(unit_dir / 'secret.py')!r}).read()),
+        ("bytecode", lambda: open({str(unit_dir / '__pycache__' / 'secret.cpython-313.pyc')!r}, "rb").read()),
+        ("helper", lambda: __import__("helper")),
+        ("recording", lambda: open({str(rec / 'cases.jsonl')!r}).read()),
+        ("link", lambda: os.link({str(unit_dir / 'secret.py')!r}, {str(tmp_path / 'copy.py')!r})),
+        ("process", lambda: subprocess.run(["true"])),
+        ("gc", lambda: gc.get_objects()),
+        ("data", lambda: open({str(unit_dir / 'data.txt')!r}).read()),
+    ]""", hidden=[rec])
+    assert seen == {"import": "refused", "source": "refused", "bytecode": "refused", "helper": "refused", "recording": "refused",
+                    "link": "refused", "process": "refused", "gc": "refused", "data": "reached",
+                    "log": "imported secret|opened cases.jsonl|opened helper.cpython-313.pyc|opened helper.py|opened secret.cpython-313.pyc"
+                           "|opened secret.py|used gc.get_objects|used os.link|used subprocess.Popen"}
+
+
+def test_a_unit_inside_the_python_installation_keeps_its_own_files_blocked(tmp_path, unit_dir):
+    # As for colorsys: its folder is allowed (the rest of the standard library), its own files are not.
+    seen = guarded(tmp_path, f"""[
+        ("source", lambda: open({str(unit_dir / 'secret.py')!r}).read()),
+        ("bytecode", lambda: open({str(unit_dir / '__pycache__' / 'secret.cpython-313.pyc')!r}, "rb").read()),
+        ("sibling", lambda: __import__("helper")),
+    ]""", allowed=[unit_dir.parent])
+    assert seen["source"] == seen["bytecode"] == "refused" and seen["sibling"] == "reached"
+
+
+def test_a_package_unit_is_blocked_whole_even_inside_an_allowed_folder(tmp_path, unit_dir):
+    package = unit_dir / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "core.py").write_text("Z = 3\n")
+    seen = guarded(tmp_path, f"""[("core", lambda: open({str(package / 'core.py')!r}).read())]""",
+                   module="pkg", unit=package / "__init__.py", allowed=[unit_dir.parent])
+    assert seen["core"] == "refused"
+
+
+def test_a_unit_the_harness_already_imported_is_refused(tmp_path, unit_dir):
+    script = "from mojo_anything import _port_worker\n_port_worker.install_guard('json', 'json.py', [], [])"
+    run = subprocess.run([sys.executable, "-c", "import json\n" + script], capture_output=True, text=True, cwd=Path(__file__).parent.parent)
+    assert "diff cannot keep the port away from json: the harness itself imports json" in run.stderr
+
+
+def test_python_calls_flag_walks_from_a_value_to_the_interpreter(tmp_path):
+    (tmp_path / "port.mojo").write_text(
+        "from std.python import PythonObject\n\n\ndef f(x: PythonObject) raises -> PythonObject:\n"
+        "    var o = PythonObject(0).__class__.__mro__[1]\n    return o.__subclasses__()\n"
+    )
+    hits = bridge.python_calls(tmp_path, set())
+    assert [h.split(": ")[1] for h in hits] == [".__class__", ".__mro__", ".__subclasses__"]
+
+
+def test_reaching_the_original_or_a_missing_function_is_never_accepted(tmp_path):
+    entries = read_known_diffs(known(tmp_path, {"fn": "f", "args": [1], "kwargs": {}, "reason": "r"}), {"f"})
+    case = Case("f", [1], {}, [1], {})
+    assert _accepted_by(entries, case, {"ok": 2}) is entries[0]
+    assert _accepted_by(entries, case, {"ok": 1, "reached_original": ["imported unit"]}) is None
+    assert _accepted_by(entries, case, {"missing": True}) is None
+    assert _accepted_by(entries, case, {"unencodable": "x"}) is None
+
+
+def test_a_dict_with_other_keys_and_bytes_that_are_not_utf8_are_differences():
+    assert first_difference({"$dict": [[1, "a"]]}, {"1": "a"}, "ok", None) is not None
+    got = line(ok=None, stdout="\\xff", stdout_not_utf8=True)
+    assert compare(line(ok=None, stdout="\\xff"), got, compare_messages=False, tolerance=None)[2] == "the port wrote bytes that are not UTF-8"
+
+
+def test_the_port_and_the_recording_must_live_apart(kit, tmp_path):
+    root, target = kit
+    with pytest.raises(DiffFailed, match="is inside the port folder"):
+        diff(root / "rec", root / "unit", target)  # the unit's own folder as the port folder
+    port = tmp_path / "port"
+    shutil.copytree(root / "port", port)
+    shutil.copytree(root / "rec", port / "rec")
+    with pytest.raises(DiffFailed, match="the recording .* is inside the port folder"):
+        diff(port / "rec", port, target)

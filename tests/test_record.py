@@ -286,6 +286,13 @@ def test_lazy_imports_are_fingerprinted(tmp_path):
     assert {"traps.py", "lazy_dep.py", "lazy_helper_marker.py"} <= set(rec.fingerprint["files"])
 
 
+def test_the_import_system_listing_a_folder_is_not_the_call_reading_it(tmp_path):
+    report, rec = traps(tmp_path, "lazy_fresh", count=3)
+    assert "lazy_fresh" not in report.skipped
+    assert "lazy_dep.py" in rec.fingerprint["files"]
+    assert "./" not in rec.fingerprint["files"]
+
+
 def test_recording_holds_no_absolute_paths(tmp_path):
     run(tmp_path, functions=["slugify"])
     text = (tmp_path / "rec" / SIDECAR_FILE).read_text()

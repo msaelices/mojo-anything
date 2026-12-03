@@ -2,10 +2,20 @@
 parent's logic.
 
 The original must not be reachable from here: a port that imports it, or reads its source, would
-match every case without porting anything. Before the shim is loaded, the unit's module name is
-refused by an import hook, and an audit hook refuses opening the unit's file and any Python
-source, bytecode or extension in the unit's folder (the port's own folder, mojo-anything and the
-Python installation excepted). Mojo's `Python.import_module` goes through the same import system.
+match every case without porting anything. Before the shim is loaded, an import hook refuses the
+unit's module name, and an audit hook refuses:
+
+- opening the unit's file, its cached bytecode, any Python source, bytecode or extension in its
+  folder (the port's own folder, mojo-anything and the Python installation excepted; all of a
+  package unit), and any file in the recording's folder;
+- linking files, renaming the unit's files, starting processes, loading libraries with ctypes,
+  and walking the garbage collector's objects.
+
+This is best-effort, not a sandbox: it works at the Python level, inside the port's own
+interpreter. The guard's state lives only in the audit hook's closure, which nothing else
+references. What it reached is logged, so `diff` reports the case even if the port caught the
+error. `build.json` lists the port's direct uses of Python, including the attribute walks that
+lead from a value to the interpreter's internals, and `gate` refuses undeclared ones.
 
 Requests: ("load",), ("call", seq, fn, args, kwargs). Answers are ("ok", payload) or
 ("error", message), as in `_worker`.
@@ -26,52 +36,66 @@ from mojo_anything.bridge_runtime import PortCannotTake, PortError
 from mojo_anything.cases import UnencodableValue, decode_value, encode_value, exception_type_name
 
 CODE_SUFFIXES = (".py", ".pyc", ".pyw", *importlib.machinery.EXTENSION_SUFFIXES)
+REFUSED_EVENTS = (
+    "os.link", "os.symlink", "subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork",
+    "os.forkpty", "pty.spawn", "ctypes.dlopen", "ctypes.dlsym", "ctypes.call_function", "gc.get_objects",
+    "gc.get_referrers", "gc.get_referents", "sys._current_frames",
+)
+
+_log: list[str] = []  # what the port tried to reach; only ever appended to by the guard
 
 
-class Guard:
-    module = ""
-    unit_file = ""
-    root: Path | None = None
-    allowed: list[Path] = []
-    refused: list[str] = []  # what the port tried to reach, reported with every answer
+def reached_since(n: int) -> list[str]:
+    return sorted(set(_log[n:]))
 
-    @classmethod
-    def blocked(cls, path: str) -> bool:
-        p = Path(os.path.realpath(path))
-        if str(p) == cls.unit_file:
+
+def install_guard(module: str, unit_file: str, allowed: list[str], hidden: list[str]) -> None:
+    """Install the import and audit hooks. Raise if the harness already imported the unit: a
+    module already loaded can be reached without importing it."""
+    loaded = sorted(n for n in sys.modules if n == module or n.startswith(module + "."))
+    if loaded:
+        raise RuntimeError(f"diff cannot keep the port away from {module}: the harness itself imports {', '.join(loaded)}")
+    unit = Path(os.path.realpath(unit_file))
+    root = unit.parent
+    package = unit.name == "__init__.py"
+    cache = (root / "__pycache__", unit.stem + ".")
+    allowed_dirs = tuple(Path(os.path.realpath(a)) for a in allowed)
+    hidden_dirs = tuple(Path(os.path.realpath(h)) for h in hidden)
+    log = _log
+
+    def blocked(path) -> bool:
+        p = Path(os.path.realpath(os.fsdecode(path)))
+        if p == unit or (p.parent == cache[0] and p.name.startswith(cache[1])):
             return True
-        if cls.root is None or not p.is_relative_to(cls.root) or not p.name.endswith(CODE_SUFFIXES):
+        if any(p.is_relative_to(h) for h in hidden_dirs):
+            return True
+        if not p.is_relative_to(root) or not p.name.endswith(CODE_SUFFIXES):
             return False
-        return not any(p.is_relative_to(a) for a in cls.allowed)
+        if package:
+            return not any(p.is_relative_to(a) and not root.is_relative_to(a) for a in allowed_dirs)
+        return not any(p.is_relative_to(a) for a in allowed_dirs)
 
-    @classmethod
-    def hook(cls, event: str, args: tuple) -> None:
-        if event == "open" and args and isinstance(args[0], (str, bytes, os.PathLike)):
-            path = os.fsdecode(args[0])
-            if cls.blocked(path):
-                cls.refused.append(f"opened {Path(path).name}")
-                raise PermissionError(f"diff: the port may not read the original ({Path(path).name})")
+    def hook(event: str, args: tuple) -> None:
+        if event == "open" and args and isinstance(args[0], (str, bytes, os.PathLike)) and blocked(args[0]):
+            log.append(f"opened {Path(os.fsdecode(args[0])).name}")
+            raise PermissionError(f"diff: the port may not read the original or the recording ({Path(os.fsdecode(args[0])).name})")
+        if event == "os.rename" and args and isinstance(args[0], (str, bytes, os.PathLike)) and blocked(args[0]):
+            log.append(f"renamed {Path(os.fsdecode(args[0])).name}")
+            raise PermissionError("diff: the port may not move the original's files")
+        if event in REFUSED_EVENTS:
+            log.append(f"used {event}")
+            raise PermissionError(f"diff: the port may not use {event}")
 
+    class NoOriginal:
+        @staticmethod
+        def find_spec(name, path=None, target=None):
+            if name == module or name.startswith(module + "."):
+                log.append(f"imported {name}")
+                raise ImportError(f"diff: the port may not import the original ({name})")
+            return None
 
-class _NoOriginal:
-    """A meta path finder that refuses the original's module and its submodules."""
-
-    @staticmethod
-    def find_spec(name, path=None, target=None):
-        if name == Guard.module or name.startswith(Guard.module + "."):
-            Guard.refused.append(f"imported {name}")
-            raise ImportError(f"diff: the port may not import the original ({name})")
-        return None
-
-
-def install_guard(module: str, unit_file: str, allowed: list[str]) -> None:
-    Guard.module = module
-    Guard.unit_file = os.path.realpath(unit_file)
-    Guard.root = Path(Guard.unit_file).parent
-    Guard.allowed = [Path(os.path.realpath(a)) for a in allowed]
-    sys.modules.pop(module, None)
-    sys.meta_path.insert(0, _NoOriginal)
-    sys.addaudithook(Guard.hook)
+    sys.meta_path.insert(0, NoOriginal)
+    sys.addaudithook(hook)
 
 
 def load_shim(shim: str, name: str):
@@ -88,7 +112,7 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict
     args = [decode_value(a) for a in args_enc]
     kwargs = {k: decode_value(v) for k, v in kwargs_enc.items()}
     line: dict = {"seq": seq}
-    Guard.refused = []
+    before = len(_log)
     with tempfile.TemporaryFile() as captured:
         sys.stdout.flush()
         saved_fd, saved_stdout = os.dup(1), sys.stdout
@@ -111,25 +135,34 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict
             os.dup2(saved_fd, 1)
             os.close(saved_fd)
         captured.seek(0)
-        line["stdout"] = captured.read().decode("utf-8", errors="surrogatepass")
+        raw = captured.read()
+        try:
+            line["stdout"] = raw.decode("utf-8", errors="surrogatepass")
+        except UnicodeDecodeError:
+            line["stdout"] = raw.decode("utf-8", errors="backslashreplace")
+            line["stdout_not_utf8"] = True
     try:
         line["args_after"] = [encode_value(a) for a in args]
         line["kwargs_after"] = {k: encode_value(v) for k, v in kwargs.items()}
     except UnencodableValue as e:
         line["unencodable"] = f"the port left an argument record cannot hold: {e}"
-    if Guard.refused:
-        line["reached_original"] = sorted(set(Guard.refused))
+    reached = reached_since(before)
+    if reached:
+        line["reached_original"] = reached
     return line
 
 
-def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed: list[str]) -> None:
+def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed: list[str], hidden: list[str]) -> None:
     devnull = os.open(os.devnull, os.O_RDONLY)
     os.dup2(devnull, 0)
     os.close(devnull)
     sys.stdin = open(0, closefd=False)
     sys.dont_write_bytecode = True
-    install_guard(module, unit_file, allowed)
-    loaded = None
+    loaded, refused = None, None
+    try:
+        install_guard(module, unit_file, allowed, hidden)
+    except RuntimeError as e:
+        refused = str(e)
     while True:
         try:
             request = conn.recv()
@@ -137,6 +170,8 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
             return
         try:
             if request[0] == "load":
+                if refused:
+                    raise RuntimeError(refused)
                 loaded = load_shim(shim, shim_module)
                 answer = ("ok", None)
             elif request[0] == "call" and loaded is not None:

@@ -78,6 +78,17 @@ def lazy(x: int) -> int:
     return lazy_dep.double(x)
 
 
+def lazy_fresh(x: int) -> int:
+    """Imports inside the call with the import system's folder cache cleared, so finding the
+    module lists the folder during the call."""
+    import importlib
+
+    importlib.invalidate_caches()
+    import lazy_dep
+
+    return lazy_dep.double(x)
+
+
 def selfref(x: int) -> list:
     a = []
     a.append(a)

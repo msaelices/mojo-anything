@@ -22,6 +22,7 @@ import json
 import math
 import os
 import sys
+import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,7 +30,7 @@ from typing import Any
 
 import mojo_anything
 from mojo_anything import _port_worker, bridge
-from mojo_anything.cases import Case, _atomic_write, _call_key, case_line, decode_value
+from mojo_anything.cases import SIDECAR_FILE, Case, _atomic_write, _call_key, case_line, decode_value
 from mojo_anything.mojo_types import INT_MAX, INT_MIN
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed
 from mojo_anything.verify import Stale, verify
@@ -73,6 +74,8 @@ def first_difference(expected: Any, got: Any, path: str, tolerance: float | None
         return None if expected == got else (path, f"{_show(expected)} expected, got {_show(got)}")
     if exp_marker == "$str" or got_marker == "$str":
         expected, got = decode_value(expected), decode_value(got)
+    elif exp_marker != got_marker:  # a dict with non-string keys against one with string keys
+        return path, f"{_show(expected)} expected, got {_show(got)}"
     elif exp_marker is not None:
         expected, got = expected[exp_marker], got[got_marker]
     if isinstance(expected, float):
@@ -155,6 +158,8 @@ def compare(expected: dict, got: dict, *, compare_messages: bool, tolerance: flo
         where = first_difference(expected["ok"], got["ok"], "ok", tolerance)
         if where:
             return "ok", where[0], where[1]
+    if got.get("stdout_not_utf8"):
+        return "stdout", "stdout", "the port wrote bytes that are not UTF-8"
     if expected["stdout"] != got["stdout"]:
         where = first_difference(expected["stdout"], got["stdout"], "stdout", None)
         return "stdout", where[0], where[1]
@@ -229,6 +234,10 @@ def _beyond_i64(value: Any) -> bool:
 
 
 def _accepted_by(entries: list[KnownDiff], case: Case, got: dict) -> KnownDiff | None:
+    """The entry accepting this difference. Reaching the original, a value diff cannot read
+    and a function missing from the port are never accepted."""
+    if got.get("reached_original") or "unencodable" in got or got.get("missing"):
+        return None
     key = _call_key(case)
     for entry in entries:
         if entry.fn != case.fn:
@@ -250,10 +259,10 @@ def _accepted_by(entries: list[KnownDiff], case: Case, got: dict) -> KnownDiff |
 class Port(Original):
     """The port's shim in a child process where the original cannot be reached."""
 
-    def __init__(self, shim: Path, module: str, unit_file: str, port_dir: Path, timeout: float, load_timeout: float):
+    def __init__(self, shim: Path, module: str, unit_file: str, port_dir: Path, recording_dir: Path, timeout: float, load_timeout: float):
         super().__init__(str(shim), timeout, load_timeout)
         allowed = [str(port_dir), str(Path(mojo_anything.__file__).resolve().parent), sys.prefix, sys.base_prefix]
-        self.args = (str(shim), shim.stem, module, unit_file, allowed)
+        self.args = (str(shim), shim.stem, module, unit_file, allowed, [str(recording_dir)])
 
     def _entry(self, child) -> tuple:
         return _port_worker.main, (child, *self.args)
@@ -270,6 +279,10 @@ class Result:
     known: list[KnownDiff] = field(default_factory=list)
     settings: dict = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    known_name: str = KNOWN_DIFFS_FILE
+    python_calls: list[str] = field(default_factory=list)
+    timeout: float | None = None  # per call, when diff ran with another than the recording's
+    run: dict = field(default_factory=dict)  # what this verdict is of: a nonce and hashes
 
     @property
     def passed(self) -> bool:
@@ -287,6 +300,10 @@ class Result:
             loosened.append(f"float tolerance {self.settings['float_tolerance']} (relative, set when recording)")
         if not self.settings.get("compare_messages"):
             loosened.append("exception messages not compared")
+        if self.timeout is not None:
+            loosened.append(f"per-call timeout {self.timeout}s instead of the recording's")
+        if self.python_calls:
+            loosened.append(f"the port calls Python directly in {len(self.python_calls)} place{'s' if len(self.python_calls) != 1 else ''}")
         if loosened:
             line += " (" + "; ".join(loosened) + ")"
         if self.undefined:
@@ -302,6 +319,9 @@ class Result:
             "differ": self.differ,
             "undefined": self.undefined,
             "settings": self.settings,
+            "timeout": self.timeout,
+            "python_calls": self.python_calls,
+            "run": self.run,
             "groups": [
                 {"fn": fn, "channel": channel, "count": len(items), "examples": [i for i in items if not i.get("repeat")][:EXAMPLES_PER_GROUP]}
                 for (fn, channel), items in _ranked(self.groups)
@@ -319,7 +339,7 @@ class Result:
                 lines.append(f"    {item['where'] + ': ' if item['where'] else ''}{item['how']}" if item["how"] or item["where"] else "")
         for k in self.known:
             if k.used:
-                lines.append(f"accepted {k.used} × {k.fn} ({KNOWN_DIFFS_FILE}:{k.line}): {k.reason}")
+                lines.append(f"accepted {k.used} × {k.fn} ({self.known_name}:{k.line}): {k.reason}")
         lines.extend(f"warning: {w}" for w in self.warnings)
         return "\n".join(line for line in lines if line != "")
 
@@ -351,6 +371,10 @@ def diff(
     except Stale as e:
         raise DiffFailed(f"the recording cannot be trusted: {e}") from None
     rec = verified.recording
+    if Path(verified.file).parent.is_relative_to(port_dir.resolve()):
+        raise DiffFailed(f"{verified.file} is inside the port folder {port_dir}: the port could read it; keep the port in its own folder")
+    if recording_dir.resolve().is_relative_to(port_dir.resolve()):
+        raise DiffFailed(f"the recording {recording_dir} is inside the port folder {port_dir}: keep them apart (bridge build hashes the port folder, and the port must not read the recording)")
     why = bridge.check(port_dir, target, load_timeout=load_timeout)
     if why:
         raise DiffFailed(f"the port folder cannot be trusted: {why}")
@@ -362,11 +386,18 @@ def diff(
     known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
     if known_diffs is not None and not known_diffs.is_file():
         raise DiffFailed(f"{known_diffs} does not exist")
-    result = Result(total=len(rec.cases), settings=dict(rec.settings))
+    build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))
+    sidecar = json.loads((recording_dir / SIDECAR_FILE).read_text("utf-8"))
+    recorded_timeout = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
+    result = Result(total=len(rec.cases), settings=dict(rec.settings), known_name=known_path.name,
+                    python_calls=list(build_info.get("python_calls") or []),
+                    timeout=timeout if timeout is not None and timeout != recorded_timeout else None,
+                    run={"nonce": uuid.uuid4().hex, "cases_sha256": sidecar["cases"]["sha256"], "appended_sha256": sidecar["appended"]["sha256"],
+                         "extension_sha256": build_info["extension_sha256"]})
     result.known = read_known_diffs(known_path, {c.fn for c in rec.cases})
-    per_call = timeout if timeout is not None else float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
+    per_call = timeout if timeout is not None else recorded_timeout
 
-    port = Port(shim, verified.module, verified.file, port_dir, per_call, load_timeout)
+    port = Port(shim, verified.module, verified.file, port_dir, recording_dir, per_call, load_timeout)
     answered: set[int] = set()
     try:
         for seq, case in enumerate(rec.cases):
@@ -418,13 +449,12 @@ def diff(
     if result.accepted > KNOWN_DIFFS_CAP * compared:
         raise DiffFailed(f"known differences cover {result.accepted} of {compared} cases, above the cap of {KNOWN_DIFFS_CAP:.0%}: "
                          "the port does not do what the original does; fix it rather than accepting more")
-    calls = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8")).get("python_calls") or []
-    if calls:
-        result.warnings.append(f"the port calls Python directly ({len(calls)} place{'s' if len(calls) != 1 else ''}, listed in {bridge.BUILD_FILE}); "
-                               "gate refuses calls that are not declared")
+    if result.python_calls:
+        result.warnings.append(f"the port calls Python directly, listed in {bridge.BUILD_FILE}: " + "; ".join(result.python_calls) +
+                               ". gate refuses calls that are not declared")
     for k in result.known:
         if not k.used:
-            result.warnings.append(f"{KNOWN_DIFFS_FILE}:{k.line} ({k.fn}) accepts nothing now: remove it")
+            result.warnings.append(f"{known_path.name}:{k.line} ({k.fn}) accepts nothing now: remove it")
     return result
 
 
@@ -443,11 +473,12 @@ def main(argv: list[str] | None = None) -> int:
         args.out.unlink(missing_ok=True)
     try:
         result = diff(args.recording, args.port, args.target, known_diffs=args.known_diffs, timeout=args.timeout, load_timeout=args.load_timeout)
-    except DiffFailed as e:
+    except Exception as e:  # noqa: BLE001 - no verdict: never exit as if cases differed
+        message = str(e) if isinstance(e, DiffFailed) else f"a bug in mojo-anything: {type(e).__name__}: {e}"
         if args.json:
-            print(json.dumps({"verdict": "error", "error": str(e)}))
+            print(json.dumps({"verdict": "error", "error": message}))
         else:
-            print(f"diff failed: {e}", file=sys.stderr)
+            print(f"diff failed: {message}", file=sys.stderr)
         return 2
     data = result.to_json()
     if args.out is not None:

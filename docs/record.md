@@ -110,7 +110,9 @@ object or counter kept at module level, a cache) and is left out too. A function
 in some runs and times out in others is left out with its own reason: raise `--timeout`.
 
 Files the calls open and folders they list are watched too. A data file or listed folder in the
-unit's folder is added to the fingerprint, so changing it makes the recording stale. A function that reads a file anywhere else
+unit's folder is added to the fingerprint, so changing it makes the recording stale. The import
+system listing a folder to find a module imported inside a call is not the call reading it, and
+is not fingerprinted (else adding a file next to the unit would make the recording stale). A function that reads a file anywhere else
 (outside Python's own installation) depends on the machine and is left out.
 
 A function named with `--fn` is never left out silently: `record` fails and says why.

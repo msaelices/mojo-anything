@@ -4,9 +4,14 @@ Replays every recorded case against the built port and says exactly where it beh
 differently from the original.
 
 ```sh
-pixi run python -m mojo_anything.diff ports/unit/rec ports/unit --target path/to/unit.py
+pixi run python -m mojo_anything.diff recordings/unit ports/unit --target path/to/unit.py
 pixi run python -m mojo_anything.diff REC_DIR PORT_DIR --target unit.py --json   # for agents
 ```
+
+Keep the recording, the port and the original in separate folders. diff refuses a recording
+inside the port folder (`bridge build` hashes everything there, and the port must not read the
+recording) and an original inside the port folder. The port folder may sit inside the
+original's folder.
 
 Exit code: `0` every case matches (or is an accepted known difference), `1` some differ, `2`
 diff could not run and there is no verdict.
@@ -32,17 +37,35 @@ run too.
 ## Where the port runs
 
 In its own process, one case at a time, with the recording's per-call timeout (`--timeout` to
-change it). A crash or timeout ends that process; the next case gets a fresh one.
+change it, which is then printed on the first line). A crash or timeout ends that process; the
+next case gets a fresh one. Output is captured from file descriptor 1, so Mojo's `print` is
+compared as well as Python's; output that is not UTF-8 is a difference.
 
-The original cannot be reached from that process. Its module name cannot be imported (also by
-the port's `Python.import_module`). Its file, and any Python source, bytecode or extension in its
-folder, cannot be opened, the port's own folder, mojo-anything and the Python installation
-excepted. A port that tries either way gets an error, and the case is reported as **reached the
-original**: it never matches, whatever the port returned. Data files next to the original stay
-readable. `build.json` lists every direct call into Python; `diff` warns about them, and `gate`
-refuses the ones that are not declared.
+A port that calls the original instead of porting it would match every case. Three layers stop
+it, none enough alone:
 
-Output is captured from file descriptor 1, so Mojo's `print` is compared as well as Python's.
+1. **The guard in the port's process** (`_port_worker.py`). The original's module name cannot
+   be imported (also through `Python.import_module`). Its file, its cached bytecode, any Python
+   source, bytecode or extension in its folder (all of a package unit, wherever it is) and any
+   file in the recording's folder cannot be opened. Linking files, renaming the original's
+   files, starting processes, loading libraries with ctypes and walking the garbage collector's
+   objects are refused. The guard's state lives only in its audit hook's closure. A case where
+   the port tried any of these is reported as **reached the original**: it never matches and is
+   never accepted as a known difference, whatever the port returned. diff refuses to run when
+   its own process already imported the unit (a unit named like a module the harness uses).
+   Data files next to the original stay readable.
+2. **`build.json`'s `python_calls`**, recomputed by `bridge check`: every direct use of Python in
+   the port's own Mojo code, including attribute walks from a value to the interpreter's
+   internals (`.__class__`, `.__subclasses__`, `.__globals__`, ...). diff prints how many on
+   the first line and lists them; `gate` refuses the ones not declared (DECISIONS.md S3).
+3. **`gate`'s held-out inputs** (#11): a port that memorized the recording fails on inputs it
+   has never seen.
+
+The guard is best-effort, not a sandbox: it runs inside the port's own interpreter and sees
+only what Python sees. Native code is outside it: a port can read the original's file with
+Mojo's own `open` and run it through Python. Running Python needs a call the second layer
+lists, so the verdict says so on its first line. OS-level isolation (Landlock, a mount
+namespace) is tracked in #33.
 
 ## What matches
 
@@ -71,7 +94,8 @@ make a port look more correct than it is.
 **Float tolerance** is a setting of the recording, chosen by the user at record time
 (`record --float-tolerance`, above 1e-6 only with `--allow-large-tolerance`). It is relative
 (`|a - b| <= tol * max(|a|, |b|)`), applies to floats only (anywhere in values and arguments)
-and is printed on the verdict's first line. NaN and the infinities stay exact. To loosen it,
+and is printed on the verdict's first line. NaN and the infinities stay exact; `-0.0` and `0.0`
+match under a tolerance. To loosen it,
 record again: a recording's settings cannot be changed afterwards.
 
 ## The verdict
@@ -90,13 +114,16 @@ add: ok: 1 case
 ```
 
 The first line holds the count and **every loosening**: accepted known differences, a float
-tolerance, messages not compared. Then the differences, grouped by function and channel,
+tolerance, messages not compared, a per-call timeout other than the recording's, and direct
+calls into Python in the port. Then the differences, grouped by function and channel,
 largest group first. Each group shows up to three distinct calls, with where the first
 difference is: the channel, the path into the value (`args_after[0][2]`, `ok.key`) and, for
 text, the character.
 
 `--json` prints the same as data: `verdict` (`pass`, `fail`), `total`, `matched`, `accepted`,
-`differ`, `undefined`, the recording's `settings`, `groups` (with `fn`, `channel`, `count`,
+`differ`, `undefined`, the recording's `settings`, `timeout` (when overridden), `python_calls`,
+`run` (a nonce for this run, and the hashes of the recorded cases and of the extension compared,
+so a result file can be tied to what produced it), `groups` (with `fn`, `channel`, `count`,
 `examples`), `known_diffs` (each with how many cases it accepted) and `warnings`. If diff cannot
 run it prints `{"verdict": "error", "error": ...}`. `--out FILE` also writes the JSON there: the
 file is removed when diff starts and written only when it finishes, so an old result is never
@@ -118,6 +145,8 @@ the user accepted. Each line needs a `reason`:
   64 bits, only the bridge refusing that int (`PortCannotTake ... (int-beyond-i64)`). A wrong
   result for such a call is still a difference. An int beyond 64 bits *returned* by the original
   is not covered: that is an overflow in the port.
+- A case where the port reached the original, returned a value diff cannot read, or whose
+  function the port lacks, is never accepted.
 - Accepted cases are counted apart from matches and named on the first line; they are never
   printed as matches.
 - They are capped at 10% of the compared cases: above that, diff fails rather than passing a
@@ -126,8 +155,8 @@ the user accepted. Each line needs a `reason`:
 
 ## Limits
 
-- The guard against reaching the original works at the Python level: imports and file opens.
-  Native code that reads the original's file through its own system calls is not seen;
-  `build.json` lists the port's `external_call` and `DLHandle` uses, which `gate` refuses unless
-  declared.
+- The guard is best-effort; see [Where the port runs](#where-the-port-runs).
+- The original's output is recorded from `sys.stdout`; an original that writes to file
+  descriptor 1 directly (`os.write(1, ...)`) records nothing there, and a faithful port then
+  shows a stdout difference.
 - Every case pays one round trip to the port's process; a timeout costs the full timeout.

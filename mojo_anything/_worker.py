@@ -215,6 +215,10 @@ class Opened:
     def hook(cls, event: str, args: tuple) -> None:
         # Listing a folder is reading it too: a file added later changes the result.
         if cls.active and event in ("open", "os.listdir", "os.scandir") and args and isinstance(args[0], (str, bytes, os.PathLike)):
+            # The import system lists the folders on sys.path to find a module imported inside
+            # a call: that is not the call reading the folder.
+            if event != "open" and sys._getframe(1).f_code.co_filename.startswith("<frozen importlib"):
+                return
             path = os.fsdecode(args[0])
             if not path.endswith((".py", ".pyc")):
                 cls.paths.add(os.path.realpath(path))
