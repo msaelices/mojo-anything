@@ -195,6 +195,11 @@ def handle(state: State, target: str, request) -> object:
             "skipped": skipped,
             "input_problems": _check_inputs(module, functions, inputs),
         }
+    if kind == "bench":
+        from mojo_anything import _timing
+
+        _, fn_name, cases, min_time, samples, cpu, fresh, loops, _share = request
+        return _timing.time_calls(getattr(state.module, fn_name), cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops)
     if kind == "call":
         _, fn_name, args_enc, kwargs_enc = request
         return call(state.module, fn_name, args_enc, kwargs_enc)

@@ -308,7 +308,8 @@ def bindings(module: str, typed: dict) -> str:
         body = [f"    var a{i} = {mojo_types.to_mojo(t, f'p{i}')}" for i, t in enumerate(fn["types"])]
         call = f"port.{mojo_name(name)}({', '.join(f'a{i}' for i in range(len(fn['types'])))})"
         write_back = [
-            f'    p{i}.__setitem__(Python.evaluate("slice(None)"), value={mojo_types.to_python(t, f"a{i}")})'
+            # A built-in slice: Python.evaluate would compile and run Python code on every call.
+            f'    p{i}.__setitem__(Python.import_module("builtins").slice(Python.none()), value={mojo_types.to_python(t, f"a{i}")})'
             for i, ((_, mut, _), t) in enumerate(zip(fn["params"], fn["types"])) if mut and t.name == "List"
         ]
         returns_none = fn["returns"].name == "NoneType"

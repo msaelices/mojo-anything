@@ -27,6 +27,7 @@ pixi run python -m mojo_anything.bridge new path/to/unit.py --out PORT_DIR   # s
 pixi run python -m mojo_anything.bridge build PORT_DIR
 pixi run python -m mojo_anything.diff REC_DIR PORT_DIR --target path/to/unit.py   # port vs recording (docs/diff.md)
 pixi run python -m mojo_anything.fuzz REC_DIR PORT_DIR --target path/to/unit.py   # fresh inputs through both (docs/fuzz.md)
+pixi run python -m mojo_anything.bench REC_DIR PORT_DIR --target path/to/unit.py   # original vs port timing (docs/bench.md)
 pixi run selftest                  # planted wrong ports must be refused (docs/selftest.md)
 ```
 
