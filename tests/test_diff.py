@@ -475,8 +475,14 @@ def _port_reading(*frames: bytes):
     ours, theirs = multiprocessing.Pipe()
     port = Port.__new__(Port)
     port.conn, port.proc = ours, None
-    for frame in frames:
-        theirs.send_bytes(frame)
+    import threading
+    import time
+
+    writer = threading.Thread(target=lambda: [theirs.send_bytes(f) for f in frames], daemon=True)  # a frame may exceed the pipe's buffer
+    writer.start()
+    while not ours.poll(0.01) and writer.is_alive():
+        pass
+    time.sleep(0.05)  # let a second frame arrive
     port.other_end = theirs  # kept open, as a live process keeps it
     return port
 
@@ -488,6 +494,7 @@ def test_the_parent_never_unpickles_what_the_ports_process_sends(tmp_path):
     assert _port_reading(pickle.dumps(_Payload(marker)))._read()[0] == "channel"
     assert not marker.exists()
     assert _port_reading(b'{"not": "a list"}')._read() == ("channel", "an answer of the wrong shape")
+    assert _port_reading(b"[" * 200000 + b"]" * 200000)._read() == ("channel", "an answer diff cannot read (RecursionError)")
     assert _port_reading(b'["ok", null]', b'["ok", null]')._read() == ("channel", "more than one answer to one call")
     assert _port_reading(b'["ok", {"seq": 3}]')._read() == ("ok", {"seq": 3})
 

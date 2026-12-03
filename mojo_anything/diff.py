@@ -312,9 +312,9 @@ class Port(Original):
         try:
             raw = self.conn.recv_bytes(MAX_ANSWER)
             data = json.loads(raw)
-        except (OSError, ValueError) as e:
-            if isinstance(e, EOFError):
-                raise
+        except EOFError:
+            raise  # the process died: a crash, told apart by `_send`
+        except Exception as e:  # noqa: BLE001 - too large, not JSON, nested too deep: never diff's bug
             self._stop()
             return "channel", f"an answer diff cannot read ({type(e).__name__})"
         if self.conn.poll(0):  # more than one answer to one request
