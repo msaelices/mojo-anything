@@ -330,3 +330,96 @@ def test_data_files_the_calls_read_are_fingerprinted(tmp_path):
 def test_folders_the_calls_list_are_fingerprinted(tmp_path):
     _, rec = traps(tmp_path, "listing", count=3)
     assert "./" in rec.fingerprint["files"]
+
+
+# --from-tests ---------------------------------------------------------------------------------
+
+SUITE = str(FIXTURES.parent / "suite" / "test_textkit.py")
+
+
+def from_tests(tmp_path, *pytest_args, **kw):
+    kw.setdefault("functions", ["slugify", "add", "divide"])
+    kw.setdefault("count", 0)
+    report = record(FIXTURE, tmp_path / "rec", from_tests=list(pytest_args or [SUITE]), **kw)
+    return report, read_recording(tmp_path / "rec")
+
+
+def test_the_suites_calls_are_recorded_as_tests(tmp_path):
+    report, rec = from_tests(tmp_path)
+    tests = [c for c in rec.cases if c.src == "tests"]
+    assert len(tests) == len(rec.cases)
+    assert any(c.fn == "slugify" and c.args == ["Hello World"] and c.kwargs == {"sep": "_"} for c in tests)
+    assert any(c.fn == "divide" and c.args == [6, 3] and c.ok == 2.0 for c in tests), "a call through the module object"
+    assert any(c.fn == "divide" and c.err == {"type": "ZeroDivisionError", "message": "division by zero"} for c in tests)
+    assert report.tests["kept"] == len(tests)
+
+
+def test_an_explicit_none_is_kept_apart_from_an_omitted_argument(tmp_path):
+    _, rec = from_tests(tmp_path)
+    slugs = [c for c in rec.cases if c.fn == "slugify" and c.args == ["Hello World"]]
+    assert {"max_length": None} in [c.kwargs for c in slugs]
+    assert {} in [c.kwargs for c in slugs]
+
+
+def test_calls_that_cannot_be_recorded_are_counted_by_reason(tmp_path):
+    report, _ = from_tests(tmp_path)
+    skipped = report.tests["skipped"]
+    assert skipped == {
+        "a function or other callable (a callback)": 1,
+        "an open file": 1,
+        "an argument that contains itself (a cycle)": 1,
+        "a value of type object": 1,
+    }
+    assert "not recorded: 1 calls with an open file" in report.text()
+
+
+def test_calls_are_sampled_across_the_whole_run(tmp_path):
+    report, rec = from_tests(tmp_path, functions=["add"], test_calls=100)
+    adds = [c.args[0] for c in rec.cases if c.fn == "add" and isinstance(c.args[0], int)]
+    assert len(adds) == 100
+    assert report.tests["distinct"]["add"] == 5000
+    assert max(adds) > 2500, "only the first calls were kept"
+    # The same seed keeps the same sample.
+    _, again = from_tests(tmp_path / "again", functions=["add"], test_calls=100)
+    assert [c.to_json() for c in again.cases] == [c.to_json() for c in rec.cases]
+
+
+def test_generated_cases_and_test_calls_go_together(tmp_path):
+    _, rec = from_tests(tmp_path, functions=["divide"], count=10)
+    assert {c.src for c in rec.cases} == {"generated", "tests"}
+
+
+def test_the_original_is_left_untouched(tmp_path):
+    import hashlib
+    import shutil
+
+    project = tmp_path / "project"
+    shutil.copytree(FIXTURES, project / "textkit", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(FIXTURES.parent / "suite", project / "suite", ignore=shutil.ignore_patterns("__pycache__"))
+
+    def tree():
+        return {str(p.relative_to(project)): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None for p in project.rglob("*")}
+
+    before = tree()
+    record(str(project / "textkit" / "textkit.py"), tmp_path / "rec", functions=["add"], count=3, from_tests=[str(project / "suite")])
+    assert tree() == before
+
+
+def test_a_run_that_collects_no_tests_fails(tmp_path):
+    with pytest.raises(RecordFailed, match="collected no tests"):
+        from_tests(tmp_path, SUITE, "-k", "no_such_test")
+
+
+def test_failing_tests_warn(tmp_path):
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "conftest.py").write_text((FIXTURES.parent / "suite" / "conftest.py").read_text().replace("parent.parent", f"parent.parent.parent / {str(FIXTURES.parent)!r}"))
+    (suite / "test_bad.py").write_text("from textkit import add\n\n\ndef test_bad():\n    assert add(1, 1) == 3\n")
+    report, rec = from_tests(tmp_path, str(suite), functions=["add"])
+    assert any("tests fail" in w for w in report.warnings)
+    assert [c.ok for c in rec.cases] == [2]
+
+
+def test_cases_zero_needs_another_source(tmp_path):
+    with pytest.raises(RecordFailed, match="--cases must be positive"):
+        record(FIXTURE, tmp_path / "rec", functions=["add"], count=0)
