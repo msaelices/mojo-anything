@@ -221,7 +221,7 @@ def test_direct_calls_into_python_are_reported(tmp_path):
     imp = next(i for i, text in enumerate(lines, start=1) if "import Python" in text)
     call = next(i for i, text in enumerate(lines, start=1) if "import_module" in text)
     assert info["python_calls"] == [f"port.mojo:{imp}: from std.python import", f"port.mojo:{call}: Python.import_module"]
-    assert any("calls Python directly" in w for w in info["warnings"])
+    assert any("reaches Python or native code directly" in w for w in info["warnings"])
 
 
 @pytest.mark.parametrize(

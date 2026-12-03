@@ -21,12 +21,14 @@ pixi run python -m mojo_anything.bridge check ports/unit --target path/to/unit.p
 | `bridge.json` | `new` | The original's signatures: names, kinds (positional-only, keyword-only), defaults, which parameters it changes in place; and what was left out and why. |
 | `_mojo_<module>.mojo` | `refresh` | Bindings: `PyInit__mojo_<module>` with `PythonModuleBuilder`, converting each argument to the port's Mojo type and the result back. Do not edit. |
 | `<module>_port.py` | `refresh` | The shim Python imports: the original's exact signatures, so keywords and defaults bind as in the original. Do not edit. |
-| `_mojo_<module>.so`, `build.json` | `build` | The extension, a hash of every other file in the folder, and the places the port calls Python directly. |
+| `_mojo_<module>.so`, `build.json` | `build` | The extension, a hash of every other file in the folder, and the places the port reaches Python or native code directly. |
 
 ## Trusting a built folder
 
 `check` (and `bridge.check(dir, target)`, which `diff` and `gate` run) refuses a folder when:
 
+- the folder holds a link (to a file or a folder): what it points to would be neither scanned
+  nor hashed, so `build` refuses it too;
 - the extension is not the one the last build made, or any file in the folder was added,
   removed or changed since: the port, helper `.mojo` files, precompiled packages, the shim,
   `bridge.json`;
@@ -80,14 +82,15 @@ A `PythonObject` value is a declared call back into Python: operations on it run
 A port that reaches Python, or native code, any other way is not declared by any type. `build`
 reads the port's own Mojo files and lists in `build.json` (`python_calls`), with a warning:
 any import from `std.python` other than `PythonObject` (so also `Python as P`), `import
-std.python`, `Python.<anything>`, `external_call` and `DLHandle`; and every precompiled
+std.python`, `Python.<anything>`, `external_call`, `DLHandle`, `std.ffi`, `std.subprocess`,
+`popen`, `fork`, `exec*` and `system` calls, any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...: the walks
+from a value to the interpreter's internals need no `Python.` at all); and every precompiled
 `.mojoc` or `.mojopkg`, which cannot be read. `check` recomputes the list, so editing
 `build.json` does not hide it, and `gate` refuses a port with any. The stubs import
 `PythonObject` only when a type needs it.
 
-The scan is a heuristic: a `PythonObject` argument can reach any Python module through its
-attributes. So `diff` and `gate` also run the port in a process where the original cannot be
-imported.
+The scan is a heuristic over source text. So `diff` and `gate` also run the port in a process
+the kernel keeps from reading the original ([diff.md](diff.md#where-the-port-runs)).
 
 ## Raising Python exceptions
 

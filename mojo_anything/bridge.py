@@ -27,6 +27,7 @@ import ast
 import hashlib
 import json
 import keyword
+import os
 import re
 import subprocess
 import sys
@@ -55,6 +56,12 @@ PYTHON_CALLS = re.compile(
     r"\bPython\s*\.\s*\w+|\bcpython\b|\bCPython\b|\bexternal_call\b|\b(?:Owned)?DLHandle\b"
     r"|\bimport\s+std\.python\b|\bfrom\s+std\.python(?:\.\w+)*\s+import\b(?!\s+PythonObject\s*$)"
     r"|\bfrom\s+std\s+import\b.*\bpython\b|\bstd\s*\.\s*python\s*\.\s*Python\b"
+    # Native ways out: starting programs, loading libraries, foreign functions.
+    r"|\bstd\s*\.\s*subprocess\b|\bfrom\s+std\s+import\b.*\bsubprocess\b|\bstd\s*\.\s*sys\s*\.\s*ffi\b"
+    r"|\bfrom\s+std\s+import\b.*\bffi\b|\b(?:popen|execv|execvp|execve|fork|system)\s*\("
+    # Any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...): the walks from a
+    # value to the interpreter's internals need no `Python.` at all.
+    r"|\.\s*__\w+__"
 )
 # Compiled Mojo the scan cannot read.
 UNSCANNABLE = (".mojoc", ".mojopkg")
@@ -407,6 +414,15 @@ def refresh(out: Path) -> list[str]:
 # ---------------------------------------------------------------------------------------------
 
 
+def symlinks(out: Path) -> list[str]:
+    """Links in the port folder. Refused: what they point to is neither scanned nor hashed, so a
+    linked folder could bring in any code."""
+    found = []
+    for folder, dirs, files in os.walk(out, followlinks=False):
+        found.extend(str((Path(folder) / n).relative_to(out)) for n in dirs + files if (Path(folder) / n).is_symlink())
+    return sorted(found)
+
+
 def sources(out: Path, extension: str | None = None) -> dict[str, str]:
     """Every file in the folder except the build's own outputs, by content: the port and its
     helpers, precompiled packages, the bindings, the shim, bridge.json."""
@@ -443,6 +459,9 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
     """Refresh, then compile the extension. Returns build.json's content."""
     out = Path(out)
     with unit_lock(out):
+        links = symlinks(out)
+        if links:
+            raise BridgeFailed(f"{out} holds links ({', '.join(links)}): keep the port's own files in its folder, not links to them")
         warnings = _refresh(out)
         spec = json.loads((out / BRIDGE_FILE).read_text("utf-8"))
         ext = ext_name(spec["module"])
@@ -460,7 +479,7 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
         generated = {f"{ext}.mojo"}
         calls = python_calls(out, generated)
         if calls:
-            warnings.append("the port calls Python directly, which no type declares; gate refuses this:\n    " + "\n    ".join(calls))
+            warnings.append("the port reaches Python or native code directly, which no type declares; gate refuses this:\n    " + "\n    ".join(calls))
         info = {
             "extension": so.name,
             "extension_sha256": _sha256(so),
@@ -488,6 +507,9 @@ def check(out: Path, target: str | None = None, *, load_timeout: float = 60.0) -
         return "not built: run bridge build"
     except (json.JSONDecodeError, UnicodeDecodeError):
         return f"{BUILD_FILE} is not readable: run bridge build"
+    links = symlinks(out)
+    if links:
+        return f"holds links ({', '.join(links)}), which are neither scanned nor hashed; keep the port's own files in its folder"
     so = out / info["extension"]
     if not so.is_file() or _sha256(so) != info["extension_sha256"]:
         return f"{info['extension']} is missing or was not made by the last bridge build"

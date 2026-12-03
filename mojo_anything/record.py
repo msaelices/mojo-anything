@@ -84,9 +84,14 @@ class Original:
         self.ctx = multiprocessing.get_context("spawn")
         self.proc = self.conn = None
 
+    def _entry(self, child) -> tuple:
+        """The child's main function and its arguments."""
+        return _worker.main, (child, self.target)
+
     def _start(self):
         parent, child = self.ctx.Pipe()
-        self.proc = self.ctx.Process(target=_worker.main, args=(child, self.target), daemon=True)
+        main, args = self._entry(child)
+        self.proc = self.ctx.Process(target=main, args=args, daemon=True)
         self.proc.start()
         child.close()
         self.conn = parent
@@ -104,19 +109,29 @@ class Original:
         self.proc = self.conn = None
 
     def _send(self, message, timeout: float) -> tuple[str, Any]:
-        self.conn.send(message)
+        self._write(message)
         if not self.conn.poll(timeout):
             self._stop()
             return "timeout", None
         try:
-            return self.conn.recv()
+            return self._read()
         except EOFError:
-            self.proc.join()
-            code = self.proc.exitcode
-            self._stop()
-            if code is not None and code < 0:
-                return "crash", signal.Signals(-code).name
-            return "crash", f"exit {code}"
+            return self._died()
+
+    def _write(self, message) -> None:
+        self.conn.send(message)
+
+    def _read(self) -> tuple[str, Any]:
+        """The child's answer. The original's own process is trusted: it runs the user's code."""
+        return self.conn.recv()
+
+    def _died(self) -> tuple[str, Any]:
+        self.proc.join()
+        code = self.proc.exitcode
+        self._stop()
+        if code is not None and code < 0:
+            return "crash", signal.Signals(-code).name
+        return "crash", f"exit {code}"
 
     def request(self, message, timeout: float | None = None) -> tuple[str, Any]:
         """Send one request. Returns ("ok", answer), ("error", message) when the recorder itself
@@ -182,7 +197,7 @@ def _case_strings(case: Case):
 
 def _comparable(line: dict, compare_messages: bool) -> str:
     """What two runs of the same call must agree on: what `diff` will compare."""
-    key = {k: v for k, v in line.items() if k not in ("src", "_opened")}
+    key = {k: v for k, v in line.items() if k not in ("src", "_opened", "_absent")}
     if "err" in key and not compare_messages:
         key["err"] = {"type": key["err"]["type"]}
     return json.dumps(key, sort_keys=True)
@@ -398,6 +413,10 @@ def record(
                         fingerprint["files"][(str(p.relative_to(unit_root)) or ".") + "/"] = hashlib.sha256(listing.encode()).hexdigest()
                     elif not any(p.is_relative_to(d) for d in python_dirs):
                         reads_outside.setdefault(calls[i]["fn"], path)
+            # Modules a call tried to import and could not: one appearing later is a change.
+            for runs in forward.values():
+                for name in sorted({n for line in runs for n in line.get("_absent", [])}):
+                    fingerprint["files"]["?" + name] = _worker.ABSENT
             for fn, path in sorted(reads_outside.items()):
                 report.skipped[fn] = f"reads a file outside the unit's folder ({Path(path).name}): it depends on the machine"
             fingerprint["files"] = dict(sorted(fingerprint["files"].items()))
@@ -409,7 +428,7 @@ def record(
             for index, call in enumerate(calls):
                 if call["fn"] in unstable:
                     continue
-                line = {k: v for k, v in forward[index][0].items() if k != "_opened"}
+                line = {k: v for k, v in forward[index][0].items() if k not in ("_opened", "_absent")}
                 if "dropped" in line:
                     dropped.append(f"{call['fn']}{tuple(call['args'])}: {line['dropped']}")
                     continue

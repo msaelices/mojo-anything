@@ -2,7 +2,7 @@
 
 The child has its own interpreter, file descriptor 0 on /dev/null, and talks to the parent over
 a pipe. Requests: ("load",), ("plan", only, count, seed, inputs), ("call", fn, args, kwargs),
-("fingerprint",). Every answer is ("ok", payload) or ("error", message): a failure of the
+("fingerprint",), ("describe", only), ("recheck", keys). Every answer is ("ok", payload) or ("error", message): a failure of the
 recorder itself is never reported as behavior of the original.
 """
 
@@ -27,6 +27,7 @@ from mojo_anything import describe, generate
 from mojo_anything.cases import RecordingError, UnencodableValue, decode_value, encode_value, exception_type_name
 
 EXTENSION_SUFFIXES = tuple(importlib.machinery.EXTENSION_SUFFIXES)
+ABSENT = "absent"  # the fingerprint value of a module that could not be imported
 
 
 def load(target: str):
@@ -93,6 +94,41 @@ def fingerprint(module, before: set[str]) -> dict:
         "tz": os.environ.get("TZ") or "/".join(time.tzname),
         "locale": locale.setlocale(locale.LC_ALL, None),
     }
+
+
+def _hash_key(key: str, root: Path) -> str | None:
+    """The hash of a recorded fingerprint entry as it is now, or None when it is gone or cannot
+    be found from here (`{elsewhere}/...`)."""
+    if key.startswith("?"):  # a module the calls tried to import and could not
+        try:
+            found = importlib.util.find_spec(key[1:]) is not None
+        except (ImportError, ValueError):
+            found = False
+        return "present" if found else ABSENT
+    if key.startswith("{elsewhere}/"):
+        return None
+    if key.startswith("{python}/"):
+        candidates = [Path(sys.prefix).resolve() / key[len("{python}/"):]]
+    elif key.startswith("{import}/"):
+        candidates = [Path(e or ".").resolve() / key[len("{import}/"):] for e in sys.path]
+    else:
+        candidates = [root / key]
+    for path in candidates:
+        if key.endswith("/") and path.is_dir():
+            listing = "\n".join(sorted(e.name for e in path.iterdir()))
+            return hashlib.sha256(listing.encode()).hexdigest()
+        if not key.endswith("/") and path.is_file():
+            return _sha256_file(path)
+    return None
+
+
+def recheck(module, before: set[str], keys: list[str]) -> dict:
+    """The fingerprint as it is now, and the current hash of each recorded entry: modules the
+    calls imported lazily and data files they read are not imported again by loading the unit."""
+    fresh = fingerprint(module, before)
+    root = Path(module.__file__).resolve().parent
+    hashes = {key: fresh["files"][key] if key in fresh["files"] else _hash_key(key, root) for key in keys}
+    return {"fresh": fresh, "hashes": hashes, "module": module.__name__, "file": str(Path(module.__file__).resolve())}
 
 
 def _check_inputs(module, functions: dict, inputs: list[dict]) -> list[str]:
@@ -170,6 +206,8 @@ def handle(state: State, target: str, request) -> object:
         return {"module": module.__name__, "functions": functions, "skipped": skipped}
     if kind == "fingerprint":
         return fingerprint(state.module, state.before)
+    if kind == "recheck":
+        return recheck(state.module, state.before, request[1])
     raise RuntimeError(f"unknown request {kind!r}")
 
 
@@ -179,11 +217,18 @@ class Opened:
 
     active = False
     paths: set[str] = set()
+    imports: set[str] = set()  # modules the call tried to import that were not loaded yet
 
     @classmethod
     def hook(cls, event: str, args: tuple) -> None:
+        if cls.active and event == "import" and args and isinstance(args[0], str):
+            cls.imports.add(args[0])
         # Listing a folder is reading it too: a file added later changes the result.
         if cls.active and event in ("open", "os.listdir", "os.scandir") and args and isinstance(args[0], (str, bytes, os.PathLike)):
+            # The import system lists the folders on sys.path to find a module imported inside
+            # a call: that is not the call reading the folder.
+            if event != "open" and sys._getframe(1).f_code.co_filename.startswith("<frozen importlib"):
+                return
             path = os.fsdecode(args[0])
             if not path.endswith((".py", ".pyc")):
                 cls.paths.add(os.path.realpath(path))
@@ -197,7 +242,7 @@ def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
     kwargs = {k: decode_value(v) for k, v in kwargs_enc.items()}
     out = io.StringIO()
     line = {"fn": fn_name, "args": args_enc, "kwargs": kwargs_enc}
-    Opened.paths = set()
+    Opened.paths, Opened.imports = set(), set()
     try:
         with contextlib.redirect_stdout(out):
             Opened.active = True
@@ -219,6 +264,8 @@ def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
     except UnencodableValue as e:
         return {"dropped": f"left an argument record cannot hold: {e}"}
     line["_opened"] = sorted(Opened.paths)
+    # An import that failed is behavior too: adding that module later changes the result.
+    line["_absent"] = sorted(name for name in Opened.imports if name not in sys.modules)
     return line
 
 

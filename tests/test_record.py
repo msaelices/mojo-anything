@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from mojo_anything import generate
 from mojo_anything.cases import CASES_FILE, SIDECAR_FILE, read_recording
 from mojo_anything.record import RecordFailed, record
+from mojo_anything.verify import Stale, verify
 
 FIXTURES = Path(__file__).parent / "fixtures" / "textkit"
 FIXTURE = str(FIXTURES / "textkit.py")
@@ -284,6 +286,25 @@ def test_the_original_cannot_read_the_recorders_stdin(tmp_path):
 def test_lazy_imports_are_fingerprinted(tmp_path):
     _, rec = traps(tmp_path, "lazy")
     assert {"traps.py", "lazy_dep.py", "lazy_helper_marker.py"} <= set(rec.fingerprint["files"])
+
+
+def test_a_module_that_could_not_be_imported_and_appears_later_makes_the_recording_stale(tmp_path):
+    unit = tmp_path / "unit"
+    shutil.copytree(Path(TRAPS).parent, unit, ignore=shutil.ignore_patterns("__pycache__"))
+    target = str(unit / "traps.py")
+    record(target, tmp_path / "rec", functions=["maybe_fast"], count=3)
+    assert read_recording(tmp_path / "rec").fingerprint["files"]["?fastpath_optional"] == "absent"
+    verify(tmp_path / "rec", target)
+    (unit / "fastpath_optional.py").write_text("def g(x):\n    return x * 100\n")
+    with pytest.raises(Stale, match=r"\?fastpath_optional changed"):
+        verify(tmp_path / "rec", target)
+
+
+def test_the_import_system_listing_a_folder_is_not_the_call_reading_it(tmp_path):
+    report, rec = traps(tmp_path, "lazy_fresh", count=3)
+    assert "lazy_fresh" not in report.skipped
+    assert "lazy_dep.py" in rec.fingerprint["files"]
+    assert "./" not in rec.fingerprint["files"]
 
 
 def test_recording_holds_no_absolute_paths(tmp_path):

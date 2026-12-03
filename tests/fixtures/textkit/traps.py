@@ -78,6 +78,17 @@ def lazy(x: int) -> int:
     return lazy_dep.double(x)
 
 
+def lazy_fresh(x: int) -> int:
+    """Imports inside the call with the import system's folder cache cleared, so finding the
+    module lists the folder during the call."""
+    import importlib
+
+    importlib.invalidate_caches()
+    import lazy_dep
+
+    return lazy_dep.double(x)
+
+
 def selfref(x: int) -> list:
     a = []
     a.append(a)
@@ -200,3 +211,13 @@ def via_instance_method(x: int) -> str:
 
 def listing(x: int) -> int:
     return len(os.listdir(os.path.dirname(__file__))) * 0 + x
+
+
+def maybe_fast(x: int) -> int:
+    """Uses an optional module when there is one, as many libraries do."""
+    try:
+        import fastpath_optional
+
+        return fastpath_optional.g(x)
+    except ImportError:
+        return x + 1

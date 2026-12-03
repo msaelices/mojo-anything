@@ -37,16 +37,16 @@ compare it: the error message counts only when `settings.compare_messages` is tr
 not, the original is nondeterministic (pin the clock and random) or a case was altered, and the
 recording is refused.
 
-**What compares.** These rules are enforced by `diff` and `gate` (#8, #11), not by this module;
+**What compares.** These rules are enforced by `diff` and `gate` ([diff.md](diff.md), #11), not by this module;
 they are listed here so the format carries what they need.
 
 - The outcome kind, the value, `stdout` and the arguments after the call all compare.
 - An exception compares by `type`; its `message` only when the sidecar's
   `settings.compare_messages` is true.
 - A crash or timeout of the port never matches a recorded `err` or `ok`.
-- A recorded `crash` matches only a port crash with the same signal, and a recorded `timeout`
-  only a port timeout. A crash in a C original is undefined behavior: `diff` counts those cases
-  apart from the N/N it reports, so they never make a port look more correct than it is.
+- A recorded `timeout` matches only a port timeout. A recorded `crash` is undefined behavior:
+  `diff` counts those cases apart from the N/N it reports, so they never make a port look more
+  correct than it is. The full rules are in [diff.md](diff.md#what-matches).
 
 ## Values
 
