@@ -1,0 +1,403 @@
+"""`record`: run the original on generated edge cases and given inputs, and save what it did.
+
+    python -m mojo_anything.record <unit.py or module> --out <dir> [options]
+
+Recording runs the original's real code: work on a copy, and point anything with side effects
+at test resources.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import hashlib
+import json
+import multiprocessing
+import os
+import random
+import re
+import signal
+import socket
+import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from mojo_anything import _worker
+from mojo_anything.cases import Case, Recording, RecordingError, write_recording
+from mojo_anything.lock import unit_lock
+
+DEFAULT_CASES = 200
+DEFAULT_SEED = 0
+DEFAULT_TIMEOUT = 5.0
+DEFAULT_LOAD_TIMEOUT = 60.0
+MAX_TOLERANCE_WITHOUT_FLAG = 1e-6
+SECRET_NAME = re.compile(r"SECRET|TOKEN|PASSW|API_?KEY|PRIVATE|CREDENTIAL", re.IGNORECASE)
+
+
+class RecordFailed(Exception):
+    """`record` refuses to write a recording; the message says why and what to do."""
+
+
+@dataclass
+class Report:
+    cases: int = 0
+    per_fn: dict[str, Counter] = field(default_factory=lambda: defaultdict(Counter))
+    skipped: dict[str, str] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+
+    def text(self) -> str:
+        lines = [f"Recorded {self.cases} cases."]
+        for fn, counts in sorted(self.per_fn.items()):
+            parts = ", ".join(f"{counts[k]} {k}" for k in ("ok", "err", "timeout", "crash") if counts[k])
+            lines.append(f"  {fn}: {parts}")
+        for fn, reason in sorted(self.skipped.items()):
+            lines.append(f"  left out {fn}: {reason}")
+        lines.extend(f"warning: {w}" for w in self.warnings)
+        return "\n".join(lines)
+
+
+class Original:
+    """The original, running in a child process with a deadline per call.
+
+    Each process imports the unit under its own deadline (`load_timeout`) before any call, so a
+    slow import never eats into a call's time; a call that times out or crashes is recorded as
+    such and the next call gets a fresh process.
+    """
+
+    def __init__(self, target: str, timeout: float, load_timeout: float):
+        self.target, self.timeout, self.load_timeout = target, timeout, load_timeout
+        self.ctx = multiprocessing.get_context("spawn")
+        self.proc = self.conn = None
+
+    def _start(self):
+        parent, child = self.ctx.Pipe()
+        self.proc = self.ctx.Process(target=_worker.main, args=(child, self.target), daemon=True)
+        self.proc.start()
+        child.close()
+        self.conn = parent
+        status, answer = self._send(("load",), self.load_timeout)
+        if status != "ok":
+            detail = f"took longer than {self.load_timeout}s" if status == "timeout" else answer
+            raise RecordFailed(f"could not import {self.target}: {detail}")
+
+    def _stop(self):
+        if self.proc is not None:
+            self.proc.kill()
+            self.proc.join()
+        if self.conn is not None:
+            self.conn.close()
+        self.proc = self.conn = None
+
+    def _send(self, message, timeout: float) -> tuple[str, Any]:
+        self.conn.send(message)
+        if not self.conn.poll(timeout):
+            self._stop()
+            return "timeout", None
+        try:
+            return self.conn.recv()
+        except EOFError:
+            self.proc.join()
+            code = self.proc.exitcode
+            self._stop()
+            if code is not None and code < 0:
+                return "crash", signal.Signals(-code).name
+            return "crash", f"exit {code}"
+
+    def request(self, message, timeout: float | None = None) -> tuple[str, Any]:
+        """Send one request. Returns ("ok", answer), ("error", message) when the recorder itself
+        failed, ("timeout", None) or ("crash", signal or exit code)."""
+        if self.proc is None:
+            self._start()
+        return self._send(message, self.timeout if timeout is None else timeout)
+
+    def close(self):
+        self._stop()
+
+
+def _read_inputs(path: Path) -> list[dict]:
+    calls = []
+    for number, line in enumerate(path.read_text("utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError as e:
+            raise RecordFailed(f"{path}:{number}: not JSON: {e}") from None
+        shape = '{"fn": name, "args": [...], "kwargs": {...}}'
+        if type(data) is not dict or set(data) - {"fn", "args", "kwargs"}:
+            raise RecordFailed(f"{path}:{number}: each line is {shape}, with no other keys")
+        if type(data.get("fn")) is not str or type(data.get("args", [])) is not list or type(data.get("kwargs", {})) is not dict:
+            raise RecordFailed(f"{path}:{number}: each line is {shape}")
+        calls.append({"fn": data["fn"], "args": data.get("args", []), "kwargs": data.get("kwargs", {})})
+    return calls
+
+
+def _user() -> str:
+    try:
+        return getpass.getuser()
+    except Exception:  # noqa: BLE001 - no user name on this machine
+        return ""
+
+
+def _secrets() -> list[str]:
+    return [v for k, v in os.environ.items() if SECRET_NAME.search(k) and len(v) >= 8]
+
+
+def _strings(value: Any):
+    """Every str and bytes inside a decoded value, keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (bytes, bytearray)):
+        yield bytes(value).decode("utf-8", "replace")
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for v in value:
+            yield from _strings(v)
+
+
+def _case_strings(case: Case):
+    yield case.fn
+    yield case.stdout
+    for part in (case.args, case.kwargs, case.args_after, case.kwargs_after, case.ok, case.err):
+        yield from _strings(part)
+
+
+def _comparable(line: dict, compare_messages: bool) -> str:
+    """What two runs of the same call must agree on: what `diff` will compare."""
+    key = {k: v for k, v in line.items() if k not in ("src", "_opened")}
+    if "err" in key and not compare_messages:
+        key["err"] = {"type": key["err"]["type"]}
+    return json.dumps(key, sort_keys=True)
+
+
+def _run_pass(original: Original, calls: list[dict], order: list[int]) -> dict[int, list[dict]]:
+    """Run the calls in the given order (an index may repeat); return the case lines per index."""
+    lines: dict[int, list[dict]] = defaultdict(list)
+    for index in order:
+        lines[index].append(_run_one(original, calls[index]))
+    return lines
+
+
+def _run_one(original: Original, call: dict) -> dict:
+    status, answer = original.request(("call", call["fn"], call["args"], call["kwargs"]))
+    # A call that did not finish leaves no arguments to read back: `args_after` repeats the
+    # input and `diff` does not compare it for timeouts and crashes.
+    base = {"fn": call["fn"], "args": call["args"], "kwargs": call["kwargs"], "stdout": "",
+            "args_after": call["args"], "kwargs_after": call["kwargs"]}
+    if status == "timeout":
+        return {**base, "timeout": True}
+    if status == "crash":
+        return {**base, "crash": answer}
+    if status == "error":
+        raise RecordFailed(f"the recorder failed on {call['fn']}; this is a bug in mojo-anything, not behavior of the original:\n{answer}")
+    return answer
+
+
+def _require_named(functions: list[str] | None, skipped: dict[str, str]) -> None:
+    lost = {fn: skipped[fn] for fn in functions or [] if fn in skipped}
+    if lost:
+        raise RecordFailed("cannot record the functions asked for: " + "; ".join(f"{fn} {why}" for fn, why in lost.items()))
+
+
+def _fingerprint_of(original: Original) -> dict:
+    status, answer = original.request(("fingerprint",), original.load_timeout)
+    if status != "ok":
+        raise RecordFailed(f"could not fingerprint {original.target}: {status}: {answer}")
+    return answer
+
+
+def record(
+    target: str,
+    out: Path,
+    *,
+    functions: list[str] | None = None,
+    inputs: Path | None = None,
+    count: int = DEFAULT_CASES,
+    seed: int = DEFAULT_SEED,
+    timeout: float = DEFAULT_TIMEOUT,
+    load_timeout: float = DEFAULT_LOAD_TIMEOUT,
+    compare_messages: bool = False,
+    float_tolerance: float | None = None,
+    allow_large_tolerance: bool = False,
+    require_named: bool = True,
+) -> Report:
+    """Record the unit into `out`. Raises `RecordFailed` instead of writing a partial recording.
+
+    Every call runs twice, in two fresh processes, in opposite orders. A function whose results
+    differ between the runs depends on the clock, random, the environment or state left by
+    earlier calls; it is left out with that reason. A function named in `functions` that is left
+    out makes the recording fail, unless `require_named` is false.
+    """
+    if float_tolerance is not None:
+        if not (float_tolerance > 0):
+            raise RecordFailed("--float-tolerance must be positive")
+        if float_tolerance > MAX_TOLERANCE_WITHOUT_FLAG and not allow_large_tolerance:
+            raise RecordFailed(f"--float-tolerance above {MAX_TOLERANCE_WITHOUT_FLAG} hides real differences; pass --allow-large-tolerance only if the user decided so")
+    extra = _read_inputs(inputs) if inputs is not None else []
+    report = Report()
+    originals = [Original(target, timeout, load_timeout) for _ in range(3)]
+    try:
+        with unit_lock(out):
+            planner, first, second = originals
+            status, plan = planner.request(("plan", functions, count, seed, extra), load_timeout)
+            if status != "ok":
+                raise RecordFailed(f"could not plan {target}: {status}: {plan}")
+            fingerprint = _fingerprint_of(planner)
+            planner.close()
+            report.skipped = dict(plan["skipped"])
+            if plan["input_problems"]:
+                raise RecordFailed(f"{inputs}: " + "; ".join(plan["input_problems"]))
+            calls = [{"fn": fn, "args": a, "kwargs": k, "src": "generated"} for fn, items in plan["functions"].items() for a, k in items]
+            for call in extra:
+                if call["fn"] not in plan["functions"]:
+                    reason = plan["skipped"].get(call["fn"], "is not an exported function of the unit")
+                    raise RecordFailed(f"{inputs}: {call['fn']} {reason}")
+                calls.append({**call, "src": "inputs"})
+            _require_named(functions if require_named else None, report.skipped)
+            if not calls:
+                raise RecordFailed(f"nothing to record in {target}: " + ("; ".join(f"{k} {v}" for k, v in plan["skipped"].items()) or "no exported functions"))
+
+            # The second run shuffles the order and makes each call twice in a row, so state left
+            # by earlier calls shows up whether its effect depends on order, on count or on both.
+            order = list(range(len(calls)))
+            random.Random(seed).shuffle(order)
+            forward = _run_pass(first, calls, list(range(len(calls))))
+            again = _run_pass(second, calls, [i for i in order for _ in (0, 1)])
+            # Modules imported lazily, inside a call, are only known after the calls ran.
+            for original in (first, second):
+                fingerprint["files"].update(_fingerprint_of(original)["files"])
+            fingerprint["files"] = dict(sorted(fingerprint["files"].items()))
+
+            slow, changing = set(), set()
+            for i, runs in forward.items():
+                seen = {_comparable(line, compare_messages) for line in runs + again[i]}
+                if len(seen) > 1:
+                    timed_out = ["timeout" in line for line in runs + again[i]]
+                    (slow if any(timed_out) else changing).add(calls[i]["fn"])
+            for fn in sorted(slow):
+                report.skipped[fn] = f"finishes in some runs and times out in others: it takes close to --timeout ({timeout}s); raise it"
+            for fn in sorted(changing - slow):
+                report.skipped[fn] = ("gives different results when the same call runs again or after other calls: "
+                                      "it reads the clock, random, the environment or state left by earlier calls")
+            # Files the calls read: data next to the unit is fingerprinted (a change makes the
+            # recording stale); anything else outside Python means the function depends on the
+            # machine it runs on.
+            unit_root = Path(target).resolve().parent if Path(target).suffix == ".py" else None
+            python_dirs = [Path(p).resolve() for p in {sys.prefix, sys.base_prefix}]
+            reads_outside = {}
+            for i, runs in forward.items():
+                for path in sorted({p for line in runs + again[i] for p in line.get("_opened", [])}):
+                    p = Path(path)
+                    if unit_root is not None and p.is_relative_to(unit_root) and p.is_file():
+                        fingerprint["files"][str(p.relative_to(unit_root))] = hashlib.sha256(p.read_bytes()).hexdigest()
+                    elif unit_root is not None and p.is_relative_to(unit_root) and p.is_dir():
+                        listing = "\n".join(sorted(e.name for e in p.iterdir()))
+                        fingerprint["files"][(str(p.relative_to(unit_root)) or ".") + "/"] = hashlib.sha256(listing.encode()).hexdigest()
+                    elif not any(p.is_relative_to(d) for d in python_dirs):
+                        reads_outside.setdefault(calls[i]["fn"], path)
+            for fn, path in sorted(reads_outside.items()):
+                report.skipped[fn] = f"reads a file outside the unit's folder ({Path(path).name}): it depends on the machine"
+            fingerprint["files"] = dict(sorted(fingerprint["files"].items()))
+            unstable = sorted(slow | changing | set(reads_outside))
+            if any(c["src"] == "inputs" and c["fn"] in unstable for c in calls):
+                raise RecordFailed(f"{inputs}: " + ", ".join(sorted({c['fn'] for c in calls if c['src'] == 'inputs' and c['fn'] in unstable})) + " " + report.skipped[unstable[0]])
+
+            cases, dropped = [], []
+            for index, call in enumerate(calls):
+                if call["fn"] in unstable:
+                    continue
+                line = {k: v for k, v in forward[index][0].items() if k != "_opened"}
+                if "dropped" in line:
+                    dropped.append(f"{call['fn']}{tuple(call['args'])}: {line['dropped']}")
+                    continue
+                try:
+                    case = Case.from_json({**line, "src": call["src"]})
+                except RecordingError as e:
+                    dropped.append(f"{call['fn']}: {e}")
+                    continue
+                cases.append(case)
+                report.per_fn[case.fn][case.outcome()] += 1
+            expected = sum(1 for c in calls if c["fn"] not in unstable)
+            if dropped:
+                shown = "\n  ".join(dropped[:10]) + (f"\n  ... and {len(dropped) - 10} more" if len(dropped) > 10 else "")
+                raise RecordFailed(f"{len(dropped)} of {expected} calls could not be recorded; nothing was written:\n  {shown}")
+            if not cases:
+                raise RecordFailed(f"nothing left to record in {target}: " + "; ".join(f"{k} {v}" for k, v in report.skipped.items()))
+            if len(cases) != expected:
+                raise RecordFailed(f"recorded {len(cases)} of {expected} calls; nothing was written")
+
+            _require_named(functions if require_named else None, report.skipped)
+            for fn, counts in report.per_fn.items():
+                if counts["timeout"] == sum(counts.values()):
+                    raise RecordFailed(f"every call to {fn} timed out: the recording would hold no behavior. Raise --timeout, or check what it does on first use")
+
+            places = [p for p in (os.path.expanduser("~"), os.getcwd(), _user(), socket.gethostname()) if p and len(p) > 3]
+            if any(place in text for case in cases for text in _case_strings(case) for place in places):
+                raise RecordFailed("a recorded case contains your home or working directory, user name or host name: the function reads the environment; nothing was written")
+            secrets = _secrets()
+            if secrets and any(secret in text for case in cases for text in _case_strings(case) for secret in secrets):
+                raise RecordFailed("a recorded case contains the value of a secret-named environment variable; nothing was written. Unset it or record with test credentials")
+
+            for fn, counts in report.per_fn.items():
+                total = sum(counts.values())
+                if counts["err"] * 2 > total:
+                    report.warnings.append(f"{fn} raised in {counts['err']} of {total} cases: the generated inputs may have the wrong types; add type hints or real inputs with --inputs")
+                if counts["timeout"]:
+                    report.warnings.append(f"{fn} timed out in {counts['timeout']} cases (limit {timeout}s)")
+
+            target_path = Path(target)
+            unit = {
+                "language": "python",
+                "module": plan["module"],
+                "target": target_path.name if target_path.suffix == ".py" else target,
+                "functions": sorted(report.per_fn),
+                "skipped": report.skipped,
+                "generator": {"cases_per_function": count, "seed": seed},
+                "timeout": timeout,
+            }
+            settings = {"compare_messages": compare_messages, "float_tolerance": float_tolerance}
+            try:
+                write_recording(out, Recording(cases=cases, fingerprint=fingerprint, settings=settings, unit=unit))
+            except RecordingError as e:
+                raise RecordFailed(f"{e}; nothing was written") from None
+            report.cases = len(cases)
+    finally:
+        for original in originals:
+            original.close()
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m mojo_anything.record", description=__doc__.split("\n\n")[0])
+    parser.add_argument("target", help="the unit: a .py file or an importable module name")
+    parser.add_argument("--out", type=Path, required=True, help="directory for cases.jsonl and recording.json")
+    parser.add_argument("--fn", action="append", dest="functions", help="record only this function (repeatable)")
+    parser.add_argument("--inputs", type=Path, help='JSONL of extra calls: {"fn": name, "args": [...], "kwargs": {...}}, values encoded as in docs/cases-schema.md')
+    parser.add_argument("--cases", type=int, default=DEFAULT_CASES, help=f"generated cases per function (default {DEFAULT_CASES})")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help=f"seconds per call (default {DEFAULT_TIMEOUT})")
+    parser.add_argument("--load-timeout", type=float, default=DEFAULT_LOAD_TIMEOUT, help=f"seconds to import the unit (default {DEFAULT_LOAD_TIMEOUT})")
+    parser.add_argument("--messages", action="store_true", help="compare exception messages too, not only their types")
+    parser.add_argument("--float-tolerance", type=float, help="accepted relative float difference; decided by the user")
+    parser.add_argument("--allow-large-tolerance", action="store_true", help=f"allow --float-tolerance above {MAX_TOLERANCE_WITHOUT_FLAG}")
+    args = parser.parse_args(argv)
+    try:
+        report = record(
+            args.target, args.out, functions=args.functions, inputs=args.inputs, count=args.cases, seed=args.seed,
+            timeout=args.timeout, load_timeout=args.load_timeout, compare_messages=args.messages, float_tolerance=args.float_tolerance,
+            allow_large_tolerance=args.allow_large_tolerance,
+        )
+    except RecordFailed as e:
+        print(f"record failed: {e}", file=sys.stderr)
+        return 1
+    print(report.text())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

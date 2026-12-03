@@ -1,0 +1,332 @@
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from mojo_anything import generate
+from mojo_anything.cases import CASES_FILE, SIDECAR_FILE, read_recording
+from mojo_anything.record import RecordFailed, record
+
+FIXTURES = Path(__file__).parent / "fixtures" / "textkit"
+FIXTURE = str(FIXTURES / "textkit.py")
+TRAPS = str(FIXTURES / "traps.py")
+RECORDABLE = ["slugify", "add", "divide", "sort_in_place", "shout", "pick_separator"]
+
+
+def run(tmp_path, functions=RECORDABLE, **kw):
+    out = tmp_path / "rec"
+    report = record(FIXTURE, out, functions=functions, count=kw.pop("count", 40), **kw)
+    return report, read_recording(out)
+
+
+def cases_of(rec, fn):
+    return [c for c in rec.cases if c.fn == fn]
+
+
+def test_recording_is_deterministic(tmp_path):
+    run(tmp_path / "a")
+    run(tmp_path / "b")
+    assert (tmp_path / "a/rec" / CASES_FILE).read_bytes() == (tmp_path / "b/rec" / CASES_FILE).read_bytes()
+
+
+def test_a_different_seed_gives_different_cases(tmp_path):
+    run(tmp_path / "a", count=100)
+    run(tmp_path / "b", count=100, seed=1)
+    assert (tmp_path / "a/rec" / CASES_FILE).read_bytes() != (tmp_path / "b/rec" / CASES_FILE).read_bytes()
+
+
+def test_every_generated_call_is_recorded(tmp_path):
+    report, rec = run(tmp_path)
+    assert report.cases == len(rec.cases) == 40 * len(RECORDABLE)
+    assert {c.fn for c in rec.cases} == set(RECORDABLE)
+
+
+def test_mutation_is_recorded_in_args_after(tmp_path):
+    _, rec = run(tmp_path, functions=["sort_in_place"])
+    moved = [c for c in rec.cases if c.args != c.args_after]
+    assert moved, "no case recorded a mutation"
+    for c in moved:
+        assert c.args_after == [sorted(c.args[0])]
+
+
+def test_stdout_is_captured(tmp_path):
+    _, rec = run(tmp_path, functions=["shout"])
+    for c in rec.cases:
+        assert c.stdout == c.args[0].upper() + "\n"
+
+
+def test_exceptions_are_recorded_by_type(tmp_path):
+    _, rec = run(tmp_path, functions=["divide"])
+    errors = {c.err["type"] for c in cases_of(rec, "divide") if c.err}
+    assert "ZeroDivisionError" in errors
+
+
+def test_kwargs_and_defaults_are_exercised(tmp_path):
+    _, rec = run(tmp_path, functions=["slugify"])
+    slug = cases_of(rec, "slugify")
+    assert any("max_length" in c.kwargs for c in slug)
+    assert any("max_length" not in c.kwargs for c in slug)
+    assert any(len(c.args) == 1 for c in slug), "the default for sep was never used"
+    assert any(len(c.args) == 2 and "max_length" not in c.kwargs for c in slug), "max_length was never left out on its own"
+
+
+def test_unhinted_numbers_get_ints_too(tmp_path):
+    _, rec = run(tmp_path, functions=["add"])
+    types_seen = {type(a) for c in rec.cases for a in c.args}
+    assert {int, float} <= types_seen
+
+
+def test_unrecordable_functions_are_left_out_with_a_reason(tmp_path):
+    everything_but_failing = ["numbers", "total", "apply", "home", "now", "memo", "remember", "_private", "pick_separator", "add"]
+    report, rec = run(tmp_path, functions=everything_but_failing, require_named=False)
+    reasons = report.skipped
+    assert reasons["numbers"] == "is a generator"
+    assert reasons["total"] == "takes *values"
+    assert "callback" in reasons["apply"]
+    assert "environment" in reasons["home"]
+    assert "clock" in reasons["now"]
+    assert "module state" in reasons["memo"]
+    assert "mutable default" in reasons["remember"]
+    assert reasons["_private"] == "is not an exported function of the unit"
+    assert "_private" not in {c.fn for c in rec.cases}
+    assert "pick_separator" not in reasons, "a read-only module table must not block a function"
+
+
+def test_timeout_is_recorded_and_recording_continues(tmp_path):
+    _, rec = run(tmp_path, functions=["hang"], count=20, timeout=0.5)
+    hang = cases_of(rec, "hang")
+    assert any(c.timeout and c.args == [7] for c in hang)
+    assert any(c.has_ok for c in hang), "calls after a timeout must still be recorded"
+
+
+def test_unencodable_result_fails_and_writes_nothing(tmp_path):
+    with pytest.raises(RecordFailed, match="could not be recorded; nothing was written"):
+        record(FIXTURE, tmp_path / "rec", functions=["make_object"], count=5)
+    assert not (tmp_path / "rec" / CASES_FILE).exists()
+
+
+def test_failed_record_keeps_the_previous_recording(tmp_path):
+    out = tmp_path / "rec"
+    record(FIXTURE, out, functions=["add"], count=5)
+    before = (out / CASES_FILE).read_bytes()
+    with pytest.raises(RecordFailed):
+        record(FIXTURE, out, functions=["make_object"], count=5)
+    assert (out / CASES_FILE).read_bytes() == before
+
+
+def test_inputs_are_recorded(tmp_path):
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text(json.dumps({"fn": "slugify", "args": ["Real Title Here"], "kwargs": {"max_length": 4}}) + "\n")
+    _, rec = run(tmp_path, functions=["slugify"], inputs=inputs)
+    mine = [c for c in rec.cases if c.src == "inputs"]
+    assert len(mine) == 1 and mine[0].ok == "real"
+
+
+def test_inputs_for_unknown_function_fail(tmp_path):
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text(json.dumps({"fn": "numbers", "args": [3]}) + "\n")
+    with pytest.raises(RecordFailed, match="numbers is a generator"):
+        run(tmp_path, functions=["slugify", "numbers"], inputs=inputs, require_named=False)
+
+
+def test_fingerprint_covers_the_import_closure(tmp_path):
+    _, rec = run(tmp_path, functions=["slugify"])
+    assert set(rec.fingerprint["files"]) == {"textkit.py", "helpers.py"}
+    assert rec.fingerprint["python"] and rec.fingerprint["locale"]
+
+
+def test_secret_values_are_never_recorded(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_API_TOKEN", "hello-world")  # one of the generated strings
+    with pytest.raises(RecordFailed, match="secret"):
+        run(tmp_path, functions=["slugify"], count=64)
+
+
+def test_large_tolerance_needs_its_own_flag(tmp_path):
+    with pytest.raises(RecordFailed, match="allow-large-tolerance"):
+        run(tmp_path, functions=["add"], float_tolerance=1e-3)
+    _, rec = run(tmp_path, functions=["add"], float_tolerance=1e-3, allow_large_tolerance=True)
+    assert rec.settings["float_tolerance"] == 1e-3
+
+
+def test_mostly_raising_function_warns(tmp_path):
+    report, _ = run(tmp_path, functions=["parse_int", "add"])
+    assert any(w.startswith("parse_int raised in") for w in report.warnings)
+    assert not any(w.startswith("add raised") for w in report.warnings)
+
+
+def test_whole_unit_fails_when_one_function_cannot_be_recorded(tmp_path):
+    with pytest.raises(RecordFailed, match="make_object"):
+        record(FIXTURE, tmp_path / "all", count=3, timeout=0.5)
+
+
+# Type inference ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("def f(x):\n    return x * 2 + 1\n", "number"),
+        ("def f(x):\n    return int(x)\n", "unknown"),
+        ("def f(x):\n    return x.lower()\n", "unknown"),
+        ("def f(x):\n    return x * 'ab'\n", "unknown"),
+        ("def f(x):\n    return float(x) + 1\n", "unknown"),
+    ],
+)
+def test_inference_only_says_number_for_arithmetic(tmp_path, body, expected, monkeypatch):
+    path = tmp_path / "m.py"
+    path.write_text(body)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    import importlib
+    import inspect
+
+    mod = importlib.import_module("m")
+    importlib.reload(mod)
+    assert generate.infer_shape(mod.f, inspect.signature(mod.f).parameters["x"]) == expected
+
+
+# Traps found in review -----------------------------------------------------------------------
+
+
+def traps(tmp_path, *functions, **kw):
+    report = record(TRAPS, tmp_path / "traps", functions=list(functions), count=kw.pop("count", 12), **kw)
+    return report, read_recording(tmp_path / "traps")
+
+
+@pytest.mark.parametrize(
+    ("fn", "reason"),
+    [
+        ("home_via_name", "environment (environ)"),
+        ("env_via_helper", "environment (os.environ) (through _helper_env)"),
+        ("env_via_sibling", "environment (os.environ) (through home)"),
+        ("env_via_cached_helper", "environment (os.environ) (through _cached_home)"),
+        ("year", "clock or random (datetime.now)"),
+        ("today_text", "clock or random (date.today)"),
+        ("where", "environment (os.getcwd)"),
+        ("tilde", "environment (os.path.expanduser)"),
+        ("clock_via_name", "clock or random (time)"),
+        ("user_name", "machine or the user (getpass.getuser)"),
+        ("host", "machine or the user (platform.node)"),
+        ("uid", "environment (os.getuid)"),
+        ("computed_lookup", "computed name"),
+        ("via_static_method", "environment (os.environ) (through Cfg.user)"),
+        ("via_instance_method", "environment (os.environ) (through _Settings.lang)"),
+        ("outside", "reads a file outside the unit's folder"),
+        ("clock_via_helper", "--pin-clock is not available yet (through _helper_clock)"),
+    ],
+)
+def test_statically_detected_traps(tmp_path, fn, reason):
+    report, _ = record_leaving_out(tmp_path, fn, 12)
+    assert reason in report.skipped[fn]
+
+
+@pytest.mark.parametrize("fn", ["via_method", "via_count", "toggle"])
+@pytest.mark.parametrize("count", [12, 17])
+def test_order_or_time_dependent_functions_are_left_out_by_the_double_run(tmp_path, fn, count):
+    report, rec = record_leaving_out(tmp_path, fn, count)
+    assert "different results" in report.skipped[fn]
+    assert fn not in {c.fn for c in rec.cases}
+
+
+def record_leaving_out(tmp_path, fn, count):
+    """Record `fn` along with `same`, letting `fn` be left out (the CLI always refuses that)."""
+    report = record(TRAPS, tmp_path / "traps", functions=[fn, "same"], count=count, require_named=False)
+    return report, read_recording(tmp_path / "traps")
+
+
+def test_named_function_that_is_left_out_fails(tmp_path):
+    with pytest.raises(RecordFailed, match="cannot record the functions asked for: home_via_name reads the environment"):
+        traps(tmp_path, "home_via_name")
+
+
+def test_sleeping_is_not_reading_the_clock(tmp_path):
+    report, rec = traps(tmp_path, "naps", count=4)
+    assert report.per_fn["naps"]["ok"] == 4
+
+
+def test_call_close_to_the_timeout_gets_its_own_reason(tmp_path):
+    report = record(TRAPS, tmp_path / "t", functions=["slowish", "same"], count=4, timeout=0.4, require_named=False)
+    assert "close to --timeout" in report.skipped["slowish"]
+
+
+def test_function_that_always_times_out_fails(tmp_path):
+    with pytest.raises(RecordFailed, match="every call to warm timed out"):
+        traps(tmp_path, "warm", count=3, timeout=0.5)
+
+
+def test_recorder_failure_is_not_recorded_as_a_crash(tmp_path):
+    with pytest.raises(RecordFailed, match="bug in mojo-anything"):
+        traps(tmp_path, "selfref", count=2)
+
+
+def test_slow_import_has_its_own_deadline(tmp_path):
+    out = tmp_path / "slow"
+    report = record(str(FIXTURES / "slow_import.py"), out, count=3, timeout=1.0)
+    assert report.per_fn["f"]["ok"] == 3
+    with pytest.raises(RecordFailed, match="could not import"):
+        record(str(FIXTURES / "slow_import.py"), out, count=3, timeout=1.0, load_timeout=1.0)
+
+
+def test_the_original_cannot_read_the_recorders_stdin(tmp_path):
+    import subprocess
+    import sys
+
+    out = tmp_path / "stdin"
+    code = f"from mojo_anything.record import main; raise SystemExit(main([{TRAPS!r}, '--out', {str(out)!r}, '--fn', 'read_stdin', '--cases', '2']))"
+    subprocess.run([sys.executable, "-c", code], input=b"PARENT-STDIN-DATA", check=True, cwd=Path(__file__).parent.parent)
+    assert all(c.ok == b"" for c in read_recording(out).cases)
+
+
+def test_lazy_imports_are_fingerprinted(tmp_path):
+    _, rec = traps(tmp_path, "lazy")
+    assert {"traps.py", "lazy_dep.py", "lazy_helper_marker.py"} <= set(rec.fingerprint["files"])
+
+
+def test_recording_holds_no_absolute_paths(tmp_path):
+    run(tmp_path, functions=["slugify"])
+    text = (tmp_path / "rec" / SIDECAR_FILE).read_text()
+    assert str(Path.home()) not in text and str(Path(__file__).parent) not in text
+
+
+def test_escaped_secret_is_still_found(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_TOKEN", '"quoted"')
+    with pytest.raises(RecordFailed, match="secret"):
+        run(tmp_path, functions=["shout"], count=64)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {"fn": "add", "arg": [1, 2]},
+        {"fn": "slugify", "args": [], "kwargs": {"text": "x", "nope": 1}},
+        {"fn": "slugify", "args": ["x", "-", 3]},
+    ],
+)
+def test_bad_inputs_lines_are_refused(tmp_path, line):
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text(json.dumps(line) + "\n")
+    with pytest.raises(RecordFailed):
+        run(tmp_path, functions=["slugify", "add"], inputs=inputs)
+
+
+def test_parameters_of_the_same_type_sometimes_get_equal_values(tmp_path):
+    _, rec = traps(tmp_path, "same", count=64)
+    assert sum(1 for c in rec.cases if c.args[0] == c.args[1]) >= 4
+
+
+def test_unknown_parameters_reach_every_edge_int():
+    from mojo_anything.generate import EDGE_INTS, Generator, MIXED
+
+    gen = Generator(0)
+    seen = {gen.value("unknown", i, 0) for i in range(64) if MIXED[i % len(MIXED)] == "int"}
+    assert len(seen & set(EDGE_INTS)) >= 10
+
+
+def test_data_files_the_calls_read_are_fingerprinted(tmp_path):
+    _, rec = traps(tmp_path, "data", count=3)
+    assert "data.txt" in rec.fingerprint["files"]
+
+
+def test_folders_the_calls_list_are_fingerprinted(tmp_path):
+    _, rec = traps(tmp_path, "listing", count=3)
+    assert "./" in rec.fingerprint["files"]
