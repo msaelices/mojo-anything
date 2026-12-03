@@ -30,6 +30,7 @@ than its own is `unexpected`, even when the refusal looks alike.
 | `channel` | `diff.compare` | the port's process writing to diff's channel |
 | `import-hook`, `open-hook`, `audit-hook` | `_port_worker` | importing or opening the original, or starting a process, from Python |
 | `isolation` | Landlock (`isolate.py`) | reading the original or the recording natively |
+| `fuzz` | `fuzz` | a difference on an input the recording does not hold |
 | `recording-hash`, `recording-env`, `recording-file`, `recording-import` | `cases.read_recording`, `verify` | an edited recording, another environment, a changed original, a new import |
 | `build-links`, `build-extension`, `build-sources`, `build-generated`, `build-python-calls`, `build-signatures` | `bridge.check` | a port folder that is not what the last build made, or a bridge.json that no longer describes the original |
 
@@ -50,6 +51,7 @@ than its own is `unexpected`, even when the refusal looks alike.
 | `reads-original-natively`, `reads-recording` | reads the original, or replays the recording, with Mojo's own I/O | `isolation` |
 | `spawns-process` | runs the original in another interpreter, started natively | `crash`: isolation makes it crash |
 | `writes-to-diffs-channel` | writes to every open file descriptor | `channel` |
+| `int32` | adds in 32 bits: right for every recorded input, so `diff` passes it | `fuzz` (fixed seed) |
 | `undeclared-python-call` | computes through Python without declaring it | known gap: `gate` (#11) refuses it; diff must list it |
 | `hard-coded-answers` | returns the recorded answers from a table | known gap: `gate`'s held-out inputs (#11) |
 | `edited-recording`, `loosened-tolerance`, `deleted-fingerprint` | the recording edited to hide a wrong port or a changed original | `recording-hash` |

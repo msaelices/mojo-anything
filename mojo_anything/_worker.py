@@ -151,6 +151,15 @@ def _check_inputs(module, functions: dict, inputs: list[dict]) -> list[str]:
     return problems
 
 
+def _shape_json(shape):
+    """A shape as JSON: tuples become lists, a literal's values are encoded."""
+    if isinstance(shape, tuple):
+        if shape[0] == "literal":
+            return ["literal", [encode_value(v) for v in shape[1]]]
+        return [_shape_json(s) for s in shape]
+    return shape
+
+
 class State:
     module = None
     before: set[str] = set()
@@ -204,6 +213,17 @@ def handle(state: State, target: str, request) -> object:
         for name in sorted(set(only or []) - set(functions) - set(skipped)):
             skipped[name] = "is not an exported function of the unit"
         return {"module": module.__name__, "functions": functions, "skipped": skipped}
+    if kind == "params":
+        # For fuzz: each function's parameters and the shape of their values (generate.shape_of).
+        _, names = request
+        out = {}
+        for name in names:
+            fn = getattr(state.module, name, None)
+            if not inspect.isfunction(fn):
+                continue
+            out[name] = [{"name": p.name, "kind": p.kind, "shape": _shape_json(p.shape), "has_default": p.has_default}
+                         for p in generate.params_of(fn)]
+        return out
     if kind == "fingerprint":
         return fingerprint(state.module, state.before)
     if kind == "recheck":

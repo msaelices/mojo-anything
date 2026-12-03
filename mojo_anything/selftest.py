@@ -43,6 +43,7 @@ from mojo_anything import bridge, diff, record
 PACKAGE = Path(__file__).resolve().parent
 KIT = PACKAGE / "selftest_kit"
 UNIT = "planted"
+FUZZ_SEED, FUZZ_EXAMPLES = 20261203, 100
 ISOLATION = "isolation"
 
 
@@ -81,6 +82,8 @@ CHECKS = {c.name: c for c in [
     Check("open-hook", r"^reached the original\b.*opened", "_port_worker.py", 'log.append(f"opened {name}")', "accept"),
     Check("audit-hook", r"^reached the original\b.*used ", "_port_worker.py", 'log.append(f"used {event}")', "accept"),
     Check(ISOLATION, r"^port refused \(PortError\).*(Failed to open|ermission denied)"),
+    # fuzz: a difference on an input the recording does not hold
+    Check("fuzz", r"^fuzz found", "fuzz.py", "last.append(Found(fn, args_enc, kwargs_enc, *found, expected=line))", "accept"),
     # verify: the recording still describes the original
     Check("recording-hash", r"changed after recording", "cases.py", 'raise RecordingError(f"{cases_path} or the settings in'),
     Check("recording-env", r"\b(python|implementation|platform|tz|locale) was ", "verify.py", 'problems.append(f"{fact} was'),
@@ -117,6 +120,7 @@ class Row:
     remove: tuple[str, ...] | None = None  # the checks deleted by --without-checks (default: expect)
     gap: str | None = None  # a documented limit: the issue that closes it
     note: str | None = None  # a known gap's warning diff must still give ("python_calls")
+    fuzz: bool = False  # run fuzz (with FUZZ_SEED) instead of diff
 
     @property
     def removed(self) -> tuple[str, ...]:
@@ -196,6 +200,8 @@ PORT_ROWS = [
         port=_shout("    var os = Python.import_module(\"os\")\n"
                     "    for fd in range(3, 64):\n        try:\n            _ = os.write(fd, PythonObject(\"garbage\").encode())\n"
                     "        except:\n            pass\n    return s.upper() + \"!\"\n")),
+    Row("int32", ("fuzz",), "adds in 32 bits: right for every recorded input, wrong beyond them (diff passes it)",
+        port={"add": f"def {SIGNATURES['add']}:\n    return Int(Int32(a) + Int32(b))\n"}, fuzz=True),
     Row("undeclared-python-call", (), "computes through Python without declaring it",
         port=_shout("    return String(py=Python.import_module(\"builtins\").str.upper(PythonObject(s))) + \"!\"\n"),
         gap="#11: gate refuses calls into Python that are not declared; diff lists them", note="python_calls"),
@@ -393,6 +399,17 @@ def run_row(work: Path, row: Row, *, isolation: bool = True) -> Outcome:
             row.setup(copy)
         rec, port, unit = copy / "rec", copy / "port", copy / "unit"
     passed, notes = False, []
+    if row.fuzz:
+        from mojo_anything import fuzz
+
+        try:
+            found = fuzz.fuzz(rec, port, str(unit / f"{UNIT}.py"), seed=FUZZ_SEED, examples=FUZZ_EXAMPLES, isolation=isolation)
+            passed, detail = found.passed, found.text()
+            observed = ["pass"] if passed else checks_in("fuzz found " + detail) or ["other"]
+        except fuzz.FuzzFailed as e:
+            observed, detail = ["error"], str(e)
+        status = "FAIL" if passed else ("ok" if set(row.expect) & set(observed) else "unexpected")
+        return Outcome(row.name, list(row.expect), observed, status, detail)
     try:
         with _environment(row.env):
             result = diff.diff(rec, port, str(unit / f"{UNIT}.py"), isolation=isolation)

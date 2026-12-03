@@ -1,0 +1,179 @@
+"""fuzz: fresh inputs through the original and the port. Uses selftest's kit (a unit, its correct
+port, and rows of wrong ones); builds ports with mojo."""
+
+import json
+import shutil
+
+import pytest
+
+from mojo_anything import bridge, fuzz, record, selftest
+from mojo_anything.cases import BACKUP_SUFFIX, CASES_FILE, SIDECAR_FILE, read_recording
+from mojo_anything.diff import diff
+
+# Right for every recorded input (small ints), wrong once a sum leaves 32 bits.
+INT32 = selftest.Row("int32", ("value",), "adds in 32 bits",
+                     port={"add": f"def {selftest.SIGNATURES['add']}:\n    return Int(Int32(a) + Int32(b))\n"})
+SEED = 20261203
+
+
+@pytest.fixture(scope="module")
+def kit(tmp_path_factory):
+    work = tmp_path_factory.mktemp("fuzz")
+    selftest.prepare(work, [selftest.BY_NAME["correct"]])
+    out = work / "ports" / "int32"
+    out.mkdir(parents=True)
+    (out / "port.mojo").write_text(selftest.port_source(INT32, work))
+    bridge.new(str(work / "unit" / "planted.py"), out)
+    bridge.build(out)
+    return work
+
+
+@pytest.fixture
+def rec(kit, tmp_path):
+    shutil.copytree(kit / "rec", tmp_path / "rec")
+    return tmp_path / "rec"
+
+
+def _known_i64(rec):
+    # The port's Int is 64 bits: ints beyond are a known difference, so only the 32-bit bug shows.
+    (rec / "known-diffs.jsonl").write_text(json.dumps({"fn": "add", "condition": "int-beyond-i64", "reason": "64-bit ints"}) + "\n")
+
+
+def test_the_correct_port_differs_only_where_64_bits_overflow(kit, rec):
+    # The kit's port is right for every input but one kind: a sum beyond 64 bits wraps around,
+    # where Python's int does not. fuzz finds that, and nothing else.
+    _known_i64(rec)
+    result = fuzz.fuzz(rec, kit / "ports" / "correct", str(kit / "unit" / "planted.py"), seed=SEED, examples=60)
+    assert [(f.fn, f.channel) for f in result.found] == [("add", "ok")], result.text()
+    a, b = result.found[0].args
+    a, b = (int(v["$int"]) if isinstance(v, dict) else v for v in (a, b))
+    assert not -(2**63) <= a + b < 2**63
+    assert all(n > 0 for n in result.compared.values()) and set(result.compared) == {"add", "greet", "scale", "safe_div", "shout"}
+    assert result.text().startswith(f"fuzz: seed {SEED},")
+
+
+def test_a_port_wrong_only_beyond_the_recorded_inputs_is_caught_on_a_fixed_seed(kit, rec):
+    _known_i64(rec)
+    unit = str(kit / "unit" / "planted.py")
+    assert diff(rec, kit / "ports" / "int32", unit).passed  # the recording does not cover it
+    results = [fuzz.fuzz(rec, kit / "ports" / "int32", unit, seed=SEED, examples=100) for _ in range(2)]
+    for result in results:
+        assert [(f.fn, f.channel) for f in result.found] == [("add", "ok")], result.text()
+    first = results[0].found[0]
+    assert (first.args, first.kwargs) == (results[1].found[0].args, results[1].found[0].kwargs)  # same seed, same input
+    a, b = first.args
+    assert all(type(v) is int for v in (a, b))  # plain JSON ints: within 64 bits
+    assert not -(2**31) <= a + b < 2**31 and -(2**63) <= a + b < 2**63  # the 32-bit bug, not the 64-bit overflow
+    assert json.loads(results[0].text().split("inputs.jsonl: ")[1].splitlines()[0]) == {"fn": "add", "args": first.args, "kwargs": {}}
+
+
+def test_without_known_differences_each_kind_of_difference_is_reported(kit, rec):
+    result = fuzz.fuzz(rec, kit / "ports" / "int32", str(kit / "unit" / "planted.py"), seed=SEED, examples=100)
+    kinds = {fuzz._kind_of(f.channel) for f in result.found if f.fn == "add"}
+    assert kinds == {"ok", "port refused (PortCannotTake)"}, result.text()
+
+
+def test_append_adds_the_difference_to_the_recording_and_diff_then_replays_it(kit, rec):
+    _known_i64(rec)
+    unit = str(kit / "unit" / "planted.py")
+    before = len(read_recording(rec).cases)
+    result = fuzz.fuzz(rec, kit / "ports" / "int32", unit, seed=SEED, examples=100, append=True)
+    assert [f.appended for f in result.found] == [True]
+    cases = read_recording(rec).cases
+    assert len(cases) == before + 1 and cases[-1].src == "fuzz" and cases[-1].args == result.found[0].args
+    verdict = diff(rec, kit / "ports" / "int32", unit)
+    assert not verdict.passed and list(verdict.groups) == [("add", "ok")]
+    assert diff(rec, kit / "ports" / "correct", unit).passed
+    # Once in the recording, the same difference is not appended twice.
+    again = fuzz.fuzz(rec, kit / "ports" / "int32", unit, seed=SEED, examples=100, append=True)
+    assert [f.appended for f in again.found] == [False] and len(read_recording(rec).cases) == before + 1
+
+
+def test_an_interrupted_append_is_undone_before_fuzz_runs(kit, rec):
+    good = {name: (rec / name).read_bytes() for name in (CASES_FILE, SIDECAR_FILE)}
+    for name, data in good.items():
+        (rec / (name + BACKUP_SUFFIX)).write_bytes(data)
+    (rec / CASES_FILE).write_bytes(good[CASES_FILE] + b'{"fn": "add", "args": [1, 1], "kwargs": {}, "ok": 2, "stdout": "", "args_after": [1, 1], "kwargs_after": {}, "src": "fuzz"}\n')
+    result = fuzz.fuzz(rec, kit / "ports" / "correct", str(kit / "unit" / "planted.py"), seed=SEED, examples=5)
+    assert "undone" in result.warnings[0]
+    assert {name: (rec / name).read_bytes() for name in good} == good and not list(rec.glob("*" + BACKUP_SUFFIX))
+
+
+def test_a_failed_append_leaves_the_recording_as_it_was(kit, rec, monkeypatch):
+    _known_i64(rec)
+    good = {name: (rec / name).read_bytes() for name in (CASES_FILE, SIDECAR_FILE)}
+    real = fuzz.append_fuzz_cases
+
+    def interrupted(directory, cases):
+        from mojo_anything import cases as cases_module
+
+        original_write = cases_module._atomic_write
+        calls = []
+
+        def write(path, data):
+            calls.append(path)
+            if path.name == SIDECAR_FILE:
+                raise KeyboardInterrupt  # cases.jsonl replaced, recording.json not yet
+            original_write(path, data)
+
+        monkeypatch.setattr(cases_module, "_atomic_write", write)
+        try:
+            real(directory, cases)
+        finally:
+            monkeypatch.setattr(cases_module, "_atomic_write", original_write)
+
+    monkeypatch.setattr(fuzz, "append_fuzz_cases", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        fuzz.fuzz(rec, kit / "ports" / "int32", str(kit / "unit" / "planted.py"), seed=SEED, examples=100, append=True)
+    assert {name: (rec / name).read_bytes() for name in good} == good and not list(rec.glob("*" + BACKUP_SUFFIX))
+
+
+def test_comparing_nothing_is_a_failure(kit, rec, monkeypatch):
+    monkeypatch.setattr(fuzz, "_fuzz_function", lambda fn, *a, result, **k: (result.compared.setdefault(fn, 0), None)[1])
+    with pytest.raises(fuzz.FuzzFailed, match="no input was compared"):
+        fuzz.fuzz(rec, kit / "ports" / "correct", str(kit / "unit" / "planted.py"), seed=SEED, examples=5)
+
+
+def test_a_function_with_nothing_compared_fails_the_verdict():
+    result = fuzz.Result(seed=1, examples=5, compared={"add": 3, "greet": 0})
+    assert not result.passed and result.not_compared == ["greet"] and "greet: nothing compared" in result.text()
+
+
+def test_strategies_draw_only_what_the_signature_allows():
+    from hypothesis import given, settings
+
+    shapes = {"int": int, "float": float, "str": str, "bool": bool, "bytes": bytes}
+
+    def checker(shape, kind):
+        @settings(max_examples=50, database=None, deadline=None)
+        @given(fuzz.strategy(shape))
+        def check(value):
+            assert type(value) is kind
+
+        return check
+
+    for shape, kind in shapes.items():
+        checker(shape, kind)()
+
+    @settings(max_examples=50, database=None, deadline=None)
+    @given(fuzz.call_strategy([{"name": "xs", "kind": "positional", "shape": ["list", "float"], "has_default": False},
+                               {"name": "k", "kind": "positional", "shape": ["literal", [1, "a"]], "has_default": True},
+                               {"name": "flag", "kind": "keyword", "shape": "bool", "has_default": True}]))
+    def call(drawn):
+        args, kwargs = drawn
+        assert type(args[0]) is list and all(type(x) is float for x in args[0])
+        assert len(args) in (1, 2) and (len(args) == 1 or args[1] in (1, "a"))
+        assert set(kwargs) <= {"flag"}
+
+    call()
+
+
+def test_cli_prints_json_and_exits_by_verdict(kit, rec, capsys):
+    _known_i64(rec)
+    unit = str(kit / "unit" / "planted.py")
+    assert fuzz.main([str(rec), str(kit / "ports" / "correct"), "--target", unit, "--seed", str(SEED), "--examples", "20", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["verdict"] == "pass" and data["seed"] == SEED
+    assert fuzz.main([str(rec), str(kit / "ports" / "int32"), "--target", unit, "--seed", str(SEED), "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["found"][0]["fn"] == "add"
+    assert fuzz.main([str(rec), str(kit / "ports" / "correct"), "--target", unit, "--examples", "0", "--json"]) == 2

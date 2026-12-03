@@ -326,6 +326,28 @@ class Port(Original):
         return data[0], data[1]
 
 
+def run_on_port(port: Port, seq: int, fn: str, args: list, kwargs: dict) -> dict:
+    """One call on the port, as `compare` reads it: the answer, or {"timeout"}, {"crash"} or
+    {"channel"} when the port's process did something else than answer."""
+    try:
+        status, answer = port.request(("call", seq, fn, args, kwargs))
+    except RecordFailed as e:
+        raise DiffFailed(f"the port cannot be loaded: {e}") from None
+    if status == "ok":
+        problem = answer_problem(answer, seq)
+        if problem:
+            port.close()  # whatever else it wrote must not be read as the next answer
+            status, answer = "channel", problem
+    if status == "error":
+        # The worker failed outside the port's call; the port controls that process, so this is
+        # never taken as a pass, and never blamed only on mojo-anything.
+        status, answer = "channel", f"an error from its harness: {str(answer).splitlines()[0] if answer else ''}"
+        port.close()
+    if status == "channel":
+        return {"channel": answer}
+    return answer if status == "ok" else ({"timeout": True} if status == "timeout" else {"crash": answer})
+
+
 def denied_paths(unit_file: str, fingerprint: dict, recording_dir: Path) -> list[str]:
     """What the port may not read: the original's code (its file, the code files next to it its
     recording fingerprinted, all of a package unit), their cached bytecode, the version-control
@@ -435,6 +457,32 @@ def _call_text(case: Case) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
+def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bool, load_timeout: float):
+    """The checks before any case runs, shared with `fuzz`: isolation is available, the recording
+    verifies against the original, and the port folder is what bridge built, of the same unit.
+    Returns (verified, bridge.json's spec, the shim's path)."""
+    if isolation and not isolate.available():
+        raise DiffFailed("OS isolation of the port from the original (Linux Landlock) is not available here. "
+                         "--no-isolation runs it with only the in-process guard, which a port can work around; the verdict then says so")
+    recording_dir, port_dir = Path(recording_dir), Path(port_dir)
+    try:
+        verified = verify(recording_dir, target, load_timeout=load_timeout)
+    except Stale as e:
+        raise DiffFailed(f"the recording cannot be trusted: {e}") from None
+    if Path(verified.file).parent.is_relative_to(port_dir.resolve()):
+        raise DiffFailed(f"{verified.file} is inside the port folder {port_dir}: the port could read it; keep the port in its own folder")
+    if recording_dir.resolve().is_relative_to(port_dir.resolve()):
+        raise DiffFailed(f"the recording {recording_dir} is inside the port folder {port_dir}: keep them apart (bridge build hashes the port folder, and the port must not read the recording)")
+    why = bridge.check(port_dir, target, load_timeout=load_timeout)
+    if why:
+        raise DiffFailed(f"the port folder cannot be trusted: {why}")
+    spec = json.loads((port_dir / bridge.BRIDGE_FILE).read_text("utf-8"))
+    if spec["module"] != verified.module:
+        raise DiffFailed(f"{port_dir} is a port of {spec['module']}, the recording is of {verified.module}")
+    shim = port_dir / f"{bridge.shim_name(spec['module'])}.py"
+    return verified, spec, shim
+
+
 def diff(
     recording_dir: Path,
     port_dir: Path,
@@ -452,26 +500,9 @@ def diff(
     `isolation=False` runs the port without OS isolation from the original (only the in-process
     guard), and says so on the first line. `nonce` is echoed in the result, so a caller can tell
     the result of its own run from any other."""
-    if isolation and not isolate.available():
-        raise DiffFailed("OS isolation of the port from the original (Linux Landlock) is not available here. "
-                         "--no-isolation runs it with only the in-process guard, which a port can work around; the verdict then says so")
+    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout)
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
-    try:
-        verified = verify(recording_dir, target, load_timeout=load_timeout)
-    except Stale as e:
-        raise DiffFailed(f"the recording cannot be trusted: {e}") from None
     rec = verified.recording
-    if Path(verified.file).parent.is_relative_to(port_dir.resolve()):
-        raise DiffFailed(f"{verified.file} is inside the port folder {port_dir}: the port could read it; keep the port in its own folder")
-    if recording_dir.resolve().is_relative_to(port_dir.resolve()):
-        raise DiffFailed(f"the recording {recording_dir} is inside the port folder {port_dir}: keep them apart (bridge build hashes the port folder, and the port must not read the recording)")
-    why = bridge.check(port_dir, target, load_timeout=load_timeout)
-    if why:
-        raise DiffFailed(f"the port folder cannot be trusted: {why}")
-    spec = json.loads((port_dir / bridge.BRIDGE_FILE).read_text("utf-8"))
-    if spec["module"] != verified.module:
-        raise DiffFailed(f"{port_dir} is a port of {spec['module']}, the recording is of {verified.module}")
-    shim = port_dir / f"{bridge.shim_name(spec['module'])}.py"
 
     known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
     if known_diffs is not None and not known_diffs.is_file():
@@ -502,24 +533,7 @@ def diff(
                 got = {"missing": True}
                 found = (f"not in the port: {spec['skipped'].get(case.fn, 'bridge new did not include it')}", "", "")
             else:
-                try:
-                    status, answer = port.request(("call", seq, case.fn, expected["args"], expected["kwargs"]))
-                except RecordFailed as e:
-                    raise DiffFailed(f"the port cannot be loaded: {e}") from None
-                if status == "ok":
-                    problem = answer_problem(answer, seq)
-                    if problem:
-                        port.close()  # whatever else it wrote must not be read as the next answer
-                        status, answer = "channel", problem
-                if status == "error":
-                    # The worker failed outside the port's call; the port controls that process,
-                    # so this is never taken as a pass, and never blamed only on mojo-anything.
-                    status, answer = "channel", f"an error from its harness: {str(answer).splitlines()[0] if answer else ''}"
-                    port.close()
-                if status == "channel":
-                    got = {"channel": answer}
-                else:
-                    got = answer if status == "ok" else ({"timeout": True} if status == "timeout" else {"crash": answer})
+                got = run_on_port(port, seq, case.fn, expected["args"], expected["kwargs"])
                 found = compare(expected, got, compare_messages=rec.settings["compare_messages"], tolerance=rec.settings["float_tolerance"])
             answered.add(seq)
             if found is None:

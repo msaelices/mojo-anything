@@ -471,6 +471,30 @@ def append_fuzz_cases(directory: Path, cases: list[Case]) -> None:
         backup.unlink()
 
 
+def finish_interrupted_append(directory: Path) -> str | None:
+    """Undo or complete an `append_fuzz_cases` that was interrupted, from its `.bak` files.
+    When the current pair verifies, the append finished and the backups are removed; otherwise
+    the backups are put back. Returns what was done, or None when there was nothing to do."""
+    directory = Path(directory)
+    backups = [(p, p.with_name(p.name + BACKUP_SUFFIX)) for p in (directory / CASES_FILE, directory / SIDECAR_FILE)]
+    if not any(b.exists() for _, b in backups):
+        return None
+    try:
+        read_recording(directory)
+    except RecordingError:
+        if not all(b.exists() for _, b in backups):
+            raise RecordingError(f"{directory}: an interrupted append left only some of its backups: {RECORD_AGAIN}") from None
+        for path, backup in backups:
+            _atomic_write(path, backup.read_bytes())
+        for _, backup in backups:
+            backup.unlink()
+        read_recording(directory)
+        return "an interrupted append was undone: the recording is as before it"
+    for _, backup in backups:
+        backup.unlink(missing_ok=True)
+    return "an interrupted append had finished: its backups were removed"
+
+
 def read_recording(directory: Path) -> Recording:
     """Read and verify a recording. Every check that cannot run is an error, never a pass."""
     return _read(Path(directory))[0]
