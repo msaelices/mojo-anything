@@ -227,6 +227,9 @@ attempts = [
     ("remove", lambda: os.unlink({str(unit / 'data.txt')!r})),
     ("private", lambda: open({str(private / 'scratch.txt')!r}, "w").write("x")),
     ("tcp", connect),
+    ("unix_socket", lambda: socket.socket(socket.AF_UNIX)),
+    ("udp_socket", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM)),
+    ("devnull", lambda: open(os.devnull, "w").write("x")),
 ]
 for name, attempt in attempts:
     try:
@@ -239,7 +242,8 @@ for name, attempt in attempts:
     seen = dict(line.split() for line in run.stdout.splitlines())
     assert seen == {"open": "refused", "dir_fd": "refused", "program": "refused", "interpreter": "refused", "link": "refused",
                     "data": "reached", "write_unit": "refused", "write_data": "refused", "create": "refused", "remove": "refused",
-                    "private": "reached", "tcp": "refused"}, run.stderr
+                    "private": "reached", "tcp": "refused", "unix_socket": "refused", "udp_socket": "refused",
+                    "devnull": "reached"}, run.stderr
 
 
 def test_the_port_may_not_read_the_originals_code_its_bytecode_or_the_recording(tmp_path):
@@ -428,6 +432,18 @@ def test_a_dict_with_other_keys_and_bytes_that_are_not_utf8_are_differences():
     assert first_difference({"$dict": [[1, "a"]]}, {"1": "a"}, "ok", None) is not None
     got = line(ok=None, stdout="\\xff", stdout_not_utf8=True)
     assert compare(line(ok=None, stdout="\\xff"), got, compare_messages=False, tolerance=None)[2] == "the port wrote bytes that are not UTF-8"
+
+
+def test_a_port_folder_with_links_is_refused(kit, tmp_path):
+    root, _ = kit
+    port = tmp_path / "port"
+    shutil.copytree(root / "port", port)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (port / "helpers").symlink_to(outside)  # what a link points to is neither scanned nor hashed
+    assert "holds links (helpers)" in bridge.check(port)
+    with pytest.raises(bridge.BridgeFailed, match="holds links"):
+        bridge.build(port)
 
 
 def test_the_port_and_the_recording_must_live_apart(kit, tmp_path):

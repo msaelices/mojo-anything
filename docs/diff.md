@@ -49,7 +49,9 @@ it:
    files next to it that the recording fingerprinted (the helpers it imports), all of a package
    unit, their cached bytecode, the version-control folders above it (`.git` holds copies), and
    the recording's folder. It cannot start any program (no second interpreter, no `git show`),
-   write outside a private temporary folder (`TMPDIR` points there), or open TCP connections.
+   write outside a private temporary folder (`TMPDIR` points there; `/dev/null` too), open TCP
+   connections, signal processes outside, or create any socket (a seccomp filter: a Unix socket
+   could reach a desktop service, such as the session bus, that starts programs for it).
    Everything else stays readable, data files next to the original included. This is the
    barrier: it does not depend on what the port's code looks like. Where Landlock is not
    available (macOS, old kernels), diff fails unless run with `--no-isolation`, which the
@@ -73,7 +75,10 @@ it:
 What isolation does not cover: copies of the original's code outside its folder and history
 (an agent can copy it into the port folder before `bridge build`, or anywhere else), and the
 modules the original imports from outside its folder, which are dependencies a port may also
-call. Running such a copy needs Python or a way out to native code, which layer 3 lists.
+call. Running such a copy needs Python or a way out to native code, which layer 3 lists; `bridge`
+refuses links in the port folder, whose targets would be neither scanned nor hashed. Mojo
+packages installed in the environment are not scanned: they are the environment's, like the
+compiler.
 
 ## What matches
 

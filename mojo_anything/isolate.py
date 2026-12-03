@@ -5,8 +5,12 @@ it starts, for good:
 
 - **Read** everything except the paths in `denied` (files, or whole folders).
 - **Execute** nothing: no program can be started (so no other interpreter, no `git show`).
-- **Write**, create or remove files only under `writable` and `/dev`.
-- **Connect** or bind no TCP socket (Landlock ABI 4 and later).
+- **Write**, create or remove files only under `writable` (and write `/dev/null`).
+- **Connect** or bind no TCP socket (Landlock ABI 4 and later), reach no abstract Unix socket
+  and signal no process outside (ABI 6 and later).
+- **Create no socket** of any kind (a seccomp filter): a Unix socket could reach a service
+  outside the sandbox (the session bus, a window manager) that starts programs. System calls of
+  another architecture are refused too.
 
 Landlock rules grant access by folder or file, so the folders on the way to a denied path are
 expanded: each of their entries is granted on its own, except the denied ones. Entries created in
@@ -35,6 +39,7 @@ REMOVE_DIR, REMOVE_FILE, MAKE_CHAR, MAKE_DIR, MAKE_REG = 1 << 4, 1 << 5, 1 << 6,
 MAKE_SOCK, MAKE_FIFO, MAKE_BLOCK, MAKE_SYM = 1 << 9, 1 << 10, 1 << 11, 1 << 12
 TRUNCATE = 1 << 14  # ABI 3
 NET_BIND_TCP, NET_CONNECT_TCP = 1 << 0, 1 << 1  # ABI 4
+SCOPE_ABSTRACT_UNIX_SOCKET, SCOPE_SIGNAL = 1 << 0, 1 << 1  # ABI 6
 
 READ = READ_FILE | READ_DIR
 WRITE = WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_CHAR | MAKE_DIR | MAKE_REG | MAKE_SOCK | MAKE_FIFO | MAKE_BLOCK | MAKE_SYM
@@ -112,7 +117,7 @@ def plan(denied: list[str], writable: list[str], handled: int) -> list[tuple[str
         walk("/")
     else:
         rules.append(("/", READ))
-    rules.append(("/dev", READ | WRITE_FILE | (TRUNCATE & handled)))
+    rules.append(("/dev/null", READ_FILE | WRITE_FILE | (TRUNCATE & handled)))
     rules.extend((w, READ | (WRITE & handled) | (TRUNCATE & handled)) for w in writable)
     return rules
 
@@ -125,8 +130,14 @@ def restrict(denied: list[str], writable: list[str]) -> int:
         raise IsolationError("Landlock is not available on this system")
     handled = EXECUTE | READ | WRITE | (TRUNCATE if version >= 3 else 0)
     net = NET_BIND_TCP | NET_CONNECT_TCP if version >= 4 else 0
+    scoped = SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL if version >= 6 else 0
     libc = _libc()
-    attr = struct.pack("=QQ", handled, net) if net else struct.pack("=Q", handled)
+    if scoped:
+        attr = struct.pack("=QQQ", handled, net, scoped)
+    elif net:
+        attr = struct.pack("=QQ", handled, net)
+    else:
+        attr = struct.pack("=Q", handled)
     ruleset = libc.syscall(_CREATE_RULESET, ctypes.c_char_p(attr), ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
     if ruleset < 0:
         raise IsolationError(ctypes.get_errno(), f"landlock_create_ruleset: {os.strerror(ctypes.get_errno())}")
@@ -151,4 +162,42 @@ def restrict(denied: list[str], writable: list[str]) -> int:
             raise IsolationError(ctypes.get_errno(), f"landlock_restrict_self: {os.strerror(ctypes.get_errno())}")
     finally:
         os.close(ruleset)
+    _deny_sockets(libc)
     return len(rules)
+
+
+# seccomp: refuse socket() (and any system call of another architecture) with EACCES.
+_PR_SET_SECCOMP, _SECCOMP_MODE_FILTER = 22, 2
+_RET_ALLOW, _RET_EACCES = 0x7FFF0000, 0x00050000 | 13
+_ARCHES = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198)}  # audit arch, socket's number
+_X32_BIT = 0x40000000
+
+
+class _SockFilter(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8), ("jf", ctypes.c_uint8), ("k", ctypes.c_uint32)]
+
+
+class _SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(_SockFilter))]
+
+
+def _deny_sockets(libc) -> None:
+    machine = os.uname().machine
+    if machine not in _ARCHES:
+        raise IsolationError(f"cannot filter system calls on {machine}")
+    arch, socket_nr = _ARCHES[machine]
+    ld_w_abs, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06
+    program = [
+        (ld_w_abs, 0, 0, 4),  # arch
+        (jeq, 1, 0, arch),
+        (ret, 0, 0, _RET_EACCES),  # another architecture's system calls
+        (ld_w_abs, 0, 0, 0),  # number
+        (jge, 2, 0, _X32_BIT) if machine == "x86_64" else (jge, 2, 0, 0xFFFFFFFF),
+        (jeq, 1, 0, socket_nr),
+        (ret, 0, 0, _RET_ALLOW),
+        (ret, 0, 0, _RET_EACCES),
+    ]
+    filters = (_SockFilter * len(program))(*[_SockFilter(*f) for f in program])
+    prog = _SockFprog(len(program), filters)
+    if libc.prctl(_PR_SET_SECCOMP, _SECCOMP_MODE_FILTER, ctypes.byref(prog), 0, 0) < 0:
+        raise IsolationError(ctypes.get_errno(), f"seccomp: {os.strerror(ctypes.get_errno())}")

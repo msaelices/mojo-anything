@@ -27,6 +27,7 @@ import ast
 import hashlib
 import json
 import keyword
+import os
 import re
 import subprocess
 import sys
@@ -413,6 +414,15 @@ def refresh(out: Path) -> list[str]:
 # ---------------------------------------------------------------------------------------------
 
 
+def symlinks(out: Path) -> list[str]:
+    """Links in the port folder. Refused: what they point to is neither scanned nor hashed, so a
+    linked folder could bring in any code."""
+    found = []
+    for folder, dirs, files in os.walk(out, followlinks=False):
+        found.extend(str((Path(folder) / n).relative_to(out)) for n in dirs + files if (Path(folder) / n).is_symlink())
+    return sorted(found)
+
+
 def sources(out: Path, extension: str | None = None) -> dict[str, str]:
     """Every file in the folder except the build's own outputs, by content: the port and its
     helpers, precompiled packages, the bindings, the shim, bridge.json."""
@@ -449,6 +459,9 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
     """Refresh, then compile the extension. Returns build.json's content."""
     out = Path(out)
     with unit_lock(out):
+        links = symlinks(out)
+        if links:
+            raise BridgeFailed(f"{out} holds links ({', '.join(links)}): keep the port's own files in its folder, not links to them")
         warnings = _refresh(out)
         spec = json.loads((out / BRIDGE_FILE).read_text("utf-8"))
         ext = ext_name(spec["module"])
@@ -494,6 +507,9 @@ def check(out: Path, target: str | None = None, *, load_timeout: float = 60.0) -
         return "not built: run bridge build"
     except (json.JSONDecodeError, UnicodeDecodeError):
         return f"{BUILD_FILE} is not readable: run bridge build"
+    links = symlinks(out)
+    if links:
+        return f"holds links ({', '.join(links)}), which are neither scanned nor hashed; keep the port's own files in its folder"
     so = out / info["extension"]
     if not so.is_file() or _sha256(so) != info["extension_sha256"]:
         return f"{info['extension']} is missing or was not made by the last bridge build"

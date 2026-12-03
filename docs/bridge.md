@@ -27,6 +27,8 @@ pixi run python -m mojo_anything.bridge check ports/unit --target path/to/unit.p
 
 `check` (and `bridge.check(dir, target)`, which `diff` and `gate` run) refuses a folder when:
 
+- the folder holds a link (to a file or a folder): what it points to would be neither scanned
+  nor hashed, so `build` refuses it too;
 - the extension is not the one the last build made, or any file in the folder was added,
   removed or changed since: the port, helper `.mojo` files, precompiled packages, the shim,
   `bridge.json`;
