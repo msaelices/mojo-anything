@@ -34,3 +34,7 @@ def test_unrecordable_arguments():
     for weird in (len, io.StringIO("x"), loop, object()):
         with pytest.raises(Exception):
             add(weird, 1)
+
+
+def test_through_a_conftest_fixture(divider):
+    assert divider(9, 3) == 3.0

@@ -335,6 +335,8 @@ def test_folders_the_calls_list_are_fingerprinted(tmp_path):
 # --from-tests ---------------------------------------------------------------------------------
 
 SUITE = str(FIXTURES.parent / "suite" / "test_textkit.py")
+MATH_SUITE = str(FIXTURES.parent / "suite" / "test_mathkit.py")
+MATHKIT = str(FIXTURES / "mathkit.py")
 
 
 def from_tests(tmp_path, *pytest_args, **kw):
@@ -365,9 +367,9 @@ def test_calls_that_cannot_be_recorded_are_counted_by_reason(tmp_path):
     report, _ = from_tests(tmp_path)
     skipped = report.tests["skipped"]
     assert skipped == {
-        "a function or other callable (a callback)": 1,
+        "a callable (a callback or a mock)": 1,
         "an open file": 1,
-        "an argument that contains itself (a cycle)": 1,
+        "an argument nested too deeply or containing itself": 1,
         "a value of type object": 1,
     }
     assert "not recorded: 1 calls with an open file" in report.text()
@@ -400,6 +402,7 @@ def test_the_original_is_left_untouched(tmp_path):
     def tree():
         return {str(p.relative_to(project)): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None for p in project.rglob("*")}
 
+    (project / "pytest.ini").write_text("[pytest]\n")  # the project's own root, as in real use
     before = tree()
     record(str(project / "textkit" / "textkit.py"), tmp_path / "rec", functions=["add"], count=3, from_tests=[str(project / "suite")])
     assert tree() == before
@@ -423,3 +426,67 @@ def test_failing_tests_warn(tmp_path):
 def test_cases_zero_needs_another_source(tmp_path):
     with pytest.raises(RecordFailed, match="--cases must be positive"):
         record(FIXTURE, tmp_path / "rec", functions=["add"], count=0)
+
+
+def test_a_name_bound_in_a_conftest_is_seen(tmp_path):
+    _, rec = from_tests(tmp_path, functions=["divide"])
+    assert any(c.args == [9, 3] and c.src == "tests" for c in rec.cases)
+
+
+def test_recursion_is_unchanged_and_only_the_tests_calls_are_kept(tmp_path):
+    report = record(MATHKIT, tmp_path / "rec", functions=["depth", "fib"], count=0, from_tests=[MATH_SUITE])
+    assert not any("tests fail" in w for w in report.warnings), report.warnings
+    rec = read_recording(tmp_path / "rec")
+    assert sorted((c.fn, c.args[0]) for c in rec.cases) == [("depth", 700), ("fib", 10)]
+
+
+def test_the_sample_does_not_depend_on_hash_randomization(tmp_path):
+    def sample(name):
+        record(MATHKIT, tmp_path / name, functions=["ident"], count=0, test_calls=20, from_tests=[MATH_SUITE])
+        return (tmp_path / name / CASES_FILE).read_bytes()
+
+    assert sample("a") == sample("b") == sample("c")
+
+
+def test_the_unit_imported_twice_fails(tmp_path):
+    with pytest.raises(RecordFailed, match="also import the unit as pkg_textkit"):
+        from_tests(tmp_path, str(FIXTURES.parent / "suite" / "check_copy.py"), functions=["add"])
+
+
+def test_a_function_the_tests_never_call_is_left_out_and_named_ones_fail(tmp_path):
+    report, rec = from_tests(tmp_path, SUITE, functions=["divide", "shout"], require_named=False)
+    assert "no generated, test or input call" in report.skipped["shout"]
+    with pytest.raises(RecordFailed, match="shout has no cases"):
+        from_tests(tmp_path / "named", SUITE, functions=["divide", "shout"])
+
+
+def test_a_timed_out_test_run_leaves_nothing_running(tmp_path):
+    import subprocess
+
+    with pytest.raises(RecordFailed, match="longer than 3"):
+        from_tests(tmp_path, str(FIXTURES.parent / "suite" / "check_hang.py"), functions=["add"], tests_timeout=3)
+    import time
+
+    # Killed processes take a moment to be reaped by init.
+    deadline = time.monotonic() + 5
+    while subprocess.run(["pgrep", "-f", "^sleep 31.5$"], capture_output=True).returncode == 0:
+        assert time.monotonic() < deadline, "the process the tests started is still running"
+        time.sleep(0.1)
+
+
+def test_the_cli_takes_pytest_options_and_stores_portable_paths(tmp_path):
+    import subprocess
+    import sys
+
+    out = tmp_path / "cli"
+    root = Path(__file__).parent.parent
+    suite = Path(SUITE).relative_to(root)
+    run = subprocess.run(
+        [sys.executable, "-m", "mojo_anything.record", FIXTURE, "--out", str(out), "--fn", "slugify", "--cases", "0",
+         "--from-tests", f"{suite} -k test_slugify"],
+        cwd=root, capture_output=True, text=True,
+    )
+    assert run.returncode == 0, run.stderr
+    rec = read_recording(out)
+    assert {c.fn for c in rec.cases} == {"slugify"}
+    assert rec.unit["from_tests"]["command"] == [str(suite), "-k", "test_slugify"]

@@ -1,33 +1,34 @@
 """A pytest plugin that captures the calls a test suite makes to the unit: `record --from-tests`.
 
-Loaded into the test run with `-p mojo_anything._capture`; never imported by the parent's logic.
-It replaces the unit's public functions with wrappers before the tests are collected, so both
-`import unit` and `from unit import f` get the wrapper. A wrapper writes down the arguments as
-they were before the call and then calls the original, untouched: it never changes what the
-test sees. Only the arguments are kept; `record` runs them again on the original in a fresh
-process, so fixtures and mocks of the test run never leak into the recording.
+Loaded into the test run with `-p mojo_anything._capture`; never imported by the parent. When it
+is imported (before any conftest or test module) it replaces the unit's public functions with
+wrappers, so both `import unit` and `from unit import f` get the wrapper. A wrapper writes down
+the arguments of an outermost call into the unit as they were before the call, then calls the
+original. Calls the unit makes to itself (recursion, one public function calling another) are not
+captured, and the recursion limit is raised by the frames the wrapper adds, so a test sees the
+same results as without the plugin.
 
-Configured by environment variables (`MOJO_ANYTHING_CAPTURE_*`); writes one JSON file when the
-run ends.
+Only the arguments are kept; `record` runs them again on the original in a fresh process, so
+fixtures and mocks of the test run never leak into the recording. Configured by environment
+variables (see `_capture_env`); writes one JSON file when the run ends.
 """
 
 from __future__ import annotations
 
 import functools
+import hashlib
 import inspect
 import io
 import json
 import os
 import random
+import sys
+import threading
 from collections import Counter, defaultdict
 
 from mojo_anything import _worker
+from mojo_anything._capture_env import ENV_LIMIT, ENV_OUT, ENV_SEED, ENV_TARGET
 from mojo_anything.cases import UnencodableValue, encode_value
-
-ENV_TARGET = "MOJO_ANYTHING_CAPTURE_TARGET"
-ENV_OUT = "MOJO_ANYTHING_CAPTURE_OUT"
-ENV_LIMIT = "MOJO_ANYTHING_CAPTURE_LIMIT"
-ENV_SEED = "MOJO_ANYTHING_CAPTURE_SEED"
 
 
 class Capture:
@@ -36,35 +37,41 @@ class Capture:
     def __init__(self, limit: int, seed: int):
         self.limit = limit
         self.rng = random.Random(seed)
+        self.lock = threading.Lock()
         self.kept: dict[str, list[dict]] = defaultdict(list)
         self.distinct: Counter = Counter()  # distinct calls seen per function
-        self.calls: Counter = Counter()  # every call seen per function
+        self.calls: Counter = Counter()  # every outermost call seen per function
         self.skipped: Counter = Counter()  # reason -> calls that could not be written down
-        self.known: set[str] = set()
+        self.known: set[bytes] = set()  # digests of the distinct calls
         self.error: str | None = None
+        self.module = None
 
     def add(self, fn: str, args: tuple, kwargs: dict) -> None:
-        self.calls[fn] += 1
         try:
             line = {"fn": fn, "args": [encode_value(a) for a in args], "kwargs": {k: encode_value(v) for k, v in kwargs.items()}}
         except UnencodableValue:
-            self.skipped[_why_unencodable(list(args) + list(kwargs.values()))] += 1
-            return
+            reason = _why_unencodable(list(args) + list(kwargs.values()))
         except RecursionError:
-            self.skipped["an argument that contains itself (a cycle)"] += 1
-            return
-        key = json.dumps(line, sort_keys=True)
-        if key in self.known:
-            return
-        self.known.add(key)
-        self.distinct[fn] += 1
-        kept = self.kept[fn]
-        if len(kept) < self.limit:
-            kept.append(line)
+            reason = "an argument nested too deeply or containing itself"
         else:
-            j = self.rng.randrange(self.distinct[fn])
-            if j < self.limit:
-                kept[j] = line
+            reason = None
+        with self.lock:
+            self.calls[fn] += 1
+            if reason is not None:
+                self.skipped[reason] += 1
+                return
+            key = hashlib.sha256(json.dumps(line, sort_keys=True).encode()).digest()
+            if key in self.known:
+                return
+            self.known.add(key)
+            self.distinct[fn] += 1
+            kept = self.kept[fn]
+            if len(kept) < self.limit:
+                kept.append(line)
+            else:
+                j = self.rng.randrange(self.distinct[fn])
+                if j < self.limit:
+                    kept[j] = line
 
     def result(self) -> dict:
         return {
@@ -85,21 +92,34 @@ def _why_unencodable(values: list) -> str:
             if isinstance(value, io.IOBase):
                 return "an open file"
             if callable(value):
-                return "a function or other callable (a callback)"
+                return "a callable (a callback or a mock)"
             return f"a value of type {type(value).__qualname__}"
         except RecursionError:
-            return "an argument that contains itself (a cycle)"
+            return "an argument nested too deeply or containing itself"
     return "a value record cannot hold"
+
+
+_inside = threading.local()
 
 
 def _wrap(capture: Capture, name: str, fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        if getattr(_inside, "depth", 0):
+            return fn(*args, **kwargs)  # the unit calling itself: not a test's call
         try:
             capture.add(name, args, kwargs)
         except Exception as e:  # noqa: BLE001 - capturing must never change what the test sees
             capture.error = capture.error or f"capturing a call to {name} failed: {type(e).__name__}: {e}"
-        return fn(*args, **kwargs)
+        # Each recursive call now goes through one extra frame (this wrapper): allow for it.
+        limit = sys.getrecursionlimit()
+        sys.setrecursionlimit(limit * 2)
+        _inside.depth = 1
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _inside.depth = 0
+            sys.setrecursionlimit(limit)
 
     return wrapper
 
@@ -110,6 +130,7 @@ def _install(capture: Capture, target: str) -> None:
         if name.startswith("_") or not inspect.isfunction(fn) or fn.__module__ != module.__name__:
             continue
         setattr(module, name, _wrap(capture, name, fn))
+    capture.module = module
 
 
 def _try_install() -> str | None:
@@ -119,6 +140,16 @@ def _try_install() -> str | None:
     except Exception as e:  # noqa: BLE001 - reported in the result, and record fails
         return f"could not import {os.environ[ENV_TARGET]} in the test run: {type(e).__name__}: {e}"
     return None
+
+
+def _other_copies(module) -> list[str]:
+    """Names under which the tests imported the unit's file again, as a separate module whose
+    functions the wrappers do not see."""
+    path = os.path.realpath(module.__file__)
+    return sorted(
+        name for name, other in list(sys.modules.items())
+        if other is not module and getattr(other, "__file__", None) and os.path.realpath(other.__file__) == path
+    )
 
 
 _capture = Capture(int(os.environ.get(ENV_LIMIT, "500")), int(os.environ.get(ENV_SEED, "0")))
@@ -135,7 +166,14 @@ def pytest_configure(config):
 
 def pytest_unconfigure(config):
     _capture.error = _capture.error or _failed
+    if _capture.error is None and _capture.module is not None:
+        copies = _other_copies(_capture.module)
+        if copies:
+            _capture.error = (f"the tests also import the unit as {', '.join(copies)}: calls through that name are not seen. "
+                              f"Record the unit under the name the tests use")
     out = os.environ.get(ENV_OUT)
     if out:
-        with open(out, "w", encoding="utf-8") as f:
+        partial = out + ".partial"
+        with open(partial, "w", encoding="utf-8") as f:
             json.dump(_capture.result(), f)
+        os.replace(partial, out)
