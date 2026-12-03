@@ -20,7 +20,8 @@ from mojo_anything.cases import decode_value
 MAX_LOOPS = 1 << 20
 
 
-CHUNK_BYTES = 64 << 20  # fresh argument copies prepared at once, at most
+CHUNK_BYTES = 64 << 20  # fresh argument copies prepared at once, at most, measured pickled
+PREP_BUDGET = 2.0  # seconds preparing one sample's fresh copies may take: calibration stops there
 
 
 def pin(cpu: int | None) -> int | None:
@@ -57,46 +58,75 @@ def _decoded(cases: list) -> list:
     return [([decode_value(a) for a in args], {k: decode_value(v) for k, v in kwargs.items()}) for args, kwargs in cases]
 
 
+def queued_ns() -> int:
+    """Nanoseconds this process's threads have spent ready to run but waiting for a CPU
+    (/proc/self/task/*/schedstat, second field); 0 where that cannot be read. Unlike CPU time,
+    it does not grow when a function waits on purpose (sleeps, blocks)."""
+    total = 0
+    try:
+        for tid in os.listdir("/proc/self/task"):
+            try:
+                with open(f"/proc/self/task/{tid}/schedstat") as f:
+                    total += int(f.read().split()[1])
+            except (OSError, ValueError, IndexError):
+                pass
+    except OSError:
+        pass
+    return total
+
+
 def _run(fn, batch: list) -> tuple[int, int]:
-    """(wall, CPU) nanoseconds the calls took."""
+    """(wall, queued) nanoseconds: how long the calls took, and how much of it the process
+    waited for its CPU behind something else."""
     enabled = gc.isenabled()
     gc.disable()
     try:
-        start, cpu_start = time.perf_counter_ns(), time.process_time_ns()
+        queued = queued_ns()
+        start = time.perf_counter_ns()
         for args, kwargs in batch:
             try:
                 fn(*args, **kwargs)
             except BaseException:  # noqa: BLE001 - raising is part of what the function does
                 pass
-        return time.perf_counter_ns() - start, time.process_time_ns() - cpu_start
+        wall = time.perf_counter_ns() - start
+        return wall, queued_ns() - queued
     finally:
         if enabled:
             gc.enable()
 
 
-def run_passes(fn, cases: list, loops: int, fresh: bool) -> tuple[int, int]:
+def run_passes(fn, cases: list, loops: int, fresh: bool) -> tuple[int, int, float]:
     """Time `loops` passes over the calls. A function that changes its arguments (the
     recording's args_after say so) gets fresh copies for every call, made before the clock
-    starts, in chunks of at most CHUNK_BYTES; any other gets the same decoded ones."""
+    starts, in chunks of at most CHUNK_BYTES pickled; any other gets the same decoded ones.
+    Returns (wall, queued) nanoseconds and the seconds spent preparing arguments."""
+    prep_start = time.perf_counter()
     once = _decoded(cases)
     if not fresh:
-        return _run(fn, once * loops)
+        batch = once * loops
+        prep = time.perf_counter() - prep_start
+        return (*_run(fn, batch), prep)
     blob = pickle.dumps(once)  # copies through pickle: C code, far cheaper than decoding again
     per_chunk = max(1, CHUNK_BYTES // max(len(blob), 1))
-    wall = cpu = 0
+    wall = queued = 0
+    prep = time.perf_counter() - prep_start
     done = 0
     while done < loops:
         n = min(per_chunk, loops - done)
-        w, c = _run(fn, [call for _ in range(n) for call in pickle.loads(blob)])
-        wall, cpu, done = wall + w, cpu + c, done + n
-    return wall, cpu
+        t = time.perf_counter()
+        batch = [call for _ in range(n) for call in pickle.loads(blob)]
+        prep += time.perf_counter() - t
+        w, q = _run(fn, batch)
+        wall, queued, done = wall + w, queued + q, done + n
+    return wall, queued, prep
 
 
 def time_calls(fn, cases: list, *, min_time: float, samples: int, cpu: int | None, fresh: bool = True, loops: int | None = None) -> dict:
     """Time `fn` over `cases` ([args, kwargs], encoded). Returns `per_call_ns` (wall time, one
-    per sample, averaged over the cases), `cpu_share` (CPU time over wall time, per sample: under
-    1 when the process waited for its CPU), `loops` (passes per sample: found so one sample takes
-    `min_time`, unless given), whether every thread was pinned, and the thread count."""
+    per sample, averaged over the cases), `queued_share` (per sample: the share of it the process
+    waited for its CPU behind something else), `loops` (passes per sample: found so one sample
+    takes `min_time`, unless given or preparing fresh arguments would take over PREP_BUDGET:
+    then `short` is true), whether every thread was pinned, and the thread count."""
     pinned = pin(cpu)
     saved_fd, saved_stdout = os.dup(1), sys.stdout
     sink = os.open(os.devnull, os.O_WRONLY)
@@ -106,16 +136,22 @@ def time_calls(fn, cases: list, *, min_time: float, samples: int, cpu: int | Non
     try:
         calibrate = loops is None
         loops = min(MAX_LOOPS, loops or 1)
+        short = False
         while calibrate:  # enough passes for one sample to take min_time
-            elapsed, _ = run_passes(fn, cases, loops, fresh)
+            elapsed, _, prep = run_passes(fn, cases, loops, fresh)
             if elapsed >= min_time * 1e9 or loops >= MAX_LOOPS:
                 break
-            loops = min(MAX_LOOPS, loops * 2 if elapsed < min_time * 1e9 / 4 else int(loops * min_time * 1e9 / max(elapsed, 1)) + 1)
+            grown = min(MAX_LOOPS, loops * 2 if elapsed < min_time * 1e9 / 4 else int(loops * min_time * 1e9 / max(elapsed, 1)) + 1)
+            if prep * grown / loops > PREP_BUDGET:  # preparing the arguments would take too long
+                short = True
+                break
+            loops = grown
         timed = [run_passes(fn, cases, loops, fresh) for _ in range(samples)]
     finally:
         sys.stdout.flush()
         sys.stdout = saved_stdout
         os.dup2(saved_fd, 1)
         os.close(saved_fd)
-    return {"per_call_ns": [w / (loops * len(cases)) for w, _ in timed], "cpu_share": [c / w if w else 1.0 for w, c in timed],
-            "loops": loops, "cpu": pinned, "all_pinned": all_pinned(pinned), "threads": threads()}
+    return {"per_call_ns": [w / (loops * len(cases)) for w, _, _ in timed], "queued_share": [q / w if w else 0.0 for w, q, _ in timed],
+            "loops": loops, "short": short, "cpu": pinned, "all_pinned": all_pinned(pinned),
+            "threads": threads()}

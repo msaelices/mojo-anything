@@ -9,7 +9,7 @@ pixi run python -m mojo_anything.bench REC_DIR PORT_DIR --target unit.py --json 
 ```
 
 Exit code: `0` it ran (whatever the verdicts: a slower port is still a correct one), `2` it could
-not run. bench is not part of `gate`.
+not run, or could time no function (a check that cannot run fails, DECISIONS.md V4). bench is not part of `gate`.
 
 ## What it times
 
@@ -22,13 +22,14 @@ not run. bench is not part of `gate`.
   single CPU**: neither can use more cores than the other (rust-anything withdrew speedups that
   compared four cores with a serial loop). The processes are started already pinned, so every
   thread they make inherits it, the Mojo runtime's thread pool included, and bench checks every
-  thread's mask while it times. The CPU is the last one of the most idle core (its hyper-threads
-  counted) among those allowed; the first CPU usually handles most interrupts. Where pinning cannot be done, or a thread escaped
+  thread's mask while it times. The CPU is on the most idle core (its hyper-threads counted)
+  among those allowed, the fastest kind where cores differ (performance and efficiency cores),
+  and the last such CPU (the first usually handles most interrupts). Where pinning cannot be done, or a thread escaped
   it, the first line says so.
 - **The port through its shim:** checking the arguments, converting them to Mojo and back, and
   writing back the lists it changes are part of the cost, as they are for a caller.
 - Arguments are prepared before the clock starts. A function the recording shows changing its
-  arguments gets fresh ones for every call, prepared in chunks of at most 64 MiB; the others
+  arguments gets fresh ones for every call, prepared in chunks of at most 64 MiB pickled (more in memory); the others
   reuse the same ones. Output goes to /dev/null and the garbage collector is off while a sample
   runs, on both sides.
 
@@ -38,10 +39,14 @@ bench runs **five rounds**, each in a fresh pair of processes. In the first, eac
 calibrated: how many passes over the function's calls make one sample last `--min-time` seconds
 (default 0.05). Each round then takes `--samples` sample pairs (default 3), one of each side,
 alternating which goes first, so a change in the machine's load hits both halves of a pair. A
-pair where either process had its CPU less than 90% of the time (it waited behind something
-else), or while the CPU's hyper-thread siblings were busy more than half the time (they share
+pair where either process spent more than 10% of the time ready to run but waiting for its CPU
+behind something else (`/proc/self/task/*/schedstat`: a function that sleeps or blocks on
+purpose does not count), or while the CPU's hyper-thread siblings were busy more than half the time (they share
 its core, and slow it), is left out and counted on the first line; a function with fewer than three undisturbed
-pairs is not timed.
+pairs is not timed, and bench fails if no function could be.
+
+Calibration stops growing a sample when preparing its fresh arguments would take over two
+seconds; the samples are then shorter than `--min-time`, and the function's line says so.
 
 The speedup is the median of all the pairs' ratios (original's time over port's). The margin
 adds what varies within the rounds (twice the ratios' median distance from it) and between them

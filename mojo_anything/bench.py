@@ -31,7 +31,7 @@ from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, Original, RecordFailed
 DEFAULT_MIN_TIME = 0.05  # seconds one sample takes at least
 DEFAULT_SAMPLES = 3  # pairs of samples per round
 ROUNDS = 5  # each in a fresh pair of processes: what changes from one process to the next is in the margin
-BUSY = 0.9  # a sample whose process had its CPU less than this share of the time was disturbed
+QUEUED = 0.1  # a sample whose process waited for its CPU more than this share of the time was disturbed
 SIBLING_BUSY = 0.5  # a pair during which the CPU's hyper-thread siblings were busier than this was disturbed
 MIN_MARGIN = 0.10  # never call a difference below 10% faster or slower
 SMALL_CALL_NS = 2_000  # an original call this cheap is dominated by crossing the bridge
@@ -91,7 +91,7 @@ class Result:
         else:
             notes = [f"both sides pinned to CPU {self.cpu}, every thread"]
         if self.disturbed:
-            notes.append(f"{self.disturbed} sample pairs left out: a side waited for its CPU, or shared its core (the machine was busy)")
+            notes.append(f"{self.disturbed} sample pairs left out: a side waited for its CPU behind something else, or shared its core (the machine was busy)")
         if not self.isolated:
             notes.append("the port was not isolated from the original (--no-isolation)")
         if self.python_calls:
@@ -173,6 +173,15 @@ def siblings(cpu: int) -> set[int]:
     return out - {cpu}
 
 
+def _max_freq(cpu: int) -> int:
+    """A CPU's top clock, to prefer the fast cores where they differ (performance and
+    efficiency cores): runs should not land on different kinds."""
+    try:
+        return int(Path(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq").read_text())
+    except (OSError, ValueError):
+        return 0
+
+
 def _cpu() -> int | None:
     """The CPU both sides run on: the last one of the most idle core (its hyper-threads
     counted) among those allowed; the first CPU usually handles most interrupts."""
@@ -185,7 +194,7 @@ def _cpu() -> int | None:
     before = _ticks()
     time.sleep(0.2)
     after = _ticks()
-    return min(allowed, key=lambda c: (round(_busy(before, after, {c} | siblings(c)), 1), -c))
+    return min(allowed, key=lambda c: (round(_busy(before, after, {c} | siblings(c)), 1), -_max_freq(c), -c))
 
 
 def _start_pinned(workers: list, cpu: int | None) -> None:
@@ -219,8 +228,9 @@ def _checked(answer, side: str, samples: int, status: str = "ok", fn: str = "") 
           and type(answer.get("per_call_ns")) is list and len(answer["per_call_ns"]) == samples and all(number(x) for x in answer["per_call_ns"])
           and type(answer.get("threads")) is int and type(answer.get("loops")) is int and 0 < answer["loops"] <= MAX_LOOPS
           and type(answer.get("all_pinned")) is bool
-          and type(answer.get("cpu_share")) is list and len(answer["cpu_share"]) == samples
-          and all(type(x) in (int, float) and 0 <= x < 1e6 for x in answer["cpu_share"])
+          and type(answer.get("queued_share")) is list and len(answer["queued_share"]) == samples
+          and all(type(x) in (int, float) and 0 <= x < 1e6 for x in answer["queued_share"])
+          and type(answer.get("short")) is bool
           and (share is None or (type(share) in (int, float) and 0 <= share <= 1)))
     if not ok:
         raise BenchFailed(f"the {side}'s process sent a timing bench cannot read")
@@ -314,11 +324,11 @@ def bench(
                         loops[side, fn] = first[fn][side]["loops"]
                 ratios = []
                 for i in range(samples):  # in pairs, alternating which side goes first
-                    order = ("original", "port") if i % 2 == 0 else ("port", "original")
+                    order = ("original", "port") if (round_ * samples + i) % 2 == 0 else ("port", "original")
                     before = _ticks()
                     got = {side: timing(side, fn, calls) for side in order}
                     shared = _busy(before, _ticks(), sibling_cpus) if sibling_cpus else 0.0
-                    if any(got[side]["cpu_share"][0] < BUSY for side in got) or shared > SIBLING_BUSY:
+                    if any(got[side]["queued_share"][0] > QUEUED for side in got) or shared > SIBLING_BUSY:
                         result.disturbed += 1
                         continue
                     ratios.append(got["original"]["per_call_ns"][0] / got["port"]["per_call_ns"][0])
@@ -339,10 +349,18 @@ def bench(
         t = Timing(fn, len(calls), statistics.median(medians[fn]["original"]), statistics.median(medians[fn]["port"]), speedup, margin,
                    original_samples=medians[fn]["original"], port_samples=medians[fn]["port"],
                    python_share=first[fn]["port"].get("python_share"), port_threads=first[fn]["port"]["threads"])
+        notes = []
         if t.verdict == "slower" and t.original_ns < SMALL_CALL_NS:
-            t.note = (f"the original takes {_ns(t.original_ns)} per call, less than crossing the bridge costs: "
-                      "port it together with its caller, or pass the work in batches")
+            notes.append(f"the original takes {_ns(t.original_ns)} per call, less than crossing the bridge costs: "
+                         "port it together with its caller, or pass the work in batches")
+        short = [side for side in ("original", "port") if first[fn][side]["short"]]
+        if short:
+            notes.append(f"samples shorter than --min-time on the {' and '.join(short)}: fresh copies of its arguments take long to "
+                         "prepare, so the numbers are noisier")
+        t.note = "; ".join(notes)
         result.timings.append(t)
+    if not result.timings:
+        raise BenchFailed("no function could be timed: " + "; ".join(f"{fn} {why}" for fn, why in result.not_benched.items()))
     return result
 
 

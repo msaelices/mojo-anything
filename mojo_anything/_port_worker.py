@@ -214,7 +214,7 @@ class PythonTime:
         cls.depth, cls.total = 0, 0
         sys.monitoring.set_events(cls.tool, events.PY_START | events.PY_RESUME | events.PY_RETURN | events.PY_YIELD | events.PY_UNWIND)
         try:
-            elapsed, _ = _timing.run_passes(fn, cases, loops, fresh)
+            elapsed, _, _ = _timing.run_passes(fn, cases, loops, fresh)
         finally:
             sys.monitoring.set_events(cls.tool, 0)
         return min(1.0, cls.total / elapsed) if elapsed else None

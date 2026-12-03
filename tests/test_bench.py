@@ -63,11 +63,12 @@ def test_time_in_python_the_port_calls_back_into_is_reported(kit):
 
 
 def test_a_timing_the_port_sends_is_checked():
-    good = {"per_call_ns": [1.0, 2.0, 3.0], "cpu_share": [1.0, 0.95, 1.0], "loops": 1, "cpu": 0, "all_pinned": True, "threads": 1, "python_share": 0.5}
+    good = {"per_call_ns": [1.0, 2.0, 3.0], "queued_share": [0.0, 0.05, 0.0], "loops": 1, "short": False, "cpu": 0, "all_pinned": True,
+            "threads": 1, "python_share": 0.5}
     assert bench._checked(good, "port", 3) is good
     for bad in ({**good, "per_call_ns": [1.0, 2.0]}, {**good, "per_call_ns": [1.0, -2.0, 3.0]}, {**good, "per_call_ns": [1.0, float("nan"), 3.0]},
                 {**good, "python_share": 2.0}, {**good, "threads": "1"}, {**good, "loops": 1 << 40}, {**good, "all_pinned": 1},
-                {**good, "cpu_share": [1.0]}, [1, 2], None):
+                {**good, "queued_share": [1.0]}, {**good, "short": None}, [1, 2], None):
         with pytest.raises(bench.BenchFailed, match="cannot read"):
             bench._checked(bad, "port", 3)
 
@@ -109,3 +110,26 @@ def test_fresh_arguments_are_prepared_in_bounded_chunks(monkeypatch):
     cases = [[[[1.0] * 10], {}]]
     _timing.run_passes(set_first, cases, 50, fresh=True)
     assert len(seen) == 50 and len(set(seen)) > 1  # every call had its own list, made a chunk at a time
+
+
+def test_waiting_on_purpose_is_not_waiting_for_the_cpu():
+    import time
+
+    from mojo_anything import _timing
+
+    timed = _timing.time_calls(lambda: time.sleep(0.0002), [[[], {}]], min_time=0.01, samples=3, cpu=None)
+    assert all(q < 0.1 for q in timed["queued_share"]), timed  # slept, but never queued behind another process
+
+
+def test_preparing_fresh_arguments_has_a_time_budget(monkeypatch):
+    from mojo_anything import _timing
+
+    monkeypatch.setattr(_timing, "PREP_BUDGET", 0.01)
+    timed = _timing.time_calls(lambda xs: xs.append(1), [[[[0.0] * 20000], {}]], min_time=1.0, samples=1, cpu=None, fresh=True)
+    assert timed["short"] and timed["loops"] < 1000
+
+
+def test_timing_nothing_is_a_failure(kit, monkeypatch):
+    monkeypatch.setattr(bench, "QUEUED", -1.0)  # every pair counts as disturbed
+    with pytest.raises(bench.BenchFailed, match="no function could be timed"):
+        _bench(kit, "correct", samples=3, min_time=0.005)
