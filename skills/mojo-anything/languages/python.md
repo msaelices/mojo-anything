@@ -149,27 +149,42 @@ OverflowError: beyond 64 bits
 
 Python indexes, slices and measures strings by code point. Mojo strings are UTF-8 bytes: `len(s)`
 and `s[i]` are refused, and you say which you mean. Positions Mojo returns, such as `s.find`'s,
-are byte offsets. A slice bound past the end, or a negative one, crashes the process where
-Python clamps or counts from the end: compute the bounds from `count_codepoints()`.
+are byte offsets. A slice bound past the end, a negative one, or a start past the end crashes the
+process, where Python counts from the end, clamps, and gives `""`: slice through a helper.
 
 ```python
 s = "héllo wörld"
-print(len(s), s[1], s[1:3], len(s.encode()), s.find("w"), s[1:100][:3])
+print(len(s), s[1], s[1:3], len(s.encode()), s.find("w"))
+print(s[1:100][:3], repr(s[3:1]), s[-5:-2])
 ```
 
 ```output
-11 é él 13 6 éll
+11 é él 13 6
+éll '' wör
 ```
 
 ```mojo
+def py_slice(s: String, start: Int, end: Int) -> String:
+    """Python's s[start:end], by code point."""
+    var n = s.count_codepoints()
+    var a = start + n if start < 0 else start
+    var b = end + n if end < 0 else end
+    a = max(0, min(a, n))
+    b = max(0, min(b, n))
+    if a >= b:
+        return ""
+    return String(s[codepoint=a:b])
+
+
 def main() raises:
     var s = "héllo wörld"
-    var n = s.count_codepoints()
-    print(n, s[codepoint=1], s[codepoint=1:3], s.byte_length(), s.find("w"), s[codepoint=1 : min(100, n)][codepoint=0:3])
+    print(s.count_codepoints(), s[codepoint=1], s[codepoint=1:3], s.byte_length(), s.find("w"))
+    print(py_slice(py_slice(s, 1, 100), 0, 3), "'" + py_slice(s, 3, 1) + "'", py_slice(s, -5, -2))
 ```
 
 ```output
-11 é él 13 7 éll
+11 é él 13 7
+éll '' wör
 ```
 
 ## Dict and set order
@@ -291,7 +306,9 @@ has one `except`: there is no catching by class, nor a hierarchy (`except Lookup
 `KeyError` becomes a test on the names). Put Python's exception name first in the message
 (bridge turns `Error("ValueError: ...")` into `ValueError`), and branch on it. Errors the
 standard library raises carry no such name (`Int("abc")` raises "String is not convertible to
-integer..."): catch them and raise the error, and message, the original raises.
+integer..."): catch them and raise the error, and message, the original raises. Where the
+message holds a value, Python writes its `repr`: the example's `'` + s + `'` is right only for
+text without quotes, backslashes or unprintable characters.
 
 ```python
 def parse(s):

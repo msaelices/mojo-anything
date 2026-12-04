@@ -32,8 +32,8 @@ def test_every_trap_shows_python_and_mojo_with_their_output():
         langs = [lang for lang, _, _ in BLOCK.findall(section)]
         assert langs == ["python", "mojo"], f"{section.splitlines()[0]}: {langs}"
     # Every code block is Python or Mojo followed by its output: none is left unchecked.
-    fences = re.findall(r"^```(\w*)$", text, re.M)
-    assert set(fences) == {"python", "mojo", "output", ""}, set(fences)
+    fences = {f.strip() for f in re.findall(r"^\s*```(.*)$", text, re.M)}
+    assert fences == {"python", "mojo", "output", ""}, fences
     assert text.count("```python") + text.count("```mojo") == len(_examples())
 
 
