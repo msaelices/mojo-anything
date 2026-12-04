@@ -275,3 +275,49 @@ def test_one_target_that_cannot_be_judged_keeps_the_others(capsys):
     assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.2.0"]) == 2
     captured = capsys.readouterr()
     assert "words.py: portable with calls into Python" in captured.out and "missing.py" in captured.err
+
+
+def test_a_module_level_value_of_a_sibling_module_is_followed():
+    report = _run("from_patterns.py")
+    assert report["verdict"] == analyze.PYTHON
+    (regex,) = [f for f in report["findings"] if f["what"] == "re"]
+    assert regex["functions"] == ["count", "first"] and regex["path"] == "patterns.py"
+
+
+def test_every_definition_of_a_name_is_judged(tmp_path):
+    report = _judge(tmp_path, '''
+        import sys
+
+        class A:
+            pass
+
+        class B(A):
+            pass
+
+        if sys.version_info < (3, 0):
+            def f(x):
+                return x
+        else:
+            def f(x):
+                return B()
+        ''')
+    assert report["verdict"] == analyze.BLOCKED
+
+
+def test_an_installed_package_is_scanned_though_it_lives_under_the_stdlib_folder(tmp_path, monkeypatch):
+    site = tmp_path / "lib" / "site-packages" / "vpkg"
+    site.mkdir(parents=True)
+    (site / "__init__.py").write_text("")
+    (site / "shapes.py").write_text("class A:\n    pass\n\n\nclass B(A):\n    pass\n")
+    (site / "unit.py").write_text("from .shapes import B\n\n\ndef f(x):\n    return B()\n")
+    monkeypatch.setattr(analyze, "STDLIB_DIRS", {(tmp_path / "lib").resolve()})
+    monkeypatch.setattr(analyze, "PACKAGE_DIRS", {(tmp_path / "lib" / "site-packages").resolve()})
+    described = {"functions": {"f": {"params": [{"name": "x", "mojo": "PythonObject"}], "returns": "PythonObject"}}, "skipped": {}}
+    report = analyze.analyze_unit(str(site / "unit.py"), None, matrix=MATRIX, described=described)
+    assert report["verdict"] == analyze.BLOCKED and ("shapes.py", 5, "inheritance (class B(A))") in _found(report, "blocks")
+
+
+def test_targets_that_could_not_be_judged_are_in_the_json(capsys):
+    assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.2.0", "--json"]) == 2
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["units"]) == 1 and "missing.py" in data["failed"][0]

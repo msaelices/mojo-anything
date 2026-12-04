@@ -48,6 +48,8 @@ EXCEPTION_BASES = {name for name in dir(builtins) if name.endswith(("Error", "Ex
 ENUM_BASES = {"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"}
 CASE_METHODS = {"upper", "lower", "casefold", "title", "capitalize", "swapcase"}
 STDLIB_DIRS = {Path(sysconfig.get_paths()[key]).resolve() for key in ("stdlib", "platstdlib")}
+# Installed packages live under the stdlib folder (site-packages) but are project code to scan.
+PACKAGE_DIRS = {Path(sysconfig.get_paths()[key]).resolve() for key in ("purelib", "platlib")}
 FORMAT_SPEC = re.compile(r"\{[^{}]*:[^{}]*\}")
 MAX_LINES_SHOWN = 5
 
@@ -98,6 +100,11 @@ class Source:
         top = list(_module_level(tree))
         self.functions = {n.name: n for n in top if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
         self.classes = {n.name: n for n in top if isinstance(n, ast.ClassDef)}
+        # Every definition of a name (`if ...: def f` / `else: def f`): each is judged.
+        self.defs: dict[str, list[ast.AST]] = {}
+        for n in top:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.defs.setdefault(n.name, []).append(n)
         self.assigned: dict[str, list[ast.AST]] = {}
         for n in top:
             targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, (ast.AnnAssign, ast.AugAssign)) else []
@@ -284,7 +291,8 @@ class Scan:
         self.analysis, self.findings, self.seen = analysis, [], set()
         self.string_params = string_params
         self.function = name
-        self.follow(source, source.functions[name], None)
+        for node in source.defs[name]:
+            self.follow(source, node, None)
 
     def add(self, kind: str, what: str, why: str, source: Source, line: int, via: str | None) -> None:
         self.findings.append({"kind": kind, "what": what, "why": why + (f" (through {via})" if via else ""),
@@ -342,8 +350,10 @@ class Scan:
                         up = parents[up]
                         dotted += "." + up.attr
                     self.module(dotted, source, line, via)
-                elif n.id in source.functions and source.functions[n.id] is not node:
-                    self.follow(source, source.functions[n.id], n.id)
+                elif n.id in source.functions:
+                    for helper in source.defs[n.id]:
+                        if helper is not node and not isinstance(helper, ast.ClassDef):
+                            self.follow(source, helper, via or n.id)
                 elif n.id in source.classes:
                     self.uses_class(source, n.id, line, via)
                 elif n.id in source.assigned:  # a module-level value: `WORD = re.compile(...)`, a table of functions
@@ -362,7 +372,11 @@ class Scan:
         return {n: f"{base}.{n}" for n in public}
 
     def uses_class(self, source: Source, name: str, line: int, via: str | None) -> None:
-        cls = source.classes[name]
+        for cls in source.defs[name]:
+            if isinstance(cls, ast.ClassDef):
+                self.class_def(source, cls, name, via)
+
+    def class_def(self, source: Source, cls: ast.ClassDef, name: str, via: str | None) -> None:
         if (source.path, id(cls)) in self.seen:
             return
         bases = [b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in cls.bases]
@@ -390,10 +404,16 @@ class Scan:
         sibling = self.analysis.sibling(source, dotted)
         if sibling is not None:
             other, rest = sibling
+            through = via or f"{other.path.stem}.{rest[0]}" if rest else via
             if rest and rest[0] in other.functions:
-                self.follow(other, other.functions[rest[0]], ".".join([other.path.stem, rest[0]]))
-            elif rest and rest[0] in other.classes:
-                self.uses_class(other, rest[0], line, via or f"{other.path.stem}.{rest[0]}")
+                for helper in other.defs[rest[0]]:
+                    if not isinstance(helper, ast.ClassDef):
+                        self.follow(other, helper, through)
+            if rest and rest[0] in other.classes:
+                self.uses_class(other, rest[0], line, through)
+            if rest and rest[0] in other.assigned:  # `from patterns import WORD`
+                for value in other.assigned[rest[0]]:
+                    self.follow(other, value, through)
             return
         if dotted.startswith("."):
             self.add("risk", dotted, "project code analyze could not find: check it by hand", source, line, via)
@@ -420,6 +440,11 @@ class Scan:
                         + (f" ({packages[c]['why']})" if c in packages and packages[c].get("why") else "") for c in entry["community"])
         self.add("python", name, "no Mojo stdlib module" + (f", and no community package imports: {why}" if why else " nor community package")
                  + (f". {entry['note']}" if entry.get("note") else ""), source, line, via)
+
+
+def _in_stdlib(path: Path) -> bool:
+    path = path.resolve()
+    return any(path.is_relative_to(d) for d in STDLIB_DIRS) and not any(path.is_relative_to(d) for d in PACKAGE_DIRS)
 
 
 def _is_exception(source: Source, name: str, depth: int = 0) -> bool:
@@ -467,7 +492,7 @@ class Analysis:
         for n in range(len(parts), 0, -1):
             for candidate in (base.joinpath(*parts[:n]).with_suffix(".py"), base.joinpath(*parts[:n], "__init__.py")):
                 if (candidate.is_file() and candidate.resolve() != source.path.resolve()
-                        and not any(candidate.resolve().is_relative_to(d) for d in STDLIB_DIRS)):  # the stdlib goes by the matrix
+                        and not _in_stdlib(candidate)):  # the stdlib goes by the matrix
                     other = self.load(candidate)
                     if other is not None:
                         return other, parts[n:]
@@ -678,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
             failed.append(f"{target}: {e}")
     reports = rank(reports)
     if args.json:
-        print(json.dumps({"mojo": matrix["mojo"], "compiler": matrix["compiler"], "note": note, "units": reports}, indent=2))
+        print(json.dumps({"mojo": matrix["mojo"], "compiler": matrix["compiler"], "note": note, "units": reports, "failed": failed}, indent=2))
     else:
         print(f"analyze: against the capability matrix for Mojo {matrix['mojo']}" + (f" ({note})" if note else ""))
         for report in reports:
