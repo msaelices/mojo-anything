@@ -1,0 +1,15 @@
+{
+  "compiler_warnings": [],
+  "extension": "_mojo_levenshtein_distance.so",
+  "extension_sha256": "4be4a091205d3188248a3130e01ac989175f040575cbee4d03e090ef72284c1b",
+  "mojo": "Mojo 1.2.0 (2016d0cd)",
+  "python_calls": [],
+  "sources": {
+    "_mojo_levenshtein_distance.mojo": "2f92ea794f315215d1e27f6ecc93cb484477f06652925b1ee6c873730c1765a4",
+    "bridge.json": "276de563aea77557860accb8c9e27822722c255bb5b4078b05d141945512dfb6",
+    "levenshtein_distance_port.py": "ee6bcfe7c5abe8421aa19a8d87df405e361d70e322dbe5e0b7f238aed1d32b33",
+    "port.mojo": "def9a3e33b24d4a0ae88ecf92010766b2d679dbbc6846fecadffa9aac122a7ac",
+    "test_levenshtein.mojo": "9eab216902c0793d4f0f9585a9dcb6fa7d6301697b015e3b74caec04d0e44658"
+  },
+  "warnings": []
+}
