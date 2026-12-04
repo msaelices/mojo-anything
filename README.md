@@ -68,7 +68,7 @@ Planned; directories marked *(planned)* do not exist yet.
 
 | Path | What lives there |
 | --- | --- |
-| `skills/mojo-anything/` | The agent skill: the workflow, and when to stop |
+| `skills/mojo-anything/` | The agent skill: the workflow, when to stop, and the Python-to-Mojo traps guide (`languages/python.md`) |
 | `bin/mojo-anything` | Runs any tool from another folder: `mojo-anything analyze unit.py` |
 | `.claude-plugin/` | The Claude Code plugin marketplace (the skill plus this checkout's tooling) |
 | `mojo_anything/` | The Python tooling. Today: the recording format (`cases.py`), `record`, `bridge`, `diff`, `fuzz`, `bench`, `gate`, `selftest`, the capability matrix (`capabilities.py`, `capabilities/`) and `analyze` |

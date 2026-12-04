@@ -115,6 +115,8 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
   `Bool`, `String`, `List[T]`, `Optional[T]`, `Tuple[...]`), then `build` (which refreshes the
   bindings). A `PythonObject` is a value handled through Python: keep it only where no Mojo type
   fits.
+- Read [languages/python.md](languages/python.md), next to this file: the differences that
+  make recorded cases fail, each with a Python and a Mojo example checked on Mojo 1.2.
 - Read the note of every `risk` analyze listed. The silent ones: `Int` is 64 bits and wraps;
   `7 / 2` is 3; `1 // 0` is 0 and `x / 0.0` is `inf` (check and raise where Python raises); an
   out-of-range index or slice bound crashes the process instead of raising or clamping; `assert`
