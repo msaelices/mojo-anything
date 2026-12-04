@@ -52,8 +52,9 @@ def test_the_script_runs_a_tool_from_another_folder(tmp_path):
     # replace it. (Next to the unit it would: the original imports from its own folder.)
     (tmp_path / "src").mkdir()
     shutil.move(unit, tmp_path / "src" / "shapes.py")
-    (tmp_path / "random.py").write_text("raise SystemExit(7)\n")
-    (tmp_path / "ast.py").write_text("raise SystemExit(7)\n")
+    decoy = "import os, sys, traceback\ntraceback.print_stack()\nprint('decoy imported by', sys.argv, os.getpid(), sys.path, file=sys.stderr)\nraise SystemExit(7)\n"
+    (tmp_path / "random.py").write_text(decoy)
+    (tmp_path / "ast.py").write_text(decoy)
     again = subprocess.run([str(SCRIPT), "analyze", "src/shapes.py"], cwd=tmp_path, capture_output=True, text=True, timeout=600)
     assert again.returncode == 1 and "shapes.py: not portable today" in again.stdout, again.stdout + again.stderr
     usage = subprocess.run([str(SCRIPT), "rm"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
