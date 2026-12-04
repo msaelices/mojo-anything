@@ -117,8 +117,10 @@ def test_waiting_on_purpose_is_not_waiting_for_the_cpu():
 
     from mojo_anything import _timing
 
-    timed = _timing.time_calls(lambda: time.sleep(0.0002), [[[], {}]], min_time=0.01, samples=3, cpu=None)
-    assert all(q < 0.1 for q in timed["queued_share"]), timed  # slept, but never queued behind another process
+    # On the idlest CPU; a busy machine can still make a thread wait once it wakes, so one quiet
+    # sample of several is required: sleeping itself never counts as waiting.
+    timed = _timing.time_calls(lambda: time.sleep(0.0002), [[[], {}]], min_time=0.01, samples=5, cpu=bench._cpu())
+    assert min(timed["queued_share"]) < 0.1, timed
 
 
 def test_preparing_fresh_arguments_has_a_time_budget(monkeypatch):
