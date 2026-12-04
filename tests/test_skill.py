@@ -57,14 +57,25 @@ def test_the_script_runs_a_tool_from_another_folder(tmp_path):
     assert usage.returncode == 2 and "usage: mojo-anything" in usage.stderr
 
 
-def test_every_flag_the_skill_passes_is_one_the_tool_takes():
-    """The skill's command lines against each tool's own --help."""
+class _Parsed(Exception):
+    pass
+
+
+def test_every_command_the_skill_gives_parses(monkeypatch):
+    """Each `$MA` line of the skill, parsed by the tool's own argument parser (not run)."""
+    import argparse
+    import importlib
+    import shlex
+
+    real = argparse.ArgumentParser.parse_args
+
+    def parse_only(self, args=None, namespace=None):
+        real(self, args, namespace)  # exits 2 on anything the tool refuses
+        raise _Parsed
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", parse_only)
     for line in re.findall(r"^\$MA (.+)$", SKILL.read_text(), re.M):
-        words = line.split("#")[0].split()
-        tool, rest = words[0], words[1:]
-        command = [sys.executable, "-m", f"mojo_anything.{tool}"]
-        if tool == "bridge":
-            command.append(rest[0])
-        helptext = subprocess.run([*command, "--help"], capture_output=True, text=True, cwd=ROOT, timeout=120).stdout
-        for flag in re.findall(r"--[\w-]+", line.split("#")[0]):
-            assert flag in helptext, f"{flag} in `$MA {line}` is not an option of {tool}"
+        words = shlex.split(line.split("#")[0].replace("[", "").replace("]", ""))
+        tool, args = words[0], [w.replace("<unit>", "unit") for w in words[1:]]
+        with pytest.raises(_Parsed):
+            importlib.import_module(f"mojo_anything.{tool}").main(args)

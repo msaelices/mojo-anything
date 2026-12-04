@@ -31,7 +31,8 @@ analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench 
    whose imports are missing there gets `cannot be imported` from analyze: that is an
    environment problem, not a Mojo limit. Say so to the user, who can add the packages to the
    checkout (`pixi add --manifest-path <checkout>/pixi.toml --pypi <package>`); the same holds
-   for what the user's tests need with `--from-tests`.
+   for what the user's tests need with `--from-tests`. That edits the checkout's own
+   `pixi.toml` and lock, and a plugin update drops it: tell the user.
 3. **Isolation.** diff, fuzz, bench and gate run the port shut off from the original by the
    kernel (Linux Landlock). Elsewhere (macOS) they fail unless run with `--no-isolation`, which
    loosens every verdict and is the user's decision: ask once, before starting, and pass it to
@@ -57,7 +58,7 @@ port folder.
 ## 1. analyze: can it be ported today?
 
 ```sh
-$MA analyze path/to/unit.py            # or a module name, or a folder to rank candidates
+$MA analyze path/to/unit.py            # or a folder, to rank candidates
 $MA analyze path/to/unit.py --fn a --fn b  # only the functions the user wants ported
 ```
 
