@@ -59,6 +59,8 @@ PYTHON_CALLS = re.compile(
     # Native ways out: starting programs, loading libraries, foreign functions.
     r"|\bstd\s*\.\s*subprocess\b|\bfrom\s+std\s+import\b.*\bsubprocess\b|\bstd\s*\.\s*sys\s*\.\s*ffi\b"
     r"|\bfrom\s+std\s+import\b.*\bffi\b|\b(?:popen|execv|execvp|execve|fork|system)\s*\("
+    # Reading files: data the port reads at run time is read by no check (a table of answers).
+    r"|(?<![\w.])open\s*\(|\bFileHandle\b|\bstd\s*\.\s*(?:fs|pathlib|builtin\s*\.\s*file)\b|\bfrom\s+std\s+import\b.*\b(?:fs|pathlib)\b"
     # Any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...): the walks from a
     # value to the interpreter's internals need no `Python.` at all.
     r"|\.\s*__\w+__"
@@ -478,6 +480,8 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
         if run.returncode != 0:
             raise BridgeFailed(f"mojo build failed:\n{(run.stdout + run.stderr).strip()}")
         generated = {f"{ext}.mojo"}
+        # The compiler's warnings, kept for gate, which refuses a port that builds with any.
+        compiler_warnings = [line.strip() for line in (run.stdout + run.stderr).splitlines() if "warning:" in line]
         calls = python_calls(out, generated)
         if calls:
             warnings.append("the port reaches Python or native code directly, which no type declares; gate refuses this:\n    " + "\n    ".join(calls))
@@ -488,6 +492,7 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
             "sources": sources(out, so.name),
             "python_calls": calls,
             "warnings": warnings,
+            "compiler_warnings": compiler_warnings,
         }
         _write(out / BUILD_FILE, json.dumps(info, indent=2, sort_keys=True) + "\n")
     return info

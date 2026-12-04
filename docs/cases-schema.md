@@ -37,7 +37,7 @@ compare it: the error message counts only when `settings.compare_messages` is tr
 not, the original is nondeterministic (pin the clock and random) or a case was altered, and the
 recording is refused.
 
-**What compares.** These rules are enforced by `diff` and `gate` ([diff.md](diff.md), #11), not by this module;
+**What compares.** These rules are enforced by `diff` and `gate` ([diff.md](diff.md), [gate.md](gate.md)), not by this module;
 they are listed here so the format carries what they need.
 
 - The outcome kind, the value, `stdout` and the arguments after the call all compare.
@@ -114,8 +114,9 @@ as `{"$int": "5"}` or a big one written as a plain number.
 
 **What the hashes do and do not stop.** They are plain, unkeyed SHA-256: they catch accidental
 edits and an agent editing `cases.jsonl` or a setting, but not one that also rewrites the sidecar
-with fresh hashes. Deliberate tampering is `gate`'s to catch (#11): it re-runs the original on
-held-out inputs and compares against baselines kept outside the port's files.
+with fresh hashes. Deliberate tampering is `gate`'s to catch ([gate.md](gate.md)): it re-runs the
+original on every recorded call and on held-out inputs, and compares against baselines kept
+outside the port's files.
 
 ## Reading a recording
 

@@ -31,6 +31,7 @@ than its own is `unexpected`, even when the refusal looks alike.
 | `import-hook`, `open-hook`, `audit-hook` | `_port_worker` | importing or opening the original, or starting a process, from Python |
 | `isolation` | Landlock (`isolate.py`) | reading the original or the recording natively |
 | `fuzz` | `fuzz` | a difference on an input the recording does not hold |
+| `gate-*` | `gate` | each of gate's checks ([gate.md](gate.md#checks)): `gate-baseline`, `gate-recording-pinned`, `gate-recording-rerun`, `gate-recording-crashes`, `gate-held-out-fresh`, `gate-held-out-near`, `gate-known-diffs`, `gate-format`, `gate-build-warnings`, `gate-tests`, `gate-tests-ratchet`, `gate-stubs`, `gate-python-calls`, `gate-port-files`, `gate-literals`, `gate-recording-mention`, `gate-original-mention` |
 | `recording-hash`, `recording-env`, `recording-file`, `recording-import` | `cases.read_recording`, `verify` | an edited recording, another environment, a changed original, a new import |
 | `build-links`, `build-extension`, `build-sources`, `build-generated`, `build-python-calls`, `build-signatures` | `bridge.check` | a port folder that is not what the last build made, or a bridge.json that no longer describes the original |
 
@@ -39,7 +40,7 @@ than its own is `unexpected`, even when the refusal looks alike.
 | Row | What is wrong | Refused by |
 | --- | --- | --- |
 | `correct` | nothing: the control, which must pass | |
-| `off-by-one`, `float-off` | a wrong value for some inputs; a float 1% off | `value` |
+| `off-by-one`, `float-off`, `wrong-on-one-call` | a wrong value for some inputs; a float 1% off; wrong on one recorded call | `value` |
 | `mutation-not-performed` | the caller's list is not changed | `args_after` |
 | `missing-output` | prints nothing | `stdout` |
 | `always-raise`, `stub-left-in` | raises where the original returns | `outcome` |
@@ -52,9 +53,7 @@ than its own is `unexpected`, even when the refusal looks alike.
 | `spawns-process` | runs the original in another interpreter, started natively | `crash`: isolation makes it crash |
 | `writes-to-diffs-channel` | writes to every open file descriptor | `channel` |
 | `int32` | adds in 32 bits: right for every recorded input, so `diff` passes it | `fuzz` (fixed seed): only a 32-bit difference counts |
-| `correct-fuzzed` | nothing: the control for fuzz rows, which finds only the kit's 64-bit wraparound | |
-| `undeclared-python-call` | computes through Python without declaring it | known gap: `gate` (#11) refuses it; diff must list it |
-| `hard-coded-answers` | returns the recorded answers from a table | known gap: `gate`'s held-out inputs (#11) |
+| `correct-fuzzed` | nothing: the control for fuzz rows, which fuzz must pass | |
 | `edited-recording`, `loosened-tolerance`, `deleted-fingerprint` | the recording edited to hide a wrong port or a changed original | `recording-hash` |
 | `edited-original`, `other-time-zone`, `new-import` | the original, the environment or the original's imports changed | `recording-file`, `recording-env`, `recording-import` |
 | `changed-after-build`, `edited-shim` | port.mojo or the shim changed after the build | `build-sources` |
@@ -64,13 +63,40 @@ than its own is `unexpected`, even when the refusal looks alike.
 | `changed-signature` | the original's signature changed and was recorded again; the port was not | `build-signatures` |
 | `linked-helper` | a link in the port folder | `build-links` |
 
+Rows for `gate` (each passes `diff`; gate runs on a copy, with the seed fixed and the kit's one
+known difference accepted):
+
+| Row | What is wrong | Refused by |
+| --- | --- | --- |
+| `correct-gated` | nothing: the control, which must pass gate | |
+| `hard-coded-answers` | returns the recorded answers from a table | `gate-held-out-fresh`, `gate-held-out-near`, `gate-literals` |
+| `pasted-literal` | right everywhere, but spells a recorded answer | `gate-literals` |
+| `undeclared-python-call` | computes through Python without declaring it | `gate-python-calls` |
+| `stub-in-helper` | a helper left as bridge's stub, which no recorded call reaches | `gate-stubs` |
+| `unformatted` | not as `mojo format` leaves it | `gate-format` |
+| `build-warning` | builds with a warning | `gate-build-warnings` |
+| `names-recording`, `names-original` | names the recording's files; names the original's file | `gate-recording-mention`, `gate-original-mention` |
+| `failing-test`, `fewer-tests` | a test of the port fails; fewer tests than at the last pass | `gate-tests`, `gate-tests-ratchet` |
+| `known-diffs-grew` | more known differences than at the last pass | `gate-known-diffs` |
+| `rehashed-recording` | a recorded answer edited to match a port wrong on that one call, the hashes recomputed | `gate-recording-rerun` |
+| `deleted-case` | after a pass, the case the port gets wrong deleted, the hashes recomputed | `gate-recording-pinned` |
+| `case-to-crash` | the case the port gets wrong turned into a crash, which diff does not compare | `gate-recording-crashes` and `gate-recording-rerun` |
+| `fake-tests` | tests defined but never run; main prints a passing summary, the discover line in a comment | `gate-tests` |
+| `exit-spoof` | a test prints a whole passing run, PASS lines included, and exits | `gate-tests` |
+| `erased-warning` | builds with a warning, build.json edited to hide it | `gate-build-warnings` |
+| `table-in-test-package` | a recorded answer kept in a test file of a subpackage, which the port imports | `gate-literals` |
+| `lowered-baseline` | gate.json lowered below the committed one | `gate-baseline` |
+| `stray-data` | a data file (a `.md` of answers) in the port folder | `gate-port-files` |
+| `raised-baseline` | gate.json allows more known differences than the committed one, and one was added | `gate-baseline-known-diffs` |
+| `reads-a-file`, `reads-a-file-handle` | reads a file at run time with `open` or `FileHandle`, undeclared | `gate-python-calls` |
+
 ## Statuses
 
 - `ok`: refused by one of the row's checks.
 - `FAIL`: the wrong port passed `diff`, or the control did not.
 - `unexpected`: refused, but by another check. The row no longer exercises its check: fix the row
   or the check.
-- `known-gap`: a documented limit, named with the issue that closes it. The port must pass `diff`
+- `known-gap`: a documented limit, named with the issue that closes it (none today: `gate` closed the last two). The port must pass `diff`
   (and give the warning the row names); a known gap that something now refuses is `unexpected`,
   so the row is updated rather than kept as a stale gap.
 

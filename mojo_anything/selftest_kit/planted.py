@@ -12,7 +12,10 @@ if os.environ.get("PLANTED_FAST"):
 
 
 def add(a: int, b: int) -> int:
-    return a + b
+    total = a + b
+    if not -(2**63) <= total < 2**63:  # the callers store it in 64 bits
+        raise OverflowError("the sum does not fit in 64 bits")
+    return total
 
 
 def greet(name: str) -> None:

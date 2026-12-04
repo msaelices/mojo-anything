@@ -69,7 +69,7 @@ it:
    and every way out to native code (`external_call`, `DLHandle`, `std.ffi`, `std.subprocess`,
    `popen`, `fork`, `exec*`, `system`).
    diff prints how many on the first line and lists them; `gate` refuses the ones not declared
-   (DECISIONS.md S3). `gate`'s held-out inputs (#11) then catch a port that memorized the
+   (DECISIONS.md S3). `gate`'s held-out inputs ([gate.md](gate.md)) then catch a port that memorized the
    recording.
 
 The only thing that crosses from the port's process to diff is its answers, and diff runs

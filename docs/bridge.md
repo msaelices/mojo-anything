@@ -21,7 +21,7 @@ pixi run python -m mojo_anything.bridge check ports/unit --target path/to/unit.p
 | `bridge.json` | `new` | The original's signatures: names, kinds (positional-only, keyword-only), defaults, which parameters it changes in place; and what was left out and why. |
 | `_mojo_<module>.mojo` | `refresh` | Bindings: `PyInit__mojo_<module>` with `PythonModuleBuilder`, converting each argument to the port's Mojo type and the result back. Do not edit. |
 | `<module>_port.py` | `refresh` | The shim Python imports: the original's exact signatures, so keywords and defaults bind as in the original. Do not edit. |
-| `_mojo_<module>.so`, `build.json` | `build` | The extension, a hash of every other file in the folder, and the places the port reaches Python or native code directly. |
+| `_mojo_<module>.so`, `build.json` | `build` | The extension, a hash of every other file in the folder, the places the port reaches Python or native code directly, and the warnings (bridge's and the compiler's: `gate` refuses a port with any). |
 
 ## Trusting a built folder
 
@@ -83,10 +83,11 @@ A port that reaches Python, or native code, any other way is not declared by any
 reads the port's own Mojo files and lists in `build.json` (`python_calls`), with a warning:
 any import from `std.python` other than `PythonObject` (so also `Python as P`), `import
 std.python`, `Python.<anything>`, `external_call`, `DLHandle`, `std.ffi`, `std.subprocess`,
-`popen`, `fork`, `exec*` and `system` calls, any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...: the walks
+`popen`, `fork`, `exec*` and `system` calls, reading files (`open(`, `FileHandle`, `std.fs`, `std.pathlib`: a table read at run time is read by no check), any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...: the walks
 from a value to the interpreter's internals need no `Python.` at all); and every precompiled
 `.mojoc` or `.mojopkg`, which cannot be read. `check` recomputes the list, so editing
-`build.json` does not hide it, and `gate` refuses a port with any. The stubs import
+`build.json` does not hide it, and `gate` refuses any not declared, with a reason, in
+`python-calls.jsonl` ([gate.md](gate.md#declaring-calls-into-python)). The stubs import
 `PythonObject` only when a type needs it.
 
 The scan is a heuristic over source text. So `diff` and `gate` also run the port in a process
