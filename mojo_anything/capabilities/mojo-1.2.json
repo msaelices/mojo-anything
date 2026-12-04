@@ -1917,7 +1917,7 @@
       "status": "missing",
       "mojo": [],
       "community": [],
-      "note": "Use `Dict` with `.get(k, default)`.",
+      "note": "A `Dict` where each `d[k]` becomes `if k not in d: d[k] = <factory>()` then `d[k]`: reading a missing key inserts it (`len` and iteration see it), which `.get(k, default)` does not. Nested ones nest the same way.",
       "probes": [
         {
           "code": [
@@ -2773,7 +2773,7 @@
       "status": "missing",
       "mojo": [],
       "community": [],
-      "note": "Write the members as comptime constants of a small struct (the `enums` trap); `auto()` becomes numbers in order.",
+      "note": "As a class base: members become comptime constants of a small struct (the `enums` trap). `auto()` numbers 1, 2, 3 for `Enum` and `IntEnum`, gives powers of two for `Flag` and `IntFlag`, and the lower-case name for `StrEnum`. `Kind(v)`, `Kind[\"N\"]`, iterating the class and the str of a flag combination need code of their own. Any other use (`Enum(\"E\", names)`, `isinstance(x, Enum)`) has no rewrite.",
       "probes": [
         {
           "code": [

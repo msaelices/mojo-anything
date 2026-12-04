@@ -90,8 +90,8 @@ def test_unrecordable_functions_are_left_out_with_a_reason(tmp_path):
     assert "clock" in reasons["now"]
     assert "module state" in reasons["memo"]
     assert "mutable default" in reasons["remember"]
-    assert reasons["_private"] == "is not an exported function of the unit"
-    assert "_private" not in {c.fn for c in rec.cases}
+    # A private function named with --fn is recorded like a public one (#49).
+    assert "_private" not in reasons and "_private" in {c.fn for c in rec.cases}
     assert "pick_separator" not in reasons, "a read-only module table must not block a function"
 
 

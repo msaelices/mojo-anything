@@ -174,6 +174,9 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
         lost = {fn: why for fn, why in answer["skipped"].items() if functions and fn in functions}
         if lost:
             raise BridgeFailed("cannot bridge the functions asked for: " + "; ".join(f"{fn} {why}" for fn, why in lost.items()))
+        clash = [fn for fn in answer["functions"] if fn in SHIM_NAMES or (fn.startswith("__") and fn.endswith("__"))]
+        if clash:
+            raise BridgeFailed(f"cannot bridge {', '.join(clash)}: the shim uses the name itself, or a module-level dunder would change how Python treats the shim")
         if not answer["functions"]:
             raise BridgeFailed(f"nothing to bridge in {target}: " + ("; ".join(f"{k} {v}" for k, v in answer["skipped"].items()) or "no exported functions"))
         verdict = judge(target, functions, answer, load_timeout)

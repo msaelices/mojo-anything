@@ -226,7 +226,7 @@ def _run_one(original: Original, call: dict) -> dict:
     return answer
 
 
-def _capture_from_tests(target: str, pytest_args: list[str], limit: int, seed: int, timeout: float) -> tuple[dict, list[str]]:
+def _capture_from_tests(target: str, pytest_args: list[str], limit: int, seed: int, timeout: float, functions: list[str] | None = None) -> tuple[dict, list[str]]:
     """Run the original's tests with the capture plugin; return what it captured and warnings."""
     with tempfile.TemporaryDirectory(prefix="mojo-anything-capture-") as scratch:
         out = Path(scratch) / "captured.json"
@@ -237,6 +237,7 @@ def _capture_from_tests(target: str, pytest_args: list[str], limit: int, seed: i
             _capture_env.ENV_OUT: str(out),
             _capture_env.ENV_LIMIT: str(limit),
             _capture_env.ENV_SEED: str(seed),
+            _capture_env.ENV_ONLY: ",".join(functions or []),
             "PYTHONPATH": os.pathsep.join(filter(None, [package_root, os.environ.get("PYTHONPATH")])),
             "PYTHONDONTWRITEBYTECODE": "1",  # leave the original's folders as they were
             "PYTHONHASHSEED": "0",  # set iteration order in the tests, so the same seed gives the same sample
@@ -270,7 +271,8 @@ def _capture_from_tests(target: str, pytest_args: list[str], limit: int, seed: i
     if run.returncode == 1:
         warnings.append(f"some of the original's tests fail; their calls are recorded with what the original does now:\n{tail}")
     if not captured["seen"]:
-        raise RecordFailed(f"the tests never called a public function of {target}: {' '.join(pytest_args)}")
+        asked = f"the functions asked for ({', '.join(functions)})" if functions else "a public function"
+        raise RecordFailed(f"the tests never called {asked} of {target}: {' '.join(pytest_args)}")
     return captured, warnings
 
 
@@ -344,7 +346,7 @@ def record(
             planner, first, second = originals
             captured = None
             if from_tests:
-                captured, test_warnings = _capture_from_tests(target, from_tests, test_calls, seed, tests_timeout)
+                captured, test_warnings = _capture_from_tests(target, from_tests, test_calls, seed, tests_timeout, functions)
                 report.warnings.extend(test_warnings)
             status, plan = planner.request(("plan", functions, count, seed, extra), load_timeout)
             if status != "ok":
