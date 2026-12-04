@@ -144,15 +144,24 @@ def schema_problems(matrix: dict) -> list[str]:
 # ---------------------------------------------------------------------------------------------
 
 
-def diagnostics(output: str) -> list[str]:
+def diagnostics(output: str) -> list[tuple[list[str], str]]:
     """Split compiler output into diagnostics: each `error:` line with the lines after it, up to
-    the next `error:`."""
+    the next `error:`. For each, the places it blames (its own `file:line:` prefix, or for a failed
+    instantiation those of its `call expansion failed` notes) and its whole text."""
     blocks: list[list[str]] = []
     for line in output.splitlines():
-        if "error:" in line or not blocks:
+        if ": error:" in line:
             blocks.append([])
-        blocks[-1].append(line)
-    return ["\n".join(block) for block in blocks if any("error:" in line for line in block)]
+        if blocks:
+            blocks[-1].append(line)
+    out = []
+    for block in blocks:
+        head = block[0]
+        blamed = [head.split(": error:")[0]]
+        if "function instantiation failed" in head:
+            blamed += [line.split(": note:")[0] for line in block[1:] if ": note: call expansion failed" in line]
+        out.append((blamed, "\n".join(block)))
+    return out
 
 
 def run_probe(probe: dict, *, mojo: str = "mojo", timeout: float = PROBE_TIMEOUT) -> str | None:
@@ -176,10 +185,10 @@ def run_probe(probe: dict, *, mojo: str = "mojo", timeout: float = PROBE_TIMEOUT
             # The refusal must be the one claimed, on the line claimed: not any slip in the probe.
             # One diagnostic (an error and the notes after it) must name the line and the text.
             where = f"probe.mojo:{probe['line']}:"
-            blocks = diagnostics(output)
-            if not any(where in block for block in blocks):
+            blocks = [text for blamed, text in diagnostics(output) if any(where in place for place in blamed)]
+            if not blocks:
                 return f"refused, but not on line {probe['line']}: {errors[:300]}"
-            if not any(where in block and probe["error"] in block for block in blocks):
+            if not any(probe["error"] in text for text in blocks):
                 return f"refused on line {probe['line']}, but not with {probe['error']!r}: {errors[:300]}"
             return None
         if not built:
@@ -486,10 +495,11 @@ def resolve_packages(community: dict[str, list[dict]], modular: dict[str, list[d
                 verdict, why = "unknown", "its pins admit the compiler; the build was not inspected"
             elif not versions:
                 verdict, why = "unknown", "its pins admit the compiler, but it ships no precompiled Mojo to tell which compiler built it"
+            elif set(versions) - {compiler, "unreadable"}:
+                other = [v for v in versions if v not in (compiler, "unreadable")]
+                verdict, why = "no", f"precompiled by Mojo {', '.join(other)}, which Mojo {compiler} refuses to import"
             elif "unreadable" in versions:
                 verdict, why = "unknown", "its pins admit the compiler, but a precompiled file's header could not be read"
-            elif versions != [compiler]:
-                verdict, why = "no", f"precompiled by Mojo {', '.join(versions)}, which Mojo {compiler} refuses to import"
         if not cyclic:
             memo[key] = (verdict, why)
         return verdict, why, cyclic

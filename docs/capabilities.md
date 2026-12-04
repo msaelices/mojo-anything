@@ -32,8 +32,9 @@ before porting.
 Every language and stdlib claim carries probes: small Mojo programs, each stating that it builds
 and prints a given output, that it crashes (killed by a signal, printing a given message: not an
 exit code the program chose), or that the compiler refuses it with a given error on a given line
-(one diagnostic, the error and its notes, must name that line and contain that text, so a slip
-elsewhere in the probe cannot pass for the refusal it claims).
+(an error the compiler reports at that line, or for a failed instantiation at a call it expands
+there, must carry that text among its notes, so a slip elsewhere in the probe cannot pass for the
+refusal it claims).
 `check` builds and runs them all on the installed compiler (about two minutes) and names each
 that does not do what the matrix says; `--only ID` runs one entry's. The test suite runs them on
 Mojo 1.2.

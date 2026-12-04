@@ -102,6 +102,10 @@ def test_a_probe_that_does_not_do_what_it_claims_is_reported():
            "    def double(self) -> Int:", "        return self.y * 2", "", "", "def main() raises:", "    print(P().y)"]
     assert caps.run_probe({"code": two, "builds": False, "error": "use of unknown declaration 'property'", "line": 7}) is None
     assert "but not with" in caps.run_probe({"code": two, "builds": False, "error": "use of unknown declaration 'property'", "line": 5})
+    # Nor does a note that merely points at the claimed line ("function declared here").
+    called = ["def main() raises:", '    print(f("x"))', "", "", "", "def f(a: Int) -> Int:", "    return a"]
+    assert caps.run_probe({"code": called, "builds": False, "error": "cannot be converted", "line": 2}) is None
+    assert "not on line 6" in caps.run_probe({"code": called, "builds": False, "error": "cannot be converted", "line": 6})
     # A crash is a signal with its message; an exit code the program chose is not one.
     exits = ["from std.sys import exit", "", "", "def main() raises:", "    exit(255)"]
     assert "did not crash (exit 255)" in caps.run_probe({"code": exits, "builds": True, "crash": "out of bounds"})
@@ -112,8 +116,10 @@ def test_a_probe_that_does_not_do_what_it_claims_is_reported():
 
 def test_compiler_output_splits_into_diagnostics():
     out = "a.mojo:1:1: error: function instantiation failed\na.mojo:3:5: note: here\nconstraint failed: X\na.mojo:9:1: error: Y\n"
-    blocks = caps.diagnostics("warmup\n" + out)
-    assert len(blocks) == 2 and "a.mojo:3:5" in blocks[0] and "constraint failed: X" in blocks[0] and "Y" in blocks[1]
+    out = out.replace("note: here", "note: call expansion failed") + "a.mojo:7:1: note: function declared here\n"
+    (first, text), (second, _) = caps.diagnostics("warmup\n" + out)
+    assert first == ["a.mojo:1:1", "a.mojo:3:5"] and "constraint failed: X" in text  # a failed instantiation blames the call
+    assert second == ["a.mojo:9:1"]  # a note that points elsewhere is not blamed
 
 
 @pytest.mark.parametrize(("spec", "version", "ok"), [
