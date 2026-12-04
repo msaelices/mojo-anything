@@ -9,21 +9,28 @@ O(n·m) dynamic programming over two strings.
 | --- | --- |
 | `original/` | the original (see `NOTICE.md`) |
 | `port/` | `port.mojo`, `test_levenshtein.mojo` (the original's doctests plus code-point cases), and what bridge generates |
-| `recording/` | 442 recorded cases and `gate.json` |
-| `inputs.jsonl` | 21 pairs per function added to the generated ones: words of 8 to 400 characters, some with accents, CJK, emoji and a combining accent |
+| `recording/` | 448 recorded cases and `gate.json` |
+| `inputs.jsonl` | 24 pairs per function added to the generated ones: classic and empty words, words of 8 to 400 characters, some with accents, CJK, emoji and a combining accent, and code points that share their low 16 bits (`\U0001F600` against `\uF600`) |
 
 `benchmark_levenshtein_distance` is left out: it takes a callback and times itself.
 
 ## The verdict
 
 ```
-gate: PASS [held-out seed 2716339635; no gate.json yet: nothing to ratchet against; this pass sets it]
+gate: PASS [held-out seed 3119310599; --recording-changed: the recording is not checked against the last pass's]
 ```
 
-**No loosening at all**: every one of the 442 recorded cases matches, exception messages
-included (recorded with `--messages`), with no tolerance, no known differences and no calls
-into Python. 100 fresh and 441 near-recorded held-out inputs match, and `fuzz` with 1000 inputs
-per function found no difference.
+(`--recording-changed` because the review added the 16-bit pairs and the unit was recorded again;
+the next run, against this baseline, needs no flag.)
+
+**No loosening**: every one of the 448 recorded cases matches, with no tolerance, no known
+differences and no calls into Python (recorded with `--messages`, though every recorded call
+returns a value, so there is no message to compare). The held-out inputs and `fuzz` with 1000
+inputs per function found no difference.
+
+**Its domain** is `str` arguments, as the original's hints declare. The original also works on
+any sequence (lists, tuples, `bytes`); the port refuses those at the boundary (`PortCannotTake`),
+which diff counts as a difference, never a match.
 
 ## The port
 
@@ -36,7 +43,7 @@ another is 1, a combining accent is an insertion of its own.
 
 ## Bench
 
-`bench`, bridge included, one pinned CPU, over the 221 recorded calls of each function (short
+`bench`, bridge included, one pinned CPU, over the recorded calls of each function (short
 generated words and the longer ones of `inputs.jsonl`):
 
 | Function | Original | Port | Speedup |
@@ -44,7 +51,9 @@ generated words and the longer ones of `inputs.jsonl`):
 | `levenshtein_distance` | 401 µs | 14.8 µs | **27.3x** |
 | `levenshtein_distance_optimized` | 420 µs | 14.7 µs | **28.8x** |
 
-By word length (timeit through the shim, so bridge included):
+The mix matters: the review measured 18.1x over the 200 generated calls alone (66.5 µs against
+3.67 µs) and 29.2x over the hand-written ones (3.5 ms against 120 µs), which hold most of the
+original's time. By word length (timeit through the shim, so bridge included):
 
 | Words | Original | Port | Speedup |
 | --- | ---: | ---: | ---: |
@@ -61,4 +70,7 @@ porting, against colorsys (#16), whose calls did less work than one crossing of 
 ## What the tooling did
 
 Nothing broke: analyze judged it portable, with the right traps (`len` on a `str`, `xs[-1]`, an
-untyped list literal), and the loop ran in one pass, the port matching on its first build.
+untyped list literal, an `Int` that may overflow), and the loop ran in one pass, the port
+matching on its first build. The review found one gap: the strings record, fuzz and gate draw
+come from a small fixed alphabet, so a port keeping only the low 16 bits of each code point
+passed every check until the pairs above were added (#54 asks for code points from every plane).
