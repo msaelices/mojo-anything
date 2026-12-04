@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run a mojo-anything tool from any folder, with this checkout's pixi environment (Mojo 1.2):
+#
+#     mojo-anything <tool> [args]      tool: analyze bridge record diff fuzz bench gate capabilities selftest
+#
+# Paths in the arguments are taken from the folder you run it in. MOJO_ANYTHING_ENV=nightly uses
+# the nightly environment instead of the default one.
+set -euo pipefail
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+tools="analyze bridge record diff fuzz bench gate capabilities selftest"
+if [[ $# -eq 0 || " $tools " != *" $1 "* ]]; then
+    echo "usage: mojo-anything <tool> [args]; tool is one of: $tools" >&2
+    exit 2
+fi
+tool="$1"
+shift
+PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec pixi run --manifest-path "$root/pixi.toml" \
+    --environment "${MOJO_ANYTHING_ENV:-default}" python -m "mojo_anything.$tool" "$@"

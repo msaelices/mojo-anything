@@ -1,0 +1,18 @@
+{
+  "name": "mojo-anything",
+  "owner": {
+    "name": "Manuel Saelices"
+  },
+  "metadata": {
+    "description": "Port Python code to Mojo, one unit at a time, verified against the original"
+  },
+  "plugins": [
+    {
+      "name": "mojo-anything",
+      "description": "The mojo-anything workflow: analyze, bridge, record, port, diff, fuzz, bench, gate. The plugin carries the tooling (bin/mojo-anything) with the skill.",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/mojo-anything"]
+    }
+  ]
+}

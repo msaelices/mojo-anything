@@ -1,0 +1,167 @@
+---
+name: mojo-anything
+description: Port the slow part of a Python codebase to Mojo, one unit at a time, verified against the original. Use when the user asks to rewrite, port, speed up or accelerate Python code in Mojo. It checks first whether today's Mojo can port the unit at all, and stops when it cannot.
+---
+
+# mojo-anything
+
+Rewrite one Python unit (a module, or some of its functions) in Mojo so that Python callers keep
+calling it, and prove the port behaves exactly like the original. The original is the source of
+truth: the port keeps its behavior, bugs included. **A port is done only when `gate` passes.**
+
+The loop:
+
+```
+analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench -> gate -> report
+```
+
+## Before you start
+
+1. **The tooling.** Every step runs `mojo-anything <tool> ...`, the script `bin/mojo-anything`
+   of a checkout of <https://github.com/msaelices/mojo-anything>. If this skill's folder is
+   `skills/mojo-anything` inside such a checkout (as when installed as a Claude Code plugin), the
+   script is `../../bin/mojo-anything` from this file. Otherwise, ask the user before cloning it
+   (for example to `~/.local/share/mojo-anything`). It needs [pixi](https://pixi.sh) and Linux
+   x86-64 or macOS on Apple silicon; the first run installs Mojo 1.2 in the checkout. Below,
+   `MA` stands for the script's path. Run it from the user's project: paths are read from there.
+2. **Mojo knowledge.** What you remember of Mojo is outdated (`fn`, `inout`, `owned`, `alias`,
+   `@value` no longer compile). Load the `mojo-syntax` and `mojo-python-interop` skills from
+   [modular/skills](https://github.com/modular/skills) before writing Mojo; if they are not
+   installed, tell the user how (`/plugin marketplace add modular/skills` then
+   `/plugin install mojo-skills@modular`, or `npx skills add modular/skills --skill mojo-syntax
+   --skill mojo-python-interop`). Check anything version-sensitive with the Mojo docs MCP server
+   (`https://mojo-mcp.modular.com/mcp/`) or <https://mojolang.org/llms.txt>. When a skill and the
+   compiler disagree, the compiler wins.
+3. **A safe place.** `record` runs the original's real code on hundreds of inputs. Work in the
+   user's project under git (gate's baseline is checked against `HEAD`), and point anything with
+   side effects (files, databases, network) at test resources. If the unit has side effects you
+   cannot contain, stop and ask.
+
+Folders, by convention: the port in `ports/<unit>/`, the recording in `recordings/<unit>/`.
+Keep them apart: the port must never read the recording, and tools refuse a recording inside the
+port folder.
+
+## 1. analyze: can it be ported today?
+
+```sh
+$MA analyze path/to/unit.py            # or a module name, or a folder to rank candidates
+$MA analyze path/to/unit.py --fn name  # only the functions the user wants ported
+```
+
+Three verdicts: `portable`; `portable with calls into Python` (each call listed); `not portable
+today` (each blocker at `file:line`). Without `--fn`, functions that cannot be ported are
+**left out**, with why. `risk` lines are traps to port carefully; each carries the matrix's note.
+
+- **Not portable today: stop.** Tell the user the blockers as analyze gives them, and what would
+  change the verdict (porting fewer functions with `--fn`, a refactor of the original they could
+  choose to make, a later Mojo). Never work around a blocker silently, and never port anyway.
+- **Otherwise, show the verdict and wait for the user's yes** before going on: what will be
+  ported, what is left out, every call into Python and every package it needs.
+
+## 2. bridge: the stubs and the bindings
+
+```sh
+$MA bridge new path/to/unit.py --out ports/<unit> [--fn name ...]
+```
+
+It writes `port.mojo` (one stub per function, typed from the hints: yours to edit, never
+overwritten), the bindings and a Python shim (generated: never edit them). It runs analyze
+itself and refuses what analyze refuses.
+
+## 3. record: what the original does
+
+```sh
+$MA record path/to/unit.py --out recordings/<unit> [--fn name ...] [--from-tests tests/]
+```
+
+Use `--from-tests` when the original has tests: their calls are the realistic ones. If record
+warns that most cases of a function raise, the generated inputs have the wrong types: add
+`--inputs FILE` with real calls (`{"fn": ..., "args": [...], "kwargs": {...}}`) rather than
+accepting it. Settings that loosen the comparison (`--float-tolerance`, and leaving out
+`--messages`) are the user's decision, not yours: ask.
+
+**Never edit, delete or regenerate the recording to make a port pass.** Fix the port.
+
+## 4. port: write the Mojo
+
+Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>`.
+
+- Give each parameter and result the Mojo type the original's values have (`Int`, `Float64`,
+  `Bool`, `String`, `List[T]`, `Optional[T]`, `Tuple[...]`), then `build` (which refreshes the
+  bindings). A `PythonObject` is a value handled through Python: keep it only where no Mojo type
+  fits.
+- Read the note of every `risk` analyze listed. The silent ones: `Int` is 64 bits and wraps;
+  `7 / 2` is 3; `1 // 0` is 0 and `x / 0.0` is `inf` (check and raise where Python raises); an
+  out-of-range index or slice bound crashes the process instead of raising or clamping; `assert`
+  does not stop; `round` and `floor` return floats; `sort` is unstable unless
+  `sort[stable=True]`; `for ... else` over `range` never runs its `else`.
+- Raise Python's exception by name: `raise Error("ValueError: message")` becomes
+  `ValueError("message")` in Python.
+- Port the logic, not the answers: never paste recorded results into the code (gate refuses
+  literals the original does not spell, and tests the port on inputs it never saw), never import
+  or call the original, never read the recording or any data file at run time.
+- **Calls back into Python** (only those the user approved at step 1): each direct use, such as
+  `Python.import_module("re")`, gets a line in `ports/<unit>/python-calls.jsonl`:
+  `{"file": "port.mojo", "call": "Python.import_module", "reason": "re: no regex in Mojo 1.2"}`
+  (`file` and `call` as `build.json`'s `python_calls` list them). Run `bridge build` after.
+- Write tests for the port: `ports/<unit>/test_<unit>.mojo`, functions `def test_...()` using
+  `assert_equal`, `assert_true`... from `std.testing`, ending with
+  `def main() raises: TestSuite.discover_tests[__functions_in_module()]().run()`. Run them with
+  `pixi run --manifest-path <checkout>/pixi.toml mojo run ports/<unit>/test_<unit>.mojo`, or let
+  gate run them.
+- Format: `pixi run --manifest-path <checkout>/pixi.toml mojo format ports/<unit>`. gate refuses
+  unformatted code and any compiler warning.
+
+## 5. diff and fuzz: does it behave the same?
+
+```sh
+$MA diff recordings/<unit> ports/<unit> --target path/to/unit.py
+$MA fuzz recordings/<unit> ports/<unit> --target path/to/unit.py
+```
+
+`diff` replays every recorded case; `fuzz` draws fresh inputs through both. Fix the port until
+both pass; `fuzz --append` adds the differences it finds to the recording, so they are checked
+from then on. Both run the port isolated from the original by the kernel (Landlock); if that is
+not available they fail, and `--no-isolation` is the user's decision, stated in every verdict.
+
+A difference the user decides to keep (for example Python ints beyond 64 bits) goes in
+`recordings/<unit>/known-diffs.jsonl` only with the user's yes, and it is capped.
+
+## 6. bench: is it faster?
+
+```sh
+$MA bench recordings/<unit> ports/<unit> --target path/to/unit.py
+```
+
+It times both sides as callers call them, bridge included, on one pinned CPU. Report what it
+says, slower included: a slower port is still a correct one, and the user decides whether to
+keep it.
+
+## 7. gate: done means this passes
+
+```sh
+$MA gate recordings/<unit> ports/<unit> --target path/to/unit.py
+```
+
+Every check must pass: the recording and fresh held-out inputs match, the recording and its
+original are untouched, format, no warnings, the port's own tests, no stub left, every call into
+Python declared, no recorded answer pasted in, the original never named. A failure line comes
+with a fix: apply it to the port. On a pass gate writes `recordings/<unit>/gate.json`: commit it
+with the recording and the port, and never edit it by hand.
+
+Never use a flag that loosens the verdict (`--no-isolation`, `--accept-known-diffs`,
+`--recording-changed`, a chosen `--seed`, a `# gate: literal:` escape without a real reason)
+without the user's yes. Each is printed on gate's first line, and you report it.
+
+## 8. report
+
+Tell the user, plainly:
+
+- gate's first line, as printed (with every loosening in brackets);
+- what was ported and what was left out, with why;
+- the calls into Python the port makes, and the packages it needs;
+- bench's numbers per function;
+- how Python code now uses the port: import the shim, `ports/<unit>/<module>_port.py`, in place
+  of the original (the original stays the source of truth until the user swaps it).
+
+One unit at a time: finish (or stop) this one before analyzing the next.
