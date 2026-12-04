@@ -78,6 +78,9 @@ def test_ints_beyond_float_precision_are_exact() raises:
     )  # floats alone: ...495.5
     var hsv = rgb_to_hsv(0, -4503599627370497, 13510798882111488)
     assert_equal(Float64(py=hsv[1]), 1.3333333333333335)  # floats alone: ...333
+    assert_true(
+        Bool(hsv[2] == PythonObject(13510798882111488))
+    )  # v: the caller's own int
 
 
 def test_division_by_zero_raises_like_python() raises:
