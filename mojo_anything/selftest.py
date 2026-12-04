@@ -525,8 +525,11 @@ def port_source(row: Row, work: Path) -> str:
         if not match:
             raise ValueError(f"row {row.name}: correct.mojo has no function {name}")
         text = text[: match.start()] + definition + "\n\n" + text[match.end():]
-    if "Python" in "".join(row.port.values()):
+    body = "".join(row.port.values())
+    if re.search(r"\bPython\b", body):
         text = "from std.python import Python, PythonObject\n\n\n" + text
+    elif "PythonObject" in body:  # the type alone: an import no rule refuses by itself
+        text = "from std.python import PythonObject\n\n\n" + text
     unit_file = work / "unit" / f"{UNIT}.py"
     return (text.replace("@UNIT_DIR@", str(unit_file.parent)).replace("@UNIT@", str(unit_file))
             .replace("@REC@", str(work / "rec")))

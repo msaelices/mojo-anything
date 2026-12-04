@@ -85,8 +85,9 @@ A `str` with lone surrogates cannot become a Mojo `String` and is refused too.
 A `PythonObject` parameter or result of a bridged function is a declared call back into Python:
 operations on it, in that function's body, run Python code. A `PythonObject` anywhere else is a
 call no type declares: one the port builds from a Mojo value (`PythonObject(x).bit_length()` in
-a function whose signature has none), one in a helper's signature or at module level, and a
-call from undeclared code to a function that declares one. A port that reaches Python, or
+a function whose parameter and result types have none), one in a default value, a helper's
+signature or at module level, and any use of a declaring function's name from undeclared code
+(a call, a reference, a call split over lines), in `port.mojo` or a helper file. A port that reaches Python, or
 native code, any other way is not declared by any type either. `build`
 reads the port's own Mojo files and lists in `build.json` (`python_calls`), with a warning:
 any import from `std.python` other than `PythonObject` (so also `Python as P`), `import

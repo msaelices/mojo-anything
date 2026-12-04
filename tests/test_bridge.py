@@ -377,5 +377,36 @@ def test_a_python_object_the_port_builds_itself_is_a_call(tmp_path):
         "    return x\n"
     )
     hits = bridge.python_calls(tmp_path, set())
-    assert hits == ["port.mojo:3: PythonObject", "port.mojo:11: PythonObject", "port.mojo:15: f(",
+    assert hits == ["port.mojo:3: PythonObject", "port.mojo:11: PythonObject", "port.mojo:15: f",
                     "port.mojo:18: PythonObject"], hits
+
+
+def _calls(tmp_path, port: str, bridged=("f", "g"), **helpers) -> list[str]:
+    (tmp_path / "bridge.json").write_text(json.dumps({"functions": {n: {} for n in bridged}}))
+    (tmp_path / "port.mojo").write_text(port)
+    for name, text in helpers.items():
+        (tmp_path / f"{name}.mojo").write_text(text)
+    return bridge.python_calls(tmp_path, set())
+
+
+DECLARED = "def f(a: PythonObject, b: Int) raises -> Int:\n    return Int(py=a) + b\n\n\n"
+
+
+def test_a_python_object_in_a_default_does_not_declare_the_function(tmp_path):
+    port = "def g(s: String = String(PythonObject())) raises -> String:\n    return String(py=PythonObject(s).upper())\n"
+    assert _calls(tmp_path, port) == ["port.mojo:1: PythonObject", "port.mojo:2: PythonObject"]
+
+
+def test_a_declared_function_reached_by_reference_or_a_split_call_is_a_call(tmp_path):
+    assert _calls(tmp_path, DECLARED + "def g(n: Int) raises -> Int:\n    var h = f\n    return h(n, 0)\n") == ["port.mojo:6: f"]
+    assert _calls(tmp_path, DECLARED + "def g(n: Int) raises -> Int:\n    return (f\n        (n, 0))\n") == ["port.mojo:6: f"]
+
+
+def test_a_helper_file_calling_a_declared_function_is_a_call(tmp_path):
+    helper = "from port import f\n\n\ndef h(n: Int) raises -> Int:\n    return f(n, 0)\n"
+    assert _calls(tmp_path, DECLARED, helper=helper) == ["helper.mojo:1: f", "helper.mojo:5: f"]
+
+
+def test_a_declared_function_with_a_signature_over_several_lines_is_declared(tmp_path):
+    port = "def f(\n    a: PythonObject,\n    b: Int,\n) raises -> Int:\n    var t: PythonObject = a.upper()\n    return Int(py=t) + b\n"
+    assert _calls(tmp_path, port) == []

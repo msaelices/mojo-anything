@@ -64,7 +64,7 @@ imports, a `PythonObject` built anywhere else: `{"call": "PythonObject"}`, ...) 
 {"file": "port.mojo", "call": "from std.python import", "reason": "for the above"}
 ```
 
-`file` and `call` are an entry of `build.json`'s `python_calls` without its line number. Run
+`file` and `call` are an entry of `build.json`'s `python_calls` without its line number. One declaration therefore covers every call of that kind in the file, later ones included; the count it covers is printed. Run
 `bridge build` after changing the file. The count of declared calls goes on the first line.
 
 ## Literals
