@@ -6,6 +6,10 @@ are an int or a float depending on the arguments (`Tuple[PythonObject, ...]`), i
 bits, Python's float `%` and `int()`, and float arithmetic that must not be fused into FMAs
 (`--fp-mode contract=off`). A change to bridge, to the bindings or to the compiler that breaks
 any of them fails here. The write-up is `fixtures/colorsys/WRITEUP.md`.
+
+Both halves count: diff's recorded cases alone catch the exact-int path for ints beyond 2**52;
+fuzz (seed 16, hypothesis pinned by pixi.lock) alone catches the `int(h*6) % 6` branch for
+values past 9e18 and a truncation that rounds negative hues.
 """
 
 from __future__ import annotations
@@ -28,4 +32,4 @@ def test_the_colorsys_port_still_matches_its_original(tmp_path):
     result = diff(root / "recording", root / "port", target)
     assert result.passed, result.first_line()
     fresh = fuzz(root / "recording", root / "port", target, seed=16, examples=100)
-    assert fresh.passed, fresh
+    assert fresh.passed, fresh.first_line()

@@ -16,14 +16,14 @@ whole loop. Folders:
 | `recording/` | 1208 recorded cases (gate's baseline is not kept: the test runs diff and fuzz) |
 | `inputs.jsonl` | 8 calls added to the generated ones (`record --inputs`): results that stay ints, and ints a `Float64` cannot hold (4 of them only the exact-int path gets right) |
 
-## The verdict
+## The verdict (when it was ported, #16)
 
 ```
 gate: PASS [held-out seed 1512284759; --recording-changed: the recording is not checked against the last pass's; exception messages not compared]
 ```
 
-(`--recording-changed` because the review added `inputs.jsonl` and the unit was recorded again;
-the next run, against this baseline, needs no flag.)
+(`--recording-changed` because the review added `inputs.jsonl` and the unit was recorded again.
+Gate's baseline is not kept here: the regression test runs diff and fuzz instead.)
 
 - **Every recorded case matches exactly**: 1208 of 1208, **no float tolerance**. diff compares
   floats exactly and by type: `1` and `1.0` differ, `-0.0` and `0.0` differ, NaN matches NaN.
@@ -36,12 +36,9 @@ the next run, against this baseline, needs no flag.)
 - No known differences, no calls into Python to declare, no literal escapes; 6 tests, 26
   assertions.
 
-To run it again (from the repo root):
-
-```sh
-pixi run python -m mojo_anything.bridge build tests/fixtures/colorsys/port
-pixi run python -m mojo_anything.gate tests/fixtures/colorsys/recording tests/fixtures/colorsys/port --target tests/fixtures/colorsys/original/colorsys.py
-```
+To check it again (from the repo root): `pixi run pytest tests/test_colorsys_regression.py`. It
+builds a copy of the fixture in a temporary folder, so the repo stays as it is; building or
+gating in place would rewrite `port/build.json` and write a `gate.json`.
 
 ## The port
 
