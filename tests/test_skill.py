@@ -48,10 +48,13 @@ def test_the_script_runs_a_tool_from_another_folder(tmp_path):
     shutil.copy(ROOT / "tests" / "fixtures" / "analyze" / "shapes.py", unit)
     run = subprocess.run([str(SCRIPT), "analyze", "shapes.py"], cwd=tmp_path, capture_output=True, text=True, timeout=600)
     assert run.returncode == 1 and "shapes.py: not portable today" in run.stdout, run.stdout + run.stderr
-    # A module of the user's named like one the tools import does not replace it.
+    # A module in the folder the script runs from, named like one the tools import, does not
+    # replace it. (Next to the unit it would: the original imports from its own folder.)
+    (tmp_path / "src").mkdir()
+    shutil.move(unit, tmp_path / "src" / "shapes.py")
     (tmp_path / "random.py").write_text("raise SystemExit(7)\n")
     (tmp_path / "ast.py").write_text("raise SystemExit(7)\n")
-    again = subprocess.run([str(SCRIPT), "analyze", "shapes.py"], cwd=tmp_path, capture_output=True, text=True, timeout=600)
+    again = subprocess.run([str(SCRIPT), "analyze", "src/shapes.py"], cwd=tmp_path, capture_output=True, text=True, timeout=600)
     assert again.returncode == 1 and "shapes.py: not portable today" in again.stdout, again.stdout + again.stderr
     usage = subprocess.run([str(SCRIPT), "rm"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert usage.returncode == 2 and "usage: mojo-anything" in usage.stderr
