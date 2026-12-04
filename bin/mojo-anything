@@ -18,9 +18,15 @@ if ! command -v pixi >/dev/null; then
 fi
 tool="$1"
 shift
-# -P (and PYTHONSAFEPATH, for the processes the tools start): the user's folder is not on the
-# tools' import path, so a random.py or ast.py there cannot replace a module the tools import.
-# Units are given as .py paths.
-PYTHONSAFEPATH=1 PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec pixi run --frozen \
+# The user's folder stays off the tools' import path, so a random.py or ast.py there cannot
+# replace a module the tools import: -P (and PYTHONSAFEPATH, for the processes the tools start),
+# and only absolute entries of an inherited PYTHONPATH (an empty or relative one means the
+# current folder). Units are given as .py paths.
+pythonpath="$root"
+IFS=: read -r -a inherited <<< "${PYTHONPATH:-}"
+for entry in "${inherited[@]+"${inherited[@]}"}"; do
+    [[ "$entry" == /* ]] && pythonpath="$pythonpath:$entry"
+done
+PYTHONSAFEPATH=1 PYTHONPATH="$pythonpath" exec pixi run --frozen \
     --manifest-path "$root/pixi.toml" --environment "${MOJO_ANYTHING_ENV:-default}" \
     python -P -m "mojo_anything.$tool" "$@"
