@@ -8,11 +8,12 @@ on Mojo 1.2 (`tests/test_traps_guide.py` runs them all). The capability matrix
 ## Integer division and remainder
 
 `//` and `%` round toward negative infinity in both, so negative operands agree. `/` does not:
-on `Int` values it is integer division (on literals it gives a float, which hides the trap in a
-quick test). Division by zero raises in Python and gives 0 in Mojo.
+on `Int` values it is truncating integer division (`-7 / 2` is -3, where `//` gives -4); on
+literals it gives a float, which hides the trap in a quick test. An int `//` or `%` by zero gives
+0, and a float `/ 0.0` gives `inf` or `nan`, where Python raises `ZeroDivisionError`.
 
 ```python
-a, b = 7, 2
+a, b = -7, 2
 print(-7 // 2, -7 % 2, 7 % -2, a / b)
 try:
     a // 0
@@ -21,73 +22,108 @@ except ZeroDivisionError as e:
 ```
 
 ```output
--4 1 -1 3.5
+-4 1 -1 -3.5
 ZeroDivisionError: integer division or modulo by zero
 ```
 
 ```mojo
 def div(a: Int, b: Int) raises -> Float64:
+    """Python's `/` on ints, exactly while both are at most 2**53 in size; beyond that the
+    conversions round, and the port guards or the user accepts a known difference."""
     if b == 0:
         raise Error("ZeroDivisionError: division by zero")
-    return Float64(a) / Float64(b)  # Python's `/` on ints
+    return Float64(a) / Float64(b)
 
 
 def main() raises:
-    var a: Int = 7
+    var a: Int = -7
     var b: Int = 2
     print(-7 // 2, -7 % 2, 7 % -2, a / b, div(a, b))
     var zero: Int = 0
-    print(a // zero, a % zero)  # no error
+    var one: Float64 = 1.0
+    print(a // zero, a % zero, one / Float64(zero))  # no error
 ```
 
 ```output
--4 1 -1 3 3.5
-0 0
+-4 1 -1 -3 -3.5
+0 0 inf
 ```
 
 ## `round`
 
 Both round halves to even, but Mojo's `round` returns a float where Python's returns an int, and
-`round(x, n)` does not round like Python's (which rounds the exact binary value).
+`round(x, n)` does not round like Python's (which rounds the exact binary value). Converting the
+float back with `Int(...)` gives a wrong number for NaN, infinities and anything beyond 64 bits,
+where Python raises or returns a big int: check first.
 
 ```python
 print(round(2.5), round(3.5), round(2.675, 2))
+try:
+    round(float("nan"))
+except ValueError as e:
+    print("ValueError:", e)
 ```
 
 ```output
 2 4 2.67
+ValueError: cannot convert float NaN to integer
 ```
 
 ```mojo
+from std.math import isinf, isnan, nan
+
+
+def to_int(x: Float64) raises -> Int:
+    """`Int(x)` where Python's int(x) would raise, or need more than 64 bits."""
+    if isnan(x):
+        raise Error("ValueError: cannot convert float NaN to integer")
+    if isinf(x):
+        raise Error("OverflowError: cannot convert float infinity to integer")
+    if x >= 9223372036854775808.0 or x < -9223372036854775808.0:
+        raise Error("OverflowError: beyond 64 bits")
+    return Int(x)
+
+
 def main() raises:
     print(round(2.5), round(3.5), round(2.675, 2))
-    print(Int(round(2.5)))  # convert where Python gives an int
+    print(to_int(round(2.5)))
+    try:
+        print(to_int(round(nan[DType.float64]())))
+    except e:
+        print(e)
 ```
 
 ```output
 2.0 4.0 2.68
 2
+ValueError: cannot convert float NaN to integer
 ```
 
 ## Integers do not grow
 
-Python's `int` has no size limit; Mojo's `Int` is 64 bits and wraps silently. Guard where the
-original can exceed it, or keep big values in a `PythonObject` (a declared call into Python), or
-let the user accept the `int-beyond-i64` known difference.
+Python's `int` has no size limit; Mojo's `Int` is 64 bits and wraps silently, in `+`, `-`, `*`,
+`**` and `abs` of the most negative value alike. Guard where the original can exceed it, keep
+big values in a `PythonObject` (a declared call into Python), or let the user accept the
+`int-beyond-i64` known difference.
 
 ```python
-print(2**62 * 4)
+print(2**62 * 4, -1 * -(2**63))
 ```
 
 ```output
-18446744073709551616
+18446744073709551616 9223372036854775808
 ```
 
 ```mojo
+comptime LOWEST = -9223372036854775807 - 1  # the most negative Int
+
+
 def mul(a: Int, b: Int) raises -> Int:
+    # -1 times the most negative Int first: dividing it back by -1 would crash the process.
+    if (a == -1 and b == LOWEST) or (b == -1 and a == LOWEST):
+        raise Error("OverflowError: beyond 64 bits")
     var product = a * b
-    # Wrapped: dividing back fails, or -1 times the most negative Int gave it back.
-    if a != 0 and (product // a != b or (a == -1 and b != 0 and product == b)):
+    if a != 0 and product // a != b:
         raise Error("OverflowError: beyond 64 bits")
     return product
 
@@ -95,39 +131,45 @@ def mul(a: Int, b: Int) raises -> Int:
 def main() raises:
     var big: Int = 2**62
     print(big * 4)  # wrapped
-    try:
-        print(mul(big, 4))
-    except e:
-        print(e)
+    for pair in [(big, 4), (-1, LOWEST), (3, 5)]:
+        try:
+            print(mul(pair[0], pair[1]))
+        except e:
+            print(e)
 ```
 
 ```output
 0
 OverflowError: beyond 64 bits
+OverflowError: beyond 64 bits
+15
 ```
 
 ## Strings are UTF-8
 
 Python indexes, slices and measures strings by code point. Mojo strings are UTF-8 bytes: `len(s)`
-and `s[i]` are refused, and you say which you mean.
+and `s[i]` are refused, and you say which you mean. Positions Mojo returns, such as `s.find`'s,
+are byte offsets. A slice bound past the end, or a negative one, crashes the process where
+Python clamps or counts from the end: compute the bounds from `count_codepoints()`.
 
 ```python
-s = "héllo"
-print(len(s), s[1], s[1:3], len(s.encode()))
+s = "héllo wörld"
+print(len(s), s[1], s[1:3], len(s.encode()), s.find("w"), s[1:100][:3])
 ```
 
 ```output
-5 é él 6
+11 é él 13 6 éll
 ```
 
 ```mojo
 def main() raises:
-    var s = "héllo"
-    print(s.count_codepoints(), s[codepoint=1], s[codepoint=1:3], s.byte_length())
+    var s = "héllo wörld"
+    var n = s.count_codepoints()
+    print(n, s[codepoint=1], s[codepoint=1:3], s.byte_length(), s.find("w"), s[codepoint=1 : min(100, n)][codepoint=0:3])
 ```
 
 ```output
-5 é él 6
+11 é él 13 7 éll
 ```
 
 ## Dict and set order
@@ -154,91 +196,102 @@ def main() raises:
     var d = Dict[String, Int]()
     d["b"] = 1
     d["a"] = 2
-    var keys = String()
+    var keys: List[String] = []
     for k in d.keys():
-        keys += k + " "
+        keys.append(k)
     var s = Set[Int]()
     for x in [10, 3, 7, 1, 100, 42]:
         s.add(x)
-    var items = String()
+    var items: List[String] = []
     for x in s:
-        items += String(x) + " "
-    print(keys)
-    print(items)
+        items.append(String(x))
+    print(" ".join(keys))
+    print(" ".join(items))
 ```
 
 ```output
-b a 
-10 3 7 1 100 42 
+b a
+10 3 7 1 100 42
 ```
 
 ## Copies and negative indexes
 
 Python shares a list on assignment; Mojo refuses the implicit copy: write `.copy()` where the
-original copies, and take a reference where it shares. `xs[-1]` is refused, and a negative index
-computed at run time crashes the process.
+original copies, and take a reference where it shares. A Mojo copy is deep where Python's is
+shallow: lists inside a copied list are copied too, so code that shares them needs another
+design. `xs[-1]` is refused, and a negative index computed at run time crashes the process.
 
 ```python
-xs = [1, 2, 3]
+xs = [[1], [2], [3]]
 ys = xs.copy()
-ys.append(4)
-print(len(xs), len(ys), xs[-1])
+ys.append([4])
+ys[0].append(9)
+print(len(xs), len(ys), xs[-1], xs[0])
 ```
 
 ```output
-3 4 3
+3 4 [3] [1, 9]
 ```
 
 ```mojo
 def main() raises:
-    var xs: List[Int] = [1, 2, 3]
+    var xs: List[List[Int]] = [[1], [2], [3]]
     var ys = xs.copy()
-    ys.append(4)
-    print(len(xs), len(ys), xs[len(xs) - 1])
+    ys.append([4])
+    ys[0].append(9)
+    print(len(xs), len(ys), xs[len(xs) - 1][0], len(xs[0]))  # xs[0] did not change
 ```
 
 ```output
-3 4 3
+3 4 3 1
 ```
 
 ## NaN and negative zero
 
-Comparisons with NaN are false in both, and `-0.0` prints the same. But `min` and `max` treat NaN
-differently: Python's return whichever argument the comparisons leave, Mojo's skip the NaN.
+Comparisons with NaN are false in both, and `-0.0` prints the same. But `min` and `max` differ:
+Python's return the first argument unless the other compares smaller (or larger), so NaN and
+the sign of zero depend on the order; Mojo's skip a NaN and order `-0.0` below `0.0`.
 
 ```python
 n = float("nan")
-print(n == n, -0.0, 0.0 == -0.0, min(n, 1.0), max(1.0, n))
+print(n == n, -0.0, 0.0 == -0.0, min(n, 1.0), max(n, 1.0), min(0.0, -0.0), max(-0.0, 0.0))
 ```
 
 ```output
-False -0.0 True nan 1.0
+False -0.0 True nan nan 0.0 -0.0
 ```
 
 ```mojo
-from std.math import isnan, nan
+from std.math import nan
 
 
 def py_min(a: Float64, b: Float64) -> Float64:
     return b if b < a else a  # Python's min(a, b)
 
 
+def py_max(a: Float64, b: Float64) -> Float64:
+    return b if b > a else a  # Python's max(a, b)
+
+
 def main() raises:
     var n = nan[DType.float64]()
-    print(n == n, -0.0, 0.0 == -0.0, min(n, 1.0), max(1.0, n))
-    print(py_min(n, 1.0), isnan(py_min(n, 1.0)))
+    print(n == n, -0.0, 0.0 == -0.0, min(n, 1.0), max(n, 1.0), min(0.0, -0.0), max(-0.0, 0.0))
+    print(py_min(n, 1.0), py_max(n, 1.0), py_min(0.0, -0.0), py_max(-0.0, 0.0))
 ```
 
 ```output
-False -0.0 True 1.0 1.0
-nan True
+False -0.0 True 1.0 1.0 -0.0 0.0
+nan nan 0.0 -0.0
 ```
 
 ## Exceptions
 
 A Mojo function raises one error type (`Error` unless declared `raises SomeType`), and a `try`
-has one `except`: there is no catching by class. Put Python's exception name first in the
-message (bridge turns `Error("ValueError: ...")` into `ValueError`), and branch on it.
+has one `except`: there is no catching by class, nor a hierarchy (`except LookupError` catching
+`KeyError` becomes a test on the names). Put Python's exception name first in the message
+(bridge turns `Error("ValueError: ...")` into `ValueError`), and branch on it. Errors the
+standard library raises carry no such name (`Int("abc")` raises "String is not convertible to
+integer..."): catch them and raise the error, and message, the original raises.
 
 ```python
 def parse(s):
@@ -246,36 +299,43 @@ def parse(s):
         raise ValueError("empty")
     return int(s)
 
-try:
-    parse("")
-except ValueError as e:
-    print("ValueError:", e)
+for text in ["", "abc"]:
+    try:
+        parse(text)
+    except ValueError as e:
+        print("ValueError:", e)
 ```
 
 ```output
 ValueError: empty
+ValueError: invalid literal for int() with base 10: 'abc'
 ```
 
 ```mojo
 def parse(s: String) raises -> Int:
     if s == "":
         raise Error("ValueError: empty")
-    return Int(s)
+    try:
+        return Int(s)
+    except:
+        raise Error("ValueError: invalid literal for int() with base 10: '" + s + "'")
 
 
 def main() raises:
-    try:
-        _ = parse("")
-    except e:
-        var message = String(e)
-        if message.startswith("ValueError:"):
-            print(message)
-        else:
-            raise e^
+    for text in ["", "abc"]:
+        try:
+            _ = parse(text)
+        except e:
+            var message = String(e)
+            if message.startswith("ValueError:"):
+                print(message)
+            else:
+                raise e^
 ```
 
 ```output
 ValueError: empty
+ValueError: invalid literal for int() with base 10: 'abc'
 ```
 
 ## Classes, hierarchies and mixed collections
@@ -331,12 +391,12 @@ comptime Item = Variant[Int, String]
 def main() raises:
     var squares: List[Square] = [Square(2.0), Square(3.0)]
     var items: List[Item] = [Item(1), Item(String("a"))]
-    var kinds = String()
+    var kinds: List[String] = []
     for item in items:
-        kinds += ("int " if item.isa[Int]() else "str ")
-    print(total(squares), kinds)
+        kinds.append("int" if item.isa[Int]() else "str")
+    print(total(squares), " ".join(kinds))
 ```
 
 ```output
-13.0 int str 
+13.0 int str
 ```

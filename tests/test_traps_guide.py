@@ -31,13 +31,15 @@ def test_every_trap_shows_python_and_mojo_with_their_output():
     for section in sections:
         langs = [lang for lang, _, _ in BLOCK.findall(section)]
         assert langs == ["python", "mojo"], f"{section.splitlines()[0]}: {langs}"
-    # Every code block is followed by its output: none is left unchecked.
+    # Every code block is Python or Mojo followed by its output: none is left unchecked.
+    fences = re.findall(r"^```(\w*)$", text, re.M)
+    assert set(fences) == {"python", "mojo", "output", ""}, set(fences)
     assert text.count("```python") + text.count("```mojo") == len(_examples())
 
 
 @pytest.mark.parametrize(("title", "code", "out"), [(t, c, o) for t, lang, c, o in _examples() if lang == "python"])
 def test_the_python_side_prints_what_the_guide_says(title, code, out):
-    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    run = subprocess.run([sys.executable, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     assert run.stdout == out, title
 
@@ -47,6 +49,6 @@ def test_the_python_side_prints_what_the_guide_says(title, code, out):
 def test_the_mojo_side_prints_what_the_guide_says(title, code, out, tmp_path):
     source = tmp_path / "example.mojo"
     source.write_text(code)
-    run = subprocess.run(["mojo", "run", str(source)], capture_output=True, text=True, timeout=600, cwd=tmp_path)
+    run = subprocess.run(["mojo", "run", str(source)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600, cwd=tmp_path)
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout == out, title
