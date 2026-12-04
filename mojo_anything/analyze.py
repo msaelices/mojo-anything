@@ -445,12 +445,13 @@ class Scan:
             return
         bases = [b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in cls.bases]
         subclasses = [c.name for c in source.classes.values() if any(isinstance(b, ast.Name) and b.id == name for b in c.bases)]
-        if any(b in EXCEPTION_BASES for b in bases) or any(b in source.classes and _is_exception(source, b) for b in bases):
+        if any(_trap_base(b, source.imports, source) and ast.unparse(b).split(".")[-1] in EXCEPTION_BASES for b in cls.bases) \
+                or any(b in source.classes and _is_exception(source, b) for b in bases):
             self.construct("custom-exceptions", source, cls.lineno, via, f"class {name}")
         elif any(_trap_base(b, source.imports, source) and ast.unparse(b).split(".")[-1] in ENUM_BASES for b in cls.bases):
             self.construct("enums", source, cls.lineno, via, f"class {name}")
         elif [b for b in bases if b not in ("object", "")] or subclasses:
-            hierarchy = f"class {name}({', '.join(bases)})" if bases else f"class {name}, subclassed by {', '.join(subclasses)}"
+            hierarchy = f"class {name}({', '.join(ast.unparse(b) for b in cls.bases)})" if bases else f"class {name}, subclassed by {', '.join(subclasses)}"
             self.construct("inheritance", source, cls.lineno, via, hierarchy)
         else:
             self.construct("class", source, cls.lineno, via, f"class {name}")
@@ -504,7 +505,8 @@ class Scan:
         if entry["status"] == "partial":
             self.add("risk", name, f"partly in Mojo ({', '.join(entry['mojo'])}): {entry['note']}", source, line, via)
             return
-        if entry.get("fallback") == "rewrite" and (name != "enum" or self.enum_body):
+        enum_helper = dotted.split(".")[-1] in ("auto", "unique", "verify") and dotted.split(".")[0] == "enum"
+        if entry.get("fallback") == "rewrite" and (name != "enum" or (self.enum_body and enum_helper)):
             # enum's rewrite holds for auto() in an enum class body (its bases are judged by the
             # enums trap); Enum("E", names) or isinstance(x, Enum) elsewhere have none.
             self.add("risk", name, f"no Mojo stdlib module; rewrite: {entry['note']}", source, line, via)

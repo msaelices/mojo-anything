@@ -151,9 +151,11 @@ def _wrap(capture: Capture, name: str, fn):
 
 def _install(capture: Capture, target: str) -> None:
     module = _worker.load(target)
-    only = [n for n in os.environ.get(ENV_ONLY, "").split(",") if n] or None
+    # Every public function is wrapped, as before, so a call the unit makes to itself is never taken
+    # for a test's; a private one too when --fn names it. record keeps only the functions asked for.
+    named = {n for n in os.environ.get(ENV_ONLY, "").split(",") if n}
     for name, fn in list(vars(module).items()):
-        if not _worker._exported(name, fn, module, only):  # the rule record applies: --fn may name a private one
+        if not (_worker._exported(name, fn, module, None) or (name in named and _worker._exported(name, fn, module, [name]))):
             continue
         setattr(module, name, _wrap(capture, name, fn))
     capture.module = module

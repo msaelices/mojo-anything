@@ -496,3 +496,13 @@ def test_bridge_refuses_names_the_shim_needs_and_dunders(tmp_path):
     unit.write_text("def _mojo_anything_rt(x: int) -> int:\n    return x\n")
     with pytest.raises(bridge.BridgeFailed, match="the shim uses the name"):
         bridge.new(str(unit), tmp_path / "port", functions=["_mojo_anything_rt"])
+
+
+def test_from_tests_never_takes_the_units_call_to_itself_for_a_tests(tmp_path):
+    from mojo_anything import record
+
+    unit = tmp_path / "pp.py"
+    unit.write_text("def inner(x: int) -> int:\n    return x + 1\n\n\ndef outer(x: int) -> int:\n    return inner(x) * 2\n")
+    (tmp_path / "test_pp.py").write_text("from pp import outer\n\n\ndef test_it():\n    assert outer(3) == 8\n")
+    with pytest.raises(record.RecordFailed, match="nothing to record"):  # no test calls inner itself
+        record.record(str(unit), tmp_path / "rec", functions=["inner"], count=0, from_tests=[str(tmp_path / "test_pp.py")])
