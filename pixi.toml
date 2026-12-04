@@ -8,6 +8,7 @@ platforms = ["linux-64", "osx-arm64"]
 python = "3.13.*"
 pytest = ">=8"
 hypothesis = ">=6"
+zstandard = ">=0.22"  # to read .conda packages (capabilities packages)
 
 # Mojo 1.2 stable is the target; nightly is optional (DECISIONS.md, P2).
 [feature.stable.dependencies]

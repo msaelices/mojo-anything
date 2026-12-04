@@ -52,12 +52,12 @@ Planned; directories marked *(planned)* do not exist yet.
 | Path | What lives there |
 | --- | --- |
 | `skills/mojo-anything/` *(planned)* | The agent skill: the workflow and the per-language traps |
-| `mojo_anything/` | The Python tooling. Today: the recording format (`cases.py`), `record`, `bridge`, `diff`, `fuzz`, `bench`, `gate` and `selftest`. Planned: analyze |
+| `mojo_anything/` | The Python tooling. Today: the recording format (`cases.py`), `record`, `bridge`, `diff`, `fuzz`, `bench`, `gate`, `selftest`, and the capability matrix (`capabilities.py`, `capabilities/`). Planned: analyze |
 | `tests/` | Tests for the tooling (pytest) |
 | `smoke/` | Toolchain smoke tests |
 | `scripts/` | Repo maintenance scripts (`format_mojo.py`) |
 | `demo/` *(planned)* | Real ports, kept with their recordings (first: CPython's `colorsys`) |
-| `docs/` | Agent setup, the recording format, `record`, `bridge`, `diff`, `fuzz`, `bench`, `gate`, `selftest`, lessons from rust-anything; later guides |
+| `docs/` | Agent setup, the recording format, `record`, `bridge`, `diff`, `fuzz`, `bench`, `gate`, `selftest`, the capability matrix, lessons from rust-anything; later guides |
 | `DECISIONS.md` | Decisions taken and why |
 | `AGENTS.md`, `REVIEW.md` | Guidance for coding agents, and how to review a pull request |
 

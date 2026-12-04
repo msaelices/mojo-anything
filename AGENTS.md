@@ -30,6 +30,7 @@ pixi run python -m mojo_anything.fuzz REC_DIR PORT_DIR --target path/to/unit.py 
 pixi run python -m mojo_anything.bench REC_DIR PORT_DIR --target path/to/unit.py   # original vs port timing (docs/bench.md)
 pixi run python -m mojo_anything.gate REC_DIR PORT_DIR --target path/to/unit.py   # the definition of done (docs/gate.md)
 pixi run selftest                  # planted wrong ports must be refused (docs/selftest.md)
+pixi run python -m mojo_anything.capabilities [check|packages]   # what this Mojo can do, checked (docs/capabilities.md)
 ```
 
 - There is no `mojo test`: a Mojo test file ends with
@@ -44,6 +45,8 @@ pixi run selftest                  # planted wrong ports must be refused (docs/s
 Target Mojo 1.2. Model knowledge of Mojo is outdated: load the `mojo-syntax` skill (and
 `mojo-python-interop` for bindings) before writing Mojo, and check anything version-sensitive
 against the `mojo-docs` MCP server. When a skill and the compiler disagree, the compiler wins.
+The capability matrix (`docs/capabilities.md`) lists the traps a port meets without an error,
+checked against the compiler; read its notes before porting.
 
 ## Reviewing a pull request
 
