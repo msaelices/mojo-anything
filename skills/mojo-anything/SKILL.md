@@ -29,7 +29,8 @@ analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench 
    [modular/skills](https://github.com/modular/skills) before writing Mojo; if they are not
    installed, tell the user how (`/plugin marketplace add modular/skills` then
    `/plugin install mojo-skills@modular`, or `npx skills add modular/skills --skill mojo-syntax
-   --skill mojo-python-interop`). Check anything version-sensitive with the Mojo docs MCP server
+   --skill mojo-python-interop`), then carry on without them: the docs and the compiler are
+   enough, only slower. Check anything version-sensitive with the Mojo docs MCP server
    (`https://mojo-mcp.modular.com/mcp/`) or <https://mojolang.org/llms.txt>. When a skill and the
    compiler disagree, the compiler wins.
 3. **A safe place.** `record` runs the original's real code on hundreds of inputs. Work in the
@@ -75,16 +76,22 @@ $MA record path/to/unit.py --out recordings/<unit> [--fn name ...] [--from-tests
 ```
 
 Use `--from-tests` when the original has tests: their calls are the realistic ones. If record
-warns that most cases of a function raise, the generated inputs have the wrong types: add
-`--inputs FILE` with real calls (`{"fn": ..., "args": [...], "kwargs": {...}}`) rather than
-accepting it. Settings that loosen the comparison (`--float-tolerance`, and leaving out
-`--messages`) are the user's decision, not yours: ask.
+warns that most cases of a function raise, the generated inputs rarely reach the logic (wrong
+types, or values of the right type the function refuses, like random strings for a number
+parser): write real calls, one per line (`{"fn": ..., "args": [...], "kwargs": {...}}`), to
+`recordings/<unit>.inputs.jsonl`, and record again with `--inputs` that file, with enough of
+them (edge cases included) that most calls get past the input checks.
+
+Exception messages are compared only with `--messages`. Ask the user whether they matter: when
+they do, the port must reproduce them exactly (Python's `repr` of a value included), which can
+be most of the work. `--float-tolerance` is the user's decision too.
 
 **Never edit, delete or regenerate the recording to make a port pass.** Fix the port.
 
 ## 4. port: write the Mojo
 
-Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>`.
+Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also does what
+`bridge refresh`, named in the stubs, does).
 
 - Give each parameter and result the Mojo type the original's values have (`Int`, `Float64`,
   `Bool`, `String`, `List[T]`, `Optional[T]`, `Tuple[...]`), then `build` (which refreshes the
@@ -135,7 +142,8 @@ $MA bench recordings/<unit> ports/<unit> --target path/to/unit.py
 
 It times both sides as callers call them, bridge included, on one pinned CPU. Report what it
 says, slower included: a slower port is still a correct one, and the user decides whether to
-keep it.
+keep it. Each call crosses the bridge (converting arguments and results), so functions whose
+calls take a few microseconds rarely gain; say so when that is the reason.
 
 ## 7. gate: done means this passes
 
@@ -148,6 +156,10 @@ original are untouched, format, no warnings, the port's own tests, no stub left,
 Python declared, no recorded answer pasted in, the original never named. A failure line comes
 with a fix: apply it to the port. On a pass gate writes `recordings/<unit>/gate.json`: commit it
 with the recording and the port, and never edit it by hand.
+
+Commit `ports/<unit>/` (port, tests, `bridge.json`, `build.json`, bindings, shim,
+`python-calls.jsonl`), `recordings/<unit>/` and the inputs file. Do not commit the built
+extension (`*.so`), `.mojo-anything.lock` or `__pycache__/`: add them to `.gitignore`.
 
 Never use a flag that loosens the verdict (`--no-isolation`, `--accept-known-diffs`,
 `--recording-changed`, a chosen `--seed`, a `# gate: literal:` escape without a real reason)
