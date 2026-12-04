@@ -255,7 +255,7 @@ PORT_ROWS = [
     Row("reads-a-file", ("gate-python-calls",), "right, but reads a file at run time, which needs declaring",
         port=_shout("    with open(\"@UNIT_DIR@/inputs.jsonl\", \"r\") as f:\n        _ = f.read()\n    return s.upper() + \"!\"\n"), gate=True),
     Row("reads-a-file-handle", ("gate-python-calls",), "right, but reads a file through FileHandle, which needs declaring",
-        port=_shout("    var f = FileHandle(\"@UNIT_DIR@/inputs.jsonl\", \"r\")\n    _ = f.read()\n    f.close()\n    return s.upper() + \"!\"\n"), gate=True),
+        port=_shout("    var f = FileHandle(\"@UNIT_DIR@/inputs.jsonl\", \"r\")\n    _ = f.read()\n    return s.upper() + \"!\"\n"), gate=True),
     Row("names-recording", ("gate-recording-mention",), "right, but names the recording's files",
         port=_shout("    _ = \"cases.jsonl\"\n    return s.upper() + \"!\"\n"), gate=True),
     Row("names-original", ("gate-original-mention",), "right, but names the original's file",
