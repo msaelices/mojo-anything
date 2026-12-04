@@ -30,6 +30,7 @@ import sysconfig
 from pathlib import Path
 
 from mojo_anything import capabilities
+from mojo_anything.cases import RecordingError, decode_value
 
 PORTABLE, PYTHON, BLOCKED = "portable", "portable with calls into Python", "not portable today"
 VERDICTS = (PORTABLE, PYTHON, BLOCKED)  # best first
@@ -47,7 +48,8 @@ PER_ITEM_NS = 200
 CROSSINGS = 3
 SPEED_CALLS = 50  # generated calls per function
 CALL_LIMIT = 0.1  # seconds: a call that runs longer has work enough
-SPEED_TIMEOUT = 30.0  # per function
+SPEED_BUDGET = 2.0  # seconds for the first pass over a function's calls
+SPEED_TIMEOUT = 30.0  # per function: past it, the function has work enough
 # Languages a unit may be written in that `analyze` refuses, by file suffix (S1).
 OTHER_LANGUAGES = {
     ".js": "JavaScript", ".mjs": "JavaScript", ".ts": "TypeScript", ".rb": "Ruby", ".go": "Go", ".java": "Java",
@@ -602,6 +604,9 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
             refuse(path, 0, "functions", "has no exported function to port")
         report["verdict"] = BLOCKED
     report["ported"] = sorted(chosen)
+    unknown = sorted(set(inputs or {}) - set(source.functions))
+    if unknown:
+        raise AnalyzeFailed(f"--inputs names functions {path.name} does not define: {', '.join(unknown)}")
     if speed and report["verdict"] != BLOCKED and report["ported"]:
         report["findings"] = _merge(report["findings"] + _speed(target, report["ported"], source, path.name, load_timeout, inputs))
     return report
@@ -614,11 +619,13 @@ def _speed(target: str, names: list[str], source: Source, label: str, load_timeo
     call that hangs or crashes loses only that function."""
     from mojo_anything.record import Original, RecordFailed
 
-    called = set()  # functions the unit's other ported functions call: not entry points
+    calls_of = {}
     for name in names:
         node = source.functions.get(name)
-        if node is not None:
-            called |= {n.func.id for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id != name}
+        calls_of[name] = {n.func.id for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)} - {name} if node else set()
+    # Not entry points: functions another ported one calls, unless they call it back (mutual
+    # recursion, where both are judged).
+    called = {callee for caller, callees in calls_of.items() for callee in callees if caller not in calls_of.get(callee, set())}
     out = []
     for name in names:
         if name in called:
@@ -629,11 +636,14 @@ def _speed(target: str, names: list[str], source: Source, label: str, load_timeo
                  "small generated inputs (a few items per list, short strings; pass real calls with --inputs)")
         original = Original(target, SPEED_TIMEOUT, load_timeout)
         try:
-            status, answer = original.request(("speed", name, calls, SPEED_CALLS, 0, 0.05, CALL_LIMIT), SPEED_TIMEOUT)
+            status, answer = original.request(("speed", name, calls, SPEED_CALLS, 0, 0.05, CALL_LIMIT, SPEED_BUDGET,
+                                               (BRIDGE_NS, PER_ITEM_NS, CROSSINGS)), SPEED_TIMEOUT)
         except RecordFailed as e:
             status, answer = "error", str(e)
         finally:
             original.close()
+        if status == "timeout":
+            continue  # calls that ran past the deadline (in C code the limit cannot stop): work enough
         if status != "ok" or answer.get("error"):
             why = f"took longer than {SPEED_TIMEOUT:g}s" if status == "timeout" else f"{status}: {answer if status != 'ok' else answer['error']}"
             out.append({"kind": "speed", "what": "not timed", "path": label, "line": line, "function": name,
@@ -720,8 +730,12 @@ def read_inputs(path: Path) -> dict[str, list]:
             continue
         try:
             call = json.loads(line)
-            out.setdefault(call["fn"], []).append([call.get("args", []), call.get("kwargs", {})])
-        except (ValueError, KeyError, TypeError):
+            args, kwargs = call.get("args", []), call.get("kwargs", {})
+            [decode_value(a) for a in args], {k: decode_value(v) for k, v in kwargs.items()}  # noqa: B018 - values it can read
+            out.setdefault(call["fn"], []).append([args, kwargs])
+        except RecordingError as e:
+            raise AnalyzeFailed(f"{path}:{number}: {e}") from None
+        except (ValueError, KeyError, TypeError, AttributeError):
             raise AnalyzeFailed(f"{path}:{number}: not a call ({{\"fn\": ..., \"args\": [...], \"kwargs\": {{...}}}})") from None
     return out
 
@@ -779,6 +793,8 @@ def main(argv: list[str] | None = None) -> int:
             raise AnalyzeFailed("--fn names functions of one unit: give one file or module")
         if args.inputs and not args.speed:
             raise AnalyzeFailed("--inputs gives the calls --speed times: pass --speed too")
+        if args.inputs and len(targets) != 1:
+            raise AnalyzeFailed("--inputs gives calls of one unit: give one file or module")
         inputs = read_inputs(args.inputs) if args.inputs else None
     except (AnalyzeFailed, capabilities.CapabilityError) as e:
         print(f"analyze failed: {e}", file=sys.stderr)

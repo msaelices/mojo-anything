@@ -342,10 +342,11 @@ def test_speed_is_only_estimated_when_asked(capsys):
     assert "speed" not in capsys.readouterr().out
 
 
-def test_a_call_that_never_ends_costs_only_its_own_function(capsys, tmp_path, monkeypatch):
+def test_a_call_that_never_ends_costs_only_its_own_function(capfd, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert analyze.main([str(FIXTURES / "speedy.py"), "--version", "1.2.0", "--speed", "--json"]) == 0
-    captured = capsys.readouterr()
+    assert analyze.main([str(FIXTURES / "speedy.py"), "--version", "1.2.0", "--speed", "--json", "--fn", "count_to",
+                         "--fn", "tiny", "--fn", "noisy", "--fn", "touch"]) == 0
+    captured = capfd.readouterr()  # file descriptors: the worker's raw writes would show here
     data = json.loads(captured.out)  # the functions' own output reached neither stdout nor stderr
     assert "noise" not in captured.out + captured.err
     speed = {(", ".join(f["functions"]), f["what"]) for f in data["units"][0]["findings"] if f["kind"] == "speed"}
@@ -366,3 +367,27 @@ def test_speed_times_the_calls_given(tmp_path):
     report = analyze.analyze_unit(str(FIXTURES / "heavy.py"), None, matrix=MATRIX, speed=True, inputs=analyze.read_inputs(inputs))
     assert not [f for f in report["findings"] if f["kind"] == "speed"]
     assert analyze.main([str(FIXTURES / "heavy.py"), "--inputs", str(inputs)]) == 2  # --inputs needs --speed
+
+
+def test_mutually_recursive_functions_are_both_judged():
+    report = analyze.analyze_unit(str(FIXTURES / "speedy.py"), ["is_even", "is_odd"], matrix=MATRIX, speed=True)
+    flagged = {n for f in report["findings"] if f["kind"] == "speed" for n in f["functions"]}
+    assert flagged == {"is_even", "is_odd"}, report["findings"]
+
+
+def test_real_calls_with_plenty_of_work_are_enough_not_not_timed(tmp_path):
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text("".join(f'{{"fn": "crunch", "args": [{300000 + i}], "kwargs": {{}}}}\n' for i in range(400)))
+    report = analyze.analyze_unit(str(FIXTURES / "speedy.py"), ["crunch"], matrix=MATRIX, speed=True, inputs=analyze.read_inputs(inputs))
+    assert not [f for f in report["findings"] if f["kind"] == "speed"], report["findings"]
+
+
+def test_inputs_are_checked(tmp_path, capsys):
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text('{"fn": "nosuch", "args": [1], "kwargs": {}}\n')
+    assert analyze.main([str(FIXTURES / "speedy.py"), "--speed", "--inputs", str(inputs)]) == 2
+    assert "does not define: nosuch" in capsys.readouterr().err
+    assert analyze.main([str(FIXTURES / "speedy.py"), str(FIXTURES / "heavy.py"), "--speed", "--inputs", str(inputs)]) == 2
+    inputs.write_text('{"fn": "tiny", "args": [{"$weird": 1}, 2], "kwargs": {}}\n')
+    assert analyze.main([str(FIXTURES / "speedy.py"), "--speed", "--inputs", str(inputs)]) == 2
+    assert "inputs.jsonl:1" in capsys.readouterr().err

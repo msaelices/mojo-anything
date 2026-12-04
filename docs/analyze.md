@@ -74,13 +74,15 @@ crossings of work per call is unlikely to be much faster ported alone, however f
 port it together with the loop that calls it.
 
 `--speed` estimates this. It **runs the original's code**, as `record` does: each function to port
-on 50 generated calls (`--inputs FILE`, in record's format, times real calls instead), timing
-those that return the way `bench` times (short and unpinned: an estimate). Generated inputs are
+on 50 generated calls (`--inputs FILE`, in record's format, for one unit, times up to 50 of its
+real calls instead; names and values are checked first), timing those that return the way
+`bench` times (short and unpinned: an estimate). Generated inputs are
 small (a few items per list, short strings), so a finding on them says so: check it against the
 sizes the function really gets. Each function is timed in its own worker, in a scratch folder
-(relative paths land there), with its output discarded and memory capped at 4 GiB; a call that
-runs over 0.1 s ends the estimate, since that is work enough. A function another ported function
-calls is not judged (its caller is the one crossing the bridge). One that no call reaches gets an
+(relative paths land there), with its output discarded and its memory capped at 4 GiB more than it has; a call
+over 0.1 s, a first pass over 2 s, calls already far above the threshold, or a function still
+running after 30 s (C code the limit cannot interrupt) end the estimate: that is work enough. A function another ported function
+calls is not judged (its caller is the one crossing the bridge), unless they call each other. One that no call reaches gets an
 informational line that does not count in the ranking. `bridge new` never times.
 
 ## Ranking
