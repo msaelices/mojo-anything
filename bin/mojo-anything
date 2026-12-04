@@ -18,8 +18,9 @@ if ! command -v pixi >/dev/null; then
 fi
 tool="$1"
 shift
-# PYTHONSAFEPATH: the user's folder is not on the tools' import path, so a random.py or ast.py
-# there cannot replace a module the tools import. Units are given as .py paths.
+# -P (and PYTHONSAFEPATH, for the processes the tools start): the user's folder is not on the
+# tools' import path, so a random.py or ast.py there cannot replace a module the tools import.
+# Units are given as .py paths.
 PYTHONSAFEPATH=1 PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec pixi run --frozen \
     --manifest-path "$root/pixi.toml" --environment "${MOJO_ANYTHING_ENV:-default}" \
-    python -m "mojo_anything.$tool" "$@"
+    python -P -m "mojo_anything.$tool" "$@"
