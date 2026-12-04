@@ -28,7 +28,7 @@ import threading
 from collections import Counter, defaultdict
 
 from mojo_anything import _worker
-from mojo_anything._capture_env import ENV_LIMIT, ENV_OUT, ENV_SEED, ENV_TARGET
+from mojo_anything._capture_env import ENV_LIMIT, ENV_ONLY, ENV_OUT, ENV_SEED, ENV_TARGET
 from mojo_anything.cases import UnencodableValue, encode_value
 
 
@@ -151,8 +151,11 @@ def _wrap(capture: Capture, name: str, fn):
 
 def _install(capture: Capture, target: str) -> None:
     module = _worker.load(target)
+    # Every public function is wrapped, as before, so a call the unit makes to itself is never taken
+    # for a test's; a private one too when --fn names it. record keeps only the functions asked for.
+    named = {n for n in os.environ.get(ENV_ONLY, "").split(",") if n}
     for name, fn in list(vars(module).items()):
-        if name.startswith("_") or not inspect.isfunction(fn) or fn.__module__ != module.__name__:
+        if not (_worker._exported(name, fn, module, None) or (name in named and _worker._exported(name, fn, module, [name]))):
             continue
         setattr(module, name, _wrap(capture, name, fn))
     capture.module = module

@@ -402,3 +402,107 @@ def test_copying_large_arguments_does_not_count_as_work(tmp_path):
     inputs.write_text((line + "\n") * 8)
     report = analyze.analyze_unit(str(FIXTURES / "speedy.py"), ["total"], matrix=MATRIX, speed=True, inputs=analyze.read_inputs(inputs))
     assert [f["what"] for f in report["findings"] if f["kind"] == "speed"] == ["little work per call"]
+
+
+def test_private_functions_are_ported_when_named():
+    report = _run("private_core.py")
+    assert report["verdict"] == analyze.BLOCKED and "name them with --fn" in report["findings"][0]["why"]
+    named = _run("private_core.py", ["_crc8"])
+    assert named["ported"] == ["_crc8"] and named["verdict"] != analyze.BLOCKED
+
+
+def test_an_optional_accelerator_that_is_not_installed_is_a_risk_not_a_call():
+    report = _run("accelerated.py")
+    assert report["verdict"] == analyze.PORTABLE
+    (finding,) = [f for f in report["findings"] if f["what"] == "_no_such_accelerator"]
+    assert finding["kind"] == "risk" and "not installed" in finding["why"]
+
+
+def test_missing_modules_with_a_rewrite_are_risks():
+    report = _run("codes.py")
+    assert report["verdict"] == analyze.PORTABLE, report["findings"]
+    whats = {f["what"].split(" (")[0]: f["kind"] for f in report["findings"]}
+    assert whats.get("collections.defaultdict") == "risk" and whats.get("enums") == "risk" and "enum" not in whats
+
+
+def test_a_stdlib_rewrite_needs_a_note():
+    matrix = copy.deepcopy(MATRIX)
+    entry = next(e for e in matrix["stdlib"] if e["python"] == "bisect")
+    entry["fallback"] = "rewrite"
+    assert any("bisect" in p and "note" in p for p in capabilities.schema_problems(matrix))
+
+
+def test_bridge_ports_a_private_function_named_with_fn(tmp_path):
+    assert bridge.new(str(FIXTURES / "private_core.py"), tmp_path / "port", functions=["_crc8"])["functions"] == ["_crc8"]
+
+
+def test_an_accelerator_next_to_the_unit_counts_as_installed(tmp_path):
+    import importlib.machinery
+
+    (tmp_path / f"_fastdbl{importlib.machinery.EXTENSION_SUFFIXES[0]}").write_bytes(b"")  # found, never loaded
+    assert analyze._installed("_fastdbl", tmp_path) and not analyze._installed("_fastdbl", tmp_path / "elsewhere")
+
+
+def test_an_installed_optional_module_stays_a_call(tmp_path):
+    report = _judge(tmp_path, """
+        try:
+            import pytest
+        except ImportError:
+            pytest = None
+
+        def f(x):
+            return pytest.approx(x) if pytest else x
+        """)
+    assert ("unit.py", 8, "pytest") in _found(report, "python")
+
+
+def test_a_third_party_base_named_like_enum_is_a_call(tmp_path):
+    report = _judge(tmp_path, """
+        import traitlets_like
+
+        class Mode(traitlets_like.Enum):
+            A = 1
+
+        def f(x):
+            return Mode.A
+        """)
+    assert any(f[2] == "traitlets_like" for f in _found(report, "python")), report["findings"]
+
+
+def test_enum_built_at_run_time_has_no_rewrite(tmp_path):
+    report = _judge(tmp_path, """
+        from enum import Enum
+
+        def f(names):
+            return Enum("E", names)
+        """)
+    assert any(f[2] == "enum" for f in _found(report, "python")), report["findings"]
+
+
+def test_from_tests_captures_a_named_private_function(tmp_path):
+    from mojo_anything import record
+
+    unit = tmp_path / "pc.py"
+    unit.write_text("def _crc8(x: int) -> int:\n    return (x * 7) % 256\n\n\ndef crc8(x: int) -> int:\n    return _crc8(x)\n")
+    (tmp_path / "test_pc.py").write_text("from pc import _crc8\n\n\ndef test_it():\n    assert _crc8(3) == 21\n")
+    out = tmp_path / "rec"
+    assert record.main([str(unit), "--out", str(out), "--fn", "_crc8", "--cases", "0", "--from-tests", str(tmp_path / "test_pc.py")]) == 0
+    cases = [json.loads(line) for line in (out / "cases.jsonl").read_text().splitlines()]
+    assert [(c["fn"], c["src"]) for c in cases] == [("_crc8", "tests")]
+
+
+def test_bridge_refuses_names_the_shim_needs_and_dunders(tmp_path):
+    unit = tmp_path / "dun.py"
+    unit.write_text("def _mojo_anything_rt(x: int) -> int:\n    return x\n")
+    with pytest.raises(bridge.BridgeFailed, match="the shim uses the name"):
+        bridge.new(str(unit), tmp_path / "port", functions=["_mojo_anything_rt"])
+
+
+def test_from_tests_never_takes_the_units_call_to_itself_for_a_tests(tmp_path):
+    from mojo_anything import record
+
+    unit = tmp_path / "pp.py"
+    unit.write_text("def inner(x: int) -> int:\n    return x + 1\n\n\ndef outer(x: int) -> int:\n    return inner(x) * 2\n")
+    (tmp_path / "test_pp.py").write_text("from pp import outer\n\n\ndef test_it():\n    assert outer(3) == 8\n")
+    with pytest.raises(record.RecordFailed, match="nothing to record"):  # no test calls inner itself
+        record.record(str(unit), tmp_path / "rec", functions=["inner"], count=0, from_tests=[str(tmp_path / "test_pp.py")])

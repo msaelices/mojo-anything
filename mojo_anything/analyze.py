@@ -128,6 +128,7 @@ class Source:
                         self.assigned.setdefault(name.id, []).append(n.value)
         self.imports = imports_in(top)
         self.stars = stars_in(top)
+        self.optional = optional_imports(tree)
         self.label = os.path.relpath(path, root) if root else path.name
 
 
@@ -154,6 +155,45 @@ def imports_in(nodes) -> dict[str, str]:
                 if alias.name != "*":
                     out[alias.asname or alias.name] = f"{base}.{alias.name}" if base and not base.endswith(".") else base + alias.name
     return out
+
+
+# Handlers that make an import optional. `except Exception` and a bare `except` catch more than a
+# failed import, but they can only make analyze say "a call", never hide one: the module is
+# judged optional only when it is also not installed.
+IMPORT_ERRORS = {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
+
+
+def optional_imports(tree: ast.Module) -> set[str]:
+    """Top-level modules imported in a `try` whose handlers catch ImportError (or a bare
+    except): an optional accelerator, used only when it is there."""
+    out = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        caught = set()
+        for handler in node.handlers:
+            if handler.type is None:
+                caught.add("BaseException")
+            else:
+                caught |= {n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(handler.type) if isinstance(n, (ast.Name, ast.Attribute))}
+        if not caught & IMPORT_ERRORS:
+            continue
+        for stmt in node.body:
+            if isinstance(stmt, ast.Import):
+                out |= {alias.name.split(".")[0] for alias in stmt.names}
+            elif isinstance(stmt, ast.ImportFrom) and stmt.module and not stmt.level:
+                out.add(stmt.module.split(".")[0])
+    return out
+
+
+def _installed(module: str, folder: Path) -> bool:
+    """Whether the original, which runs with its own folder first on the path, can import it."""
+    import importlib.machinery
+
+    try:
+        return importlib.machinery.PathFinder.find_spec(module, [str(folder), *sys.path]) is not None or module in sys.builtin_module_names
+    except (ImportError, ValueError):
+        return False
 
 
 def stars_in(nodes) -> list[tuple[str, int]]:
@@ -305,6 +345,7 @@ class Scan:
         self.analysis, self.findings, self.seen = analysis, [], set()
         self.string_params = string_params
         self.function = name
+        self.enum_body = False  # inside the body of a class whose base is enum's
         for node in source.defs[name]:
             self.follow(source, node, None)
 
@@ -342,10 +383,19 @@ class Scan:
             shadow |= {n.id for n in _nodes(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
             shadow -= {name for n in _nodes(node) if isinstance(n, ast.Global) for name in n.names}
         parents = {child: parent for parent in _nodes(node) for child in ast.iter_child_nodes(parent)}
+        # An Enum or exception base of a class is judged by its trap (enums, custom-exceptions),
+        # not as a use of its module.
+        judged = set()
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                if _trap_base(base, names, source):
+                    judged |= {id(n) for n in ast.walk(base)}
         for n in _nodes(node):
             line = getattr(n, "lineno", getattr(node, "lineno", 0))
             if n is node and isinstance(node, ast.ClassDef):
                 continue  # a class followed from its use: judged by uses_class
+            if id(n) in judged:
+                continue
             for what in _constructs(n, self.string_params if via is None else set()):
                 self.construct(what, source, line, via)
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -395,16 +445,22 @@ class Scan:
             return
         bases = [b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in cls.bases]
         subclasses = [c.name for c in source.classes.values() if any(isinstance(b, ast.Name) and b.id == name for b in c.bases)]
-        if any(b in EXCEPTION_BASES for b in bases) or any(b in source.classes and _is_exception(source, b) for b in bases):
+        if any(_trap_base(b, source.imports, source) and ast.unparse(b).split(".")[-1] in EXCEPTION_BASES for b in cls.bases) \
+                or any(b in source.classes and _is_exception(source, b) for b in bases):
             self.construct("custom-exceptions", source, cls.lineno, via, f"class {name}")
-        elif any(b in ENUM_BASES for b in bases):
+        elif any(_trap_base(b, source.imports, source) and ast.unparse(b).split(".")[-1] in ENUM_BASES for b in cls.bases):
             self.construct("enums", source, cls.lineno, via, f"class {name}")
         elif [b for b in bases if b not in ("object", "")] or subclasses:
-            hierarchy = f"class {name}({', '.join(bases)})" if bases else f"class {name}, subclassed by {', '.join(subclasses)}"
+            hierarchy = f"class {name}({', '.join(ast.unparse(b) for b in cls.bases)})" if bases else f"class {name}, subclassed by {', '.join(subclasses)}"
             self.construct("inheritance", source, cls.lineno, via, hierarchy)
         else:
             self.construct("class", source, cls.lineno, via, f"class {name}")
-        self.follow(source, cls, via or name)
+        enum_class = any(_trap_base(b, source.imports, source) and ast.unparse(b).split(".")[-1] in ENUM_BASES for b in cls.bases)
+        outer, self.enum_body = self.enum_body, enum_class
+        try:
+            self.follow(source, cls, via or name)
+        finally:
+            self.enum_body = outer
         for base in bases:
             if base in source.classes:
                 self.uses_class(source, base, cls.lineno, via or name)
@@ -434,6 +490,10 @@ class Scan:
             return
         if top in ("__future__", "typing", "builtins"):
             return
+        if top in source.optional and not _installed(top, source.path.resolve().parent):
+            self.add("risk", top, f"`{top}` is imported only if it can be (try/except ImportError), and it is not installed where "
+                     "the original runs: the original takes the path without it, and so must the port", source, line, via)
+            return
         if top not in sys.stdlib_module_names:
             self.add("python", top, f"`{top}` is not part of Python's standard library: the port calls it through Python", source, line, via)
             return
@@ -444,6 +504,12 @@ class Scan:
         name = entry["python"]
         if entry["status"] == "partial":
             self.add("risk", name, f"partly in Mojo ({', '.join(entry['mojo'])}): {entry['note']}", source, line, via)
+            return
+        enum_helper = dotted.split(".")[-1] in ("auto", "unique", "verify") and dotted.split(".")[0] == "enum"
+        if entry.get("fallback") == "rewrite" and (name != "enum" or (self.enum_body and enum_helper)):
+            # enum's rewrite holds for auto() in an enum class body (its bases are judged by the
+            # enums trap); Enum("E", names) or isinstance(x, Enum) elsewhere have none.
+            self.add("risk", name, f"no Mojo stdlib module; rewrite: {entry['note']}", source, line, via)
             return
         packages = self.analysis.packages
         ready = [c for c in entry["community"] if packages.get(c, {}).get("status") == "imports"]
@@ -459,6 +525,18 @@ class Scan:
 def _in_stdlib(path: Path) -> bool:
     path = path.resolve()
     return any(path.is_relative_to(d) for d in STDLIB_DIRS) and not any(path.is_relative_to(d) for d in PACKAGE_DIRS)
+
+
+def _trap_base(base: ast.expr, names: dict[str, str], source: Source) -> bool:
+    """Whether a class base is judged by a trap, not as a use of its module: `enum`'s Enum and
+    friends (imported from `enum`), or a builtin exception nothing in the file shadows."""
+    dotted = ast.unparse(base)
+    head = dotted.split(".")[0]
+    resolved = names.get(head, "") + dotted[len(head):] if head in names else dotted
+    if resolved.split(".")[0] == "enum" and resolved.split(".")[-1] in ENUM_BASES:
+        return True
+    return isinstance(base, ast.Name) and base.id in EXCEPTION_BASES and base.id not in names \
+        and base.id not in source.classes and base.id not in source.assigned
 
 
 def _is_exception(source: Source, name: str, depth: int = 0) -> bool:
@@ -601,7 +679,9 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
         report["findings"] = _merge([f for name in sorted(per_function) for f in per_function[name]])
         report["left_out"] = {}
         if not report["findings"]:
-            refuse(path, 0, "functions", "has no exported function to port")
+            private = sorted(n for n in source.functions if n.startswith("_") and not n.startswith("__"))
+            refuse(path, 0, "functions", "has no exported function to port" + (
+                f"; its functions are private ({', '.join(private[:6])}): name them with --fn to port them" if private else ""))
         report["verdict"] = BLOCKED
     report["ported"] = sorted(chosen)
     unknown = sorted(set(inputs or {}) - set(source.functions))

@@ -16,7 +16,7 @@ pixi run python -m mojo_anything.record path/to/unit.py --out recordings/unit --
 
 | Option | Meaning |
 | --- | --- |
-| `--fn NAME` | Record only this function (repeatable). Default: every public function defined in the unit. |
+| `--fn NAME` | Record only this function (repeatable). Default: every public function defined in the unit; a private one (`_crc32`) is recorded when named. |
 | `--inputs FILE` | Extra calls, one per line: `{"fn": name, "args": [...], "kwargs": {...}}`, values encoded as in the schema. Recorded with `"src": "inputs"`. |
 | `--cases N` | Generated cases per function (default 200). `0` records only `--from-tests` and `--inputs`. |
 | `--from-tests ARGS` | Also record the calls the original's own tests make. Pytest arguments as one string: `tests/`, `'tests/test_x.py -k fast'`. Recorded with `"src": "tests"`. |

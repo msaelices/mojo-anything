@@ -11,7 +11,7 @@ pixi run python -m mojo_anything.bridge refresh ports/unit                     #
 pixi run python -m mojo_anything.bridge check ports/unit --target path/to/unit.py   # is it what was built?
 ```
 
-`new` takes `--fn NAME` (repeatable) and `--load-timeout`, like `record`.
+`new` takes `--fn NAME` (repeatable; it may name a private function, `_crc32`) and `--load-timeout`, like `record`.
 
 `build` compiles with `mojo build --emit shared-lib --fp-mode contract=off`: Python never fuses
 `a * b + c` into one FMA, and Mojo does by default, which changes the last digit of float results.
