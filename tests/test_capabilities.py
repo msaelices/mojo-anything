@@ -66,9 +66,14 @@ def test_schema_problems_are_named():
     matrix["language"][0]["status"] = "maybe"
     matrix["language"][1]["probes"] = []
     matrix["stdlib"][0]["probes"][0].pop("stdout")
+    refused = next(p for e in matrix["language"] for p in e["probes"] if not p["builds"])
+    refused.pop("line")
+    crash = next(p for e in matrix["language"] for p in e["probes"] if p.get("crash"))
+    crash["stdout"] = ""
     problems = caps.schema_problems(matrix)
     assert any("not one of" in p for p in problems) and any("no probes" in p for p in problems)
-    assert any("states its `stdout`" in p for p in problems)
+    assert sum("either its `stdout` or the message" in p for p in problems) == 2  # none, and both
+    assert any("the `line` it is on" in p for p in problems)
 
 
 def test_every_probe_holds_on_the_installed_compiler():
@@ -85,12 +90,19 @@ def test_a_probe_that_does_not_do_what_it_claims_is_reported():
     main = ["def main() raises:", "    print(7 // 2)"]
     assert caps.run_probe({"code": main, "builds": True, "stdout": "3"}) is None
     assert "printed '3'" in caps.run_probe({"code": main, "builds": True, "stdout": "3.5"})
-    assert "it builds" in caps.run_probe({"code": main, "builds": False, "error": "anything"})
-    assert "did not crash" in caps.run_probe({"code": main, "builds": True, "crash": True})
+    assert "it builds" in caps.run_probe({"code": main, "builds": False, "error": "anything", "line": 2})
+    assert "did not crash" in caps.run_probe({"code": main, "builds": True, "crash": "out of bounds"})
     refused = ["def main() raises:", "    var x = 1", '    x = "a"']
-    assert caps.run_probe({"code": refused, "builds": False, "error": "cannot implicitly convert"}) is None
-    assert "not with" in caps.run_probe({"code": refused, "builds": False, "error": "some other error"})
+    assert caps.run_probe({"code": refused, "builds": False, "error": "cannot implicitly convert", "line": 3}) is None
+    assert "not with" in caps.run_probe({"code": refused, "builds": False, "error": "some other error", "line": 3})
+    assert "not on line 2" in caps.run_probe({"code": refused, "builds": False, "error": "cannot implicitly convert", "line": 2})
     assert caps.run_probe({"code": refused, "builds": True, "stdout": ""}).startswith("refused")
+    # A crash is a signal with its message; an exit code the program chose is not one.
+    exits = ["from std.sys import exit", "", "", "def main() raises:", "    exit(255)"]
+    assert "did not crash (exit 255)" in caps.run_probe({"code": exits, "builds": True, "crash": "out of bounds"})
+    crash = ["def main() raises:", "    var xs: List[Int] = [1]", "    var i = 3", "    print(xs[i])"]
+    assert caps.run_probe({"code": crash, "builds": True, "crash": "out of bounds"}) is None
+    assert "without 'some message'" in caps.run_probe({"code": crash, "builds": True, "crash": "some message"})
 
 
 @pytest.mark.parametrize(("spec", "version", "ok"), [
@@ -98,6 +110,7 @@ def test_a_probe_that_does_not_do_what_it_claims_is_reported():
     ("==1.2.0", "1.2.0", True), ("==1.2.0", "1.2.1", False), ("1.2.0.*", "1.2.0", True), ("1.2.0.*", "1.2.10", False),
     ("0.26.1.*", "0.26.1.0", True), (">=1.0.0b1", "1.2.0", True), (">=1.0.0,<2.0a0", "1.2.0", True), (">=1.1.0,<1.2.0a0", "1.2.0", False),
     ("", "1.2.0", True), ("1.1.0|1.2.0", "1.2.0", True), ("!=1.2.0", "1.2.0", False), ("1.2", "1.2.0", True), ("1.2", "1.20.0", False),
+    (">=1.2.*", "1.2.0", True), (">=1.2.*", "1.1.0", False), ("~=1.2.0", "1.2.0.1", True), ("~=1.2.0", "1.3.0", False),
 ])
 def test_conda_version_constraints(spec, version, ok):
     assert caps.spec_matches(spec, version) is ok
@@ -108,19 +121,66 @@ def test_split_dependency_drops_channel_and_build():
     assert caps.split_dependency("mojo-compiler") == ("mojo-compiler", "")
 
 
+BUILT_WITH = {"old-built": ["1.1.0"], "source-only": []}  # what the fake inspection reads; by default the compiler asked
+
+
+def _inspect(compiler):
+    return lambda record: BUILT_WITH.get(record["name"], [compiler])
+
+
 def test_packages_resolve_against_the_compiler():
-    entries = {e["name"]: e for e in caps.resolve_packages(_index(COMMUNITY), _index(MODULAR), "1.2.0")}
-    assert entries["fresh"]["status"] == "installs" and entries["fresh"]["installs"] == "1.0.0"
-    assert entries["old"]["status"] == "lags" and entries["old"]["latest"] == "0.2.0" and entries["old"]["latest_needs"] == ["mojo-compiler 1.1.0.*"]
-    assert entries["via-max"]["status"] == "installs"  # max 26.7 -> max-core 26.7 -> mojo-compiler 1.2.0
+    community = _index(COMMUNITY)
+    caps.add_records(community, _repodata(
+        _record("old-built", "1.0.0", ["mojo-compiler >=1.0.0,<2.0a0"]),  # pins admit 1.2, built by 1.1: refused at import
+        _record("source-only", "1.0.0", ["mojo-compiler >=1.0.0,<2.0a0"]),
+        _record("on-unpinned", "1.0.0", ["mojo-compiler >=1.0.0,<2.0a0", "bare"]),
+        _record("cycle-a", "1.0.0", ["mojo-compiler ==1.2.0", "cycle-b"]), _record("cycle-b", "1.0.0", ["mojo-compiler ==1.2.0", "cycle-a"]),
+    ))
+    entries = {e["name"]: e for e in caps.resolve_packages(community, _index(MODULAR), "1.2.0", inspect=_inspect("1.2.0"))}
+    assert entries["fresh"]["status"] == "imports" and entries["fresh"]["imports"] == "1.0.0"
+    assert entries["old"]["status"] == "lags" and entries["old"]["latest"] == "0.2.0" and "needs mojo-compiler 1.1.0.*" in entries["old"]["why"]
+    assert entries["via-max"]["status"] == "imports"  # max 26.7 -> max-core 26.7 -> mojo-compiler 1.2.0
     assert entries["via-modular"]["status"] == "lags"  # modular 25.4 -> ... -> mojo-compiler 0.25.4
-    assert entries["needs-old"]["status"] == "lags"  # its own pin admits 1.2, but every `old` lags
-    assert entries["needs-fresh"]["status"] == "installs"  # channel prefix and build string read
-    assert entries["older-ok"]["status"] == "installs" and entries["older-ok"]["installs"] == "1.0.0"
-    assert entries["bare"]["status"] == "unpinned" and entries["nothing"]["status"] == "unpinned"
+    assert entries["needs-old"]["status"] == "lags" and "needs old" in entries["needs-old"]["why"]
+    assert entries["needs-fresh"]["status"] == "imports"  # channel prefix and build string read
+    assert entries["older-ok"]["status"] == "imports" and entries["older-ok"]["imports"] == "1.0.0"
+    assert entries["old-built"]["status"] == "lags" and "precompiled by Mojo 1.1.0" in entries["old-built"]["why"]
+    assert entries["source-only"]["status"] == "unknown" and "no precompiled Mojo" in entries["source-only"]["why"]
+    assert entries["bare"]["status"] == "unknown" and entries["nothing"]["status"] == "unknown"
+    assert entries["on-unpinned"]["status"] == "unknown" and "needs bare" in entries["on-unpinned"]["why"]  # unknown carries up
+    assert entries["cycle-a"]["status"] == "unknown" and entries["cycle-b"]["status"] == "unknown"  # not a memoized `lags`
     # The same channel with the previous compiler.
-    before = {e["name"]: e for e in caps.resolve_packages(_index(COMMUNITY), _index(MODULAR), "1.1.0")}
-    assert before["old"]["status"] == "installs" and before["fresh"]["status"] == "lags" and before["older-ok"]["installs"] == "2.0.0"
+    before = {e["name"]: e for e in caps.resolve_packages(community, _index(MODULAR), "1.1.0", inspect=_inspect("1.1.0"))}
+    assert before["old"]["status"] == "imports" and before["fresh"]["status"] == "lags" and before["older-ok"]["imports"] == "2.0.0"
+    assert before["old-built"]["status"] == "imports"
+
+
+def test_the_compiler_that_built_a_package_is_read_from_its_files(tmp_path):
+    import hashlib
+    import io
+    import tarfile
+    import zipfile
+
+    import zstandard
+
+    assert caps.precompiled_version(bytes.fromhex("4d504b47022e2e2e01020000001a0700")) == "1.2.0"
+    assert caps.precompiled_version(bytes.fromhex("4d504b47022e2e2e01030000") + b".dev2026120205\0rest") == "1.3.0.dev2026120205"
+    assert caps.precompiled_version(b"not a package") is None
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode="w") as tar:
+        for name, data in (("lib/mojo/pkg.mojoc", bytes.fromhex("4d504b47022e2e2e01010000001a0600")), ("info/index.json", b"{}")):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    conda = tmp_path / "pkg-1.0.0-h0_0.conda"
+    with zipfile.ZipFile(conda, "w") as archive:
+        archive.writestr("pkg-pkg-1.0.0-h0_0.tar.zst", zstandard.ZstdCompressor().compress(payload.getvalue()))
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    shutil.copy(conda, cache / conda.name)  # already downloaded: nothing fetched
+    record = {"_url": f"https://example.invalid/linux-64/{conda.name}", "sha256": hashlib.sha256(conda.read_bytes()).hexdigest()}
+    assert caps.built_with(record, cache_dir=cache) == ["1.1.0"]
+    assert caps.built_with({"_url": None}) is None
 
 
 def test_cli_reports_lagging_packages_and_writes_them(tmp_path, capsys):
@@ -133,8 +193,9 @@ def test_cli_reports_lagging_packages_and_writes_them(tmp_path, capsys):
     args = ["--matrix-dir", str(directory), "--version", "1.2.0", "packages", "--community-index", str(community), "--modular-index", str(modular)]
     assert caps.main(args + ["--write"]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("packages: 9 in the community channel; with mojo-compiler 1.2.0, 4 install, 3 lag it, 2 pin no compiler version")
-    assert "  old 0.2.0: needs mojo-compiler 1.1.0.*" in out and "older-ok 1.0.0 (newest 2.0.0" in out
+    # Saved indexes give no file to inspect: what the pins admit stays unknown, what they refuse lags.
+    assert out.startswith("packages: 9 in the community channel; with Mojo 1.2.0, 0 import, 3 lag it, 6 unknown"), out
+    assert "  old 0.2.0: needs mojo-compiler 1.1.0.*" in out and "the build was not inspected" in out
     written = json.loads((directory / MATRIX.name).read_text())["packages"]
     assert {e["name"] for e in written["entries"]} == {"fresh", "old", "via-max", "via-modular", "needs-old", "needs-fresh", "older-ok", "bare", "nothing"}
     assert written["compiler"] == "1.2.0" and written["fetched"]
@@ -149,4 +210,4 @@ def test_a_version_without_a_matrix_says_how_to_make_one(tmp_path, capsys):
 
 def test_the_summary_names_each_status():
     text = caps.summary(caps.load("1.2.0"))
-    assert "unsupported (" in text and "trap (" in text and "Python modules, missing (" in text and "lag mojo-compiler 1.2.0" in text
+    assert "unsupported (" in text and "trap (" in text and "Python modules, missing (" in text and "lag it" in text

@@ -11,8 +11,9 @@ One matrix per Mojo minor version, `capabilities/mojo-<major>.<minor>.json`, in 
   behaves differently) or `unsupported`;
 - `stdlib`: Python modules, each `partial` (with the Mojo modules that cover part of it) or
   `missing` (with community packages that may cover it, by name);
-- `packages`: the community channel's packages, each with the compiler versions it is built for
-  and whether one of its builds installs with the matrix's compiler.
+- `packages`: the community channel's packages, each with what its newest build needs and
+  whether one of its builds can be imported with the matrix's compiler (its pins admit it and its
+  precompiled Mojo was built by it).
 
 Every language and stdlib claim carries probes: Mojo programs that must build or be refused (with
 a given error), and print a given output or crash. `check` runs them, so the matrix states facts
@@ -127,10 +128,14 @@ def schema_problems(matrix: dict) -> list[str]:
             for i, probe in enumerate(entry.get("probes", [])):
                 if type(probe.get("code")) is not list or type(probe.get("builds")) is not bool:
                     problems.append(f"{label} probe {i}: needs `code` (lines) and `builds`")
-                elif probe["builds"] and "stdout" not in probe and not probe.get("crash"):
-                    problems.append(f"{label} probe {i}: a probe that builds states its `stdout`, or that it crashes")
-                elif not probe["builds"] and not probe.get("error"):
-                    problems.append(f"{label} probe {i}: a probe that is refused states the `error`")
+                elif probe["builds"] and ("stdout" in probe) == bool(probe.get("crash")):
+                    problems.append(f"{label} probe {i}: a probe that builds states either its `stdout` or the message it `crash`es with")
+                elif probe["builds"] and probe.get("crash") is not None and type(probe["crash"]) is not str:
+                    problems.append(f"{label} probe {i}: `crash` is the message the crash prints")
+                elif not probe["builds"] and (not probe.get("error") or type(probe.get("line")) is not int):
+                    problems.append(f"{label} probe {i}: a probe that is refused states the `error` and the `line` it is on")
+                elif not probe["builds"] and ("stdout" in probe or "crash" in probe):
+                    problems.append(f"{label} probe {i}: a refused probe has no output")
     return problems
 
 
@@ -152,11 +157,16 @@ def run_probe(probe: dict, *, mojo: str = "mojo", timeout: float = PROBE_TIMEOUT
         except subprocess.TimeoutExpired:
             return f"the build took longer than {timeout:g}s"
         built = build.returncode == 0
-        errors = "\n".join(line for line in (build.stdout + build.stderr).splitlines() if "error:" in line)
+        output = build.stdout + build.stderr
+        errors = "\n".join(line for line in output.splitlines() if "error:" in line)
         if not probe["builds"]:
             if built:
                 return "it builds, but the matrix says it is refused"
-            if probe["error"] not in build.stdout + build.stderr:
+            # The refusal must be the one claimed, on the line claimed: not any slip in the probe.
+            here = [line for line in output.splitlines() if f"probe.mojo:{probe['line']}:" in line and "error:" in line]
+            if not here:
+                return f"refused, but not on line {probe['line']}: {errors[:300]}"
+            if probe["error"] not in output:
                 return f"refused, but not with {probe['error']!r}: {errors[:300]}"
             return None
         if not built:
@@ -166,7 +176,11 @@ def run_probe(probe: dict, *, mojo: str = "mojo", timeout: float = PROBE_TIMEOUT
         except subprocess.TimeoutExpired:
             return f"the program took longer than {timeout:g}s"
         if probe.get("crash"):
-            return None if run.returncode < 0 or run.returncode > 128 else f"did not crash (exit {run.returncode}): {run.stdout[-200:]}"
+            if run.returncode >= 0:  # a signal, not an exit code the program chose
+                return f"did not crash (exit {run.returncode}): {run.stdout[-200:]}"
+            if probe["crash"] not in run.stdout + run.stderr:
+                return f"crashed, but without {probe['crash']!r}: {(run.stdout + run.stderr)[:300]}"
+            return None
         if run.returncode != 0:
             return f"exit {run.returncode}: {(run.stdout + run.stderr)[-300:]}"
         got = run.stdout.rstrip("\n")
@@ -208,7 +222,9 @@ def _clause_matches(clause: str, version: Version, raw: str) -> bool:
     if not m:
         raise CapabilityError(f"cannot read the version constraint {clause!r}")
     op, target = m.group(1), m.group(2)
-    if target.endswith(".*"):  # `1.2.0.*`: 1.2.0 and anything below it
+    if target.endswith(".*") and op in (">=", ">", "<=", "<"):  # conda reads `>=1.2.*` as `>=1.2`
+        target = target[:-2]
+    elif target.endswith(".*"):  # `1.2.0.*`: 1.2.0 and anything below it
         prefix = target[:-2]
         hit = raw == prefix or raw.startswith(prefix + ".")
         if op in (None, "=="):
@@ -224,7 +240,8 @@ def _clause_matches(clause: str, version: Version, raw: str) -> bool:
     if other is None:
         raise CapabilityError(f"cannot read the version {target!r} in {clause!r}")
     return {"==": version == other, "!=": version != other, ">=": version >= other, "<=": version <= other,
-            ">": version > other, "<": version < other, "~=": version >= other and version.release[:-1] == other.release[:-1]}[op]
+            ">": version > other, "<": version < other,
+            "~=": version >= other and version.release[: len(other.release) - 1] == other.release[:-1]}[op]
 
 
 def spec_matches(spec: str, version: str) -> bool:
@@ -252,30 +269,100 @@ def split_dependency(dep: str) -> tuple[str, str]:
 
 
 def fetch_index(channel: str, *, timeout: float = FETCH_TIMEOUT) -> dict[str, list[dict]]:
-    """Every package record of a conda channel (noarch and linux-64), by package name."""
+    """Every package record of a conda channel (noarch and linux-64), by package name; each
+    carries `_url`, where its file is."""
     records: dict[str, list[dict]] = {}
     for subdir in SUBDIRS:
-        request = urllib.request.Request(f"{channel.rstrip('/')}/{subdir}/repodata.json", headers={"User-Agent": USER_AGENT})
+        base = f"{channel.rstrip('/')}/{subdir}"
+        request = urllib.request.Request(f"{base}/repodata.json", headers={"User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - a fixed https channel
                 data = json.loads(response.read())
         except Exception as e:  # noqa: BLE001 - say which channel failed
             raise CapabilityError(f"cannot read {channel} ({subdir}): {e}") from None
-        add_records(records, data)
+        add_records(records, data, base)
     return records
 
 
-def add_records(records: dict[str, list[dict]], repodata: dict) -> None:
-    for record in {**repodata.get("packages", {}), **repodata.get("packages.conda", {})}.values():
-        records.setdefault(record["name"], []).append(record)
+def add_records(records: dict[str, list[dict]], repodata: dict, base: str | None = None) -> None:
+    for filename, record in {**repodata.get("packages", {}), **repodata.get("packages.conda", {})}.items():
+        records.setdefault(record["name"], []).append({**record, "_url": f"{base}/{filename}" if base else None})
 
 
 def read_index(paths: list[Path]) -> dict[str, list[dict]]:
-    """A channel's records from saved repodata.json files (offline, for tests and reruns)."""
+    """A channel's records from saved repodata.json files (offline, for tests and reruns: no
+    build can be downloaded to inspect)."""
     records: dict[str, list[dict]] = {}
     for path in paths:
         add_records(records, json.loads(Path(path).read_text("utf-8")))
     return records
+
+
+# ---------------------------------------------------------------------------------------------
+# What compiler built a package: the header of its precompiled Mojo
+# ---------------------------------------------------------------------------------------------
+
+PRECOMPILED = (".mojoc", ".mojopkg")
+CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "mojo-anything" / "conda"
+
+
+def precompiled_version(header: bytes) -> str | None:
+    """The compiler version a precompiled Mojo file was built by: `MPKG`, format 2, `...`, then
+    major, minor and patch bytes, a zero byte, and a suffix for prereleases (`.dev...`)."""
+    if len(header) < 12 or header[:4] != b"MPKG" or header[4] != 2:
+        return None
+    version = f"{header[8]}.{header[9]}.{header[10]}"
+    if header[12:13] == b".":
+        version += header[12:].split(b"\0")[0].decode("ascii", errors="replace")
+    return version
+
+
+def built_with(record: dict, *, cache_dir: Path = CACHE_DIR, timeout: float = FETCH_TIMEOUT) -> list[str] | None:
+    """The compiler versions that built a package's precompiled Mojo files ([] when it ships
+    none), read from the package itself; None when the record has no file to fetch."""
+    import hashlib
+    import io
+    import tarfile
+    import zipfile
+
+    import zstandard
+
+    url = record.get("_url")
+    if not url:
+        return None
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path = cache_dir / url.rsplit("/", 1)[1]
+    if not path.exists() or (record.get("sha256") and hashlib.sha256(path.read_bytes()).hexdigest() != record["sha256"]):
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - a channel's https URL
+                data = response.read()
+        except Exception as e:  # noqa: BLE001 - say which package failed
+            raise CapabilityError(f"cannot download {url}: {e}") from None
+        if record.get("sha256") and hashlib.sha256(data).hexdigest() != record["sha256"]:
+            raise CapabilityError(f"{url} does not match the channel's sha256")
+        tmp = path.with_suffix(".part")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    versions = set()
+
+    def scan(tar: tarfile.TarFile) -> None:
+        for member in tar:
+            if member.isfile() and member.name.endswith(PRECOMPILED):
+                version = precompiled_version(tar.extractfile(member).read(64))
+                versions.add(version or "unreadable")
+
+    if url.endswith(".conda"):
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                if name.startswith("pkg-") and name.endswith(".tar.zst"):
+                    with archive.open(name) as raw, zstandard.ZstdDecompressor().stream_reader(raw) as stream:
+                        with tarfile.open(fileobj=stream, mode="r|") as tar:
+                            scan(tar)
+    else:
+        with tarfile.open(fileobj=io.BytesIO(path.read_bytes()), mode="r:*") as tar:
+            scan(tar)
+    return sorted(versions)
 
 
 def carrier_compilers(modular: dict[str, list[dict]]) -> dict[tuple[str, str], set[str]]:
@@ -322,71 +409,113 @@ def _pins_compiler(record: dict, community: dict) -> bool:
     return False
 
 
-def resolve_packages(community: dict[str, list[dict]], modular: dict[str, list[dict]], compiler: str) -> list[dict]:
-    """For each community package: its newest version, what that build needs, and its status
-    with `compiler`:
+def _newest_first(records: list[dict]) -> list[dict]:
+    return sorted(records, key=lambda r: (_version(r["version"]) or Version("0"), r.get("build_number", 0), r.get("timestamp", 0)), reverse=True)
 
-    - `installs`: some build's pins (its own, those of the Modular packages it needs, and those of
-      the community packages it needs) all admit the compiler; `installs` is the newest such;
-    - `lags`: builds pin a compiler, and none admits this one;
-    - `unpinned`: no build says which compiler it needs, so nothing tells whether it builds."""
+
+def resolve_packages(community: dict[str, list[dict]], modular: dict[str, list[dict]], compiler: str, *, inspect=built_with) -> list[dict]:
+    """For each community package: its newest version, what that build needs, and whether it
+    can be imported with `compiler`:
+
+    - `imports`: a build whose pins (its own, those of the Modular packages it needs, those of the
+      community packages it needs) admit the compiler, whose precompiled Mojo was built by that
+      compiler (a precompiled file from another version is refused at import), and whose
+      community dependencies import too; `imports` names the newest such version;
+    - `lags`: no build can: each pins another compiler, was built by another, or needs a package
+      that lags;
+    - `unknown`: nothing tells (`why` says what is missing): no compiler pinned, no precompiled
+      code to read, or the build was not inspected (`inspect` returned None).
+
+    `inspect(record)` gives the compiler versions that built a record's precompiled files."""
     carriers = carrier_compilers(modular)
-    memo: dict[tuple[str, str, str], bool] = {}
+    memo: dict[tuple, tuple[str, str]] = {}
 
-    def record_ok(record: dict, seen: frozenset) -> bool:
+    def evaluate(record: dict, stack: tuple) -> tuple[str, str, bool]:
+        """(verdict, why, depends on a cycle)."""
         key = (record["name"], record["version"], record.get("build", ""))
         if key in memo:
-            return memo[key]
-        if key in seen or not _pins_compiler(record, community):
-            return False
-        ok = True
+            return (*memo[key], False)
+        if key in stack:
+            return "unknown", f"{record['name']} depends on itself", True
+        cyclic = False
+        verdict, why = "yes", ""
+        if not _pins_compiler(record, community):
+            verdict, why = "unknown", "pins no compiler version"
         for dep in record.get("depends", []):
-            name, spec = split_dependency(dep)
-            if name == COMPILER:
-                ok = spec_matches(spec, compiler)
-            elif name in COMPILER_CARRIERS:
-                versions = [r["version"] for r in modular.get(name, []) if spec_matches(spec, r["version"])]
-                ok = any(compiler in carriers.get((name, v), set()) for v in versions)
-            elif name in community:
-                ok = any(spec_matches(spec, r["version"]) and record_ok(r, seen | {key}) for r in community[name])
-            if not ok:
+            if verdict == "no":
                 break
-        memo[key] = ok
-        return ok
-
-    def newest(records: list[dict]) -> dict:
-        return max(records, key=lambda r: (_version(r["version"]) or Version("0"), r.get("build_number", 0), r.get("timestamp", 0)))
+            name, spec = split_dependency(dep)
+            if name == COMPILER and spec and not spec_matches(spec, compiler):
+                verdict, why = "no", f"needs mojo-compiler {spec}"
+            elif name in COMPILER_CARRIERS and spec:
+                versions = [r["version"] for r in modular.get(name, []) if spec_matches(spec, r["version"])]
+                if not any(compiler in carriers.get((name, v), set()) for v in versions):
+                    verdict, why = "no", f"needs {name} {spec}"
+            elif name in community:
+                results = []
+                for candidate in _newest_first([r for r in community[name] if spec_matches(spec, r["version"])]):
+                    got = evaluate(candidate, stack + (key,))
+                    cyclic |= got[2]
+                    results.append(got)
+                    if got[0] == "yes":
+                        break
+                if not any(r[0] == "yes" for r in results):
+                    if any(r[0] == "unknown" for r in results):
+                        verdict, why = "unknown", f"needs {name}: " + next(r[1] for r in results if r[0] == "unknown")
+                    else:
+                        verdict, why = "no", f"needs {name} {spec}: " + (results[0][1] if results else "no such version")
+        if verdict == "yes":
+            versions = inspect(record)
+            if versions is None:
+                verdict, why = "unknown", "its pins admit the compiler; the build was not inspected"
+            elif not versions:
+                verdict, why = "unknown", "its pins admit the compiler, but it ships no precompiled Mojo to tell which compiler built it"
+            elif versions != [compiler]:
+                verdict, why = "no", f"precompiled by Mojo {', '.join(versions)}, which Mojo {compiler} refuses to import"
+        if not cyclic:
+            memo[key] = (verdict, why)
+        return verdict, why, cyclic
 
     entries = []
     for name, records in sorted(community.items()):
-        latest = newest(records)
-        installable = [r for r in records if record_ok(r, frozenset())]
+        ordered = _newest_first(records)
+        latest = ordered[0]
         relevant = (COMPILER, *COMPILER_CARRIERS)
         needs = [d for d in latest.get("depends", []) if split_dependency(d)[0] in relevant or split_dependency(d)[0] in community]
-        if installable:
-            status = "installs"
-        elif any(_pins_compiler(r, community) for r in records):
-            status = "lags"
+        found, first_why, unknown = None, None, None
+        for record in ordered:
+            verdict, why, _ = evaluate(record, ())
+            if first_why is None:
+                first_why = why
+            if verdict == "yes":
+                found = record
+                break
+            if verdict == "unknown" and unknown is None:
+                unknown = why
+        if found:
+            status, why = "imports", ""
+        elif unknown is not None:
+            status, why = "unknown", unknown
         else:
-            status = "unpinned"
+            status, why = "lags", first_why
         entries.append({"name": name, "latest": latest["version"], "latest_needs": needs, "status": status,
-                        "installs": newest(installable)["version"] if installable else None})
+                        "imports": found["version"] if found else None, "why": why})
     return entries
 
 
 def packages_report(entries: list[dict], compiler: str) -> str:
-    by = {status: [e for e in entries if e["status"] == status] for status in ("installs", "lags", "unpinned")}
-    out = [f"packages: {len(entries)} in the community channel; with mojo-compiler {compiler}, {len(by['installs'])} install, "
-           f"{len(by['lags'])} lag it, {len(by['unpinned'])} pin no compiler version"]
+    by = {status: [e for e in entries if e["status"] == status] for status in ("imports", "lags", "unknown")}
+    out = [f"packages: {len(entries)} in the community channel; with Mojo {compiler}, {len(by['imports'])} import, "
+           f"{len(by['lags'])} lag it, {len(by['unknown'])} unknown"]
     if by["lags"]:
-        out += ["", f"lag mojo-compiler {compiler} (no build installs with it):"]
-        out += [f"  {e['name']} {e['latest']}: needs {', '.join(e['latest_needs'])}" for e in by["lags"]]
-    behind = [e for e in by["installs"] if e["installs"] != e["latest"]]
+        out += ["", f"lag Mojo {compiler} (no build can be imported with it):"]
+        out += [f"  {e['name']} {e['latest']}: {e['why']}" for e in by["lags"]]
+    behind = [e for e in by["imports"] if e["imports"] != e["latest"]]
     if behind:
-        out += ["", "install, but not their newest version:"]
-        out += [f"  {e['name']} {e['installs']} (newest {e['latest']} needs {', '.join(e['latest_needs']) or 'no compiler version'})" for e in behind]
-    if by["unpinned"]:
-        out += ["", "pin no compiler version, so nothing tells whether they build: " + ", ".join(e["name"] for e in by["unpinned"])]
+        out += ["", "import, but not their newest version:"]
+        out += [f"  {e['name']} {e['imports']} (newest {e['latest']})" for e in behind]
+    if by["unknown"]:
+        out += ["", "unknown:"] + [f"  {e['name']} {e['latest']}: {e['why']}" for e in by["unknown"]]
     return "\n".join(out)
 
 
@@ -418,13 +547,15 @@ def summary(matrix: dict) -> str:
             if e["mojo"]:
                 line += f" -> {', '.join(e['mojo'])}"
             if e["community"]:
-                line += f" (community: {', '.join(e['community'])})"
+                status = {p["name"]: p["status"] for p in matrix["packages"].get("entries", [])}
+                line += f" (community: {', '.join(f'{c} [{status.get(c, "?")}]' for c in e['community'])})"
             out.append(line + (f": {e['note']}" if e["note"] else ""))
         out.append("")
     packages = matrix["packages"]
     if packages.get("entries"):
-        lagging = sum(1 for e in packages["entries"] if e["status"] == "lags")
-        out.append(f"community packages ({packages['fetched']}): {len(packages['entries'])}, {lagging} lag mojo-compiler {packages['compiler']}")
+        count = {status: sum(1 for e in packages["entries"] if e["status"] == status) for status in ("imports", "lags", "unknown")}
+        out.append(f"community packages ({packages['fetched']}): {len(packages['entries'])}; with Mojo {packages['compiler']}, "
+                   f"{count['imports']} import, {count['lags']} lag it, {count['unknown']} unknown")
     else:
         out.append("community packages: not fetched yet (`capabilities packages --write`)")
     return "\n".join(out)
@@ -467,7 +598,8 @@ def main(argv: list[str] | None = None) -> int:
                   + ("" if not problems else f"; {len(problems)} problems with the matrix"))
             return 1 if failures or problems else 0
         if args.command == "packages":
-            target = compiler if args.version is None else matrix["compiler"]
+            # A full version given is used as is; a minor one means the matrix's compiler.
+            target = args.version if args.version and re.fullmatch(r"\d+\.\d+\.\d+\S*", args.version) else (matrix["compiler"] if args.version else compiler)
             if target is None:
                 raise CapabilityError("no Mojo compiler found: run inside the pixi environment, or pass --version")
             community = read_index(args.community_index) if args.community_index else fetch_index(COMMUNITY_CHANNEL)

@@ -26,7 +26,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "classes are not supported"
+          "error": "classes are not supported",
+          "line": 1
         },
         {
           "code": [
@@ -65,7 +66,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "structs only conform to traits"
+          "error": "structs only conform to traits",
+          "line": 5
         },
         {
           "code": [
@@ -97,8 +99,8 @@
     {
       "id": "custom-exceptions",
       "python": "custom exception classes",
-      "status": "unsupported",
-      "note": "There is one `Error` type: `except e:` catches every error. Put the Python exception's name first in the message (`raise Error(\"ValueError: ...\")`): bridge raises that Python exception (docs/bridge.md).",
+      "status": "trap",
+      "note": "No exception classes or hierarchy. A function raises one error type: `Error`, or a struct of its own (`raises ValueErr`). For ports, put the Python exception's name first in an `Error`'s message (`raise Error(\"ValueError: ...\")`): bridge raises that Python exception (docs/bridge.md).",
       "probes": [
         {
           "code": [
@@ -110,7 +112,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "classes are not supported"
+          "error": "classes are not supported",
+          "line": 1
         },
         {
           "code": [
@@ -130,6 +133,28 @@
           ],
           "builds": true,
           "stdout": "caught ValueError: negative\ndone"
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct ValueErr(Copyable, Writable):",
+            "    var msg: String",
+            "",
+            "",
+            "def f(x: Int) raises ValueErr -> Int:",
+            "    if x < 0:",
+            "        raise ValueErr(\"negative\")",
+            "    return x",
+            "",
+            "",
+            "def main() raises:",
+            "    try:",
+            "        _ = f(-1)",
+            "    except e:",
+            "        print(\"caught\", e.msg)"
+          ],
+          "builds": true,
+          "stdout": "caught negative"
         }
       ]
     },
@@ -149,7 +174,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unexpected token"
+          "error": "unexpected token",
+          "line": 2
         },
         {
           "code": [
@@ -180,8 +206,8 @@
     {
       "id": "async",
       "python": "`async def` / `await`",
-      "status": "trap",
-      "note": "Compiles and runs in the simplest case, but async is not a stable part of Mojo: do not port async code.",
+      "status": "unsupported",
+      "note": "Compiles and runs in the simplest case, but async is not a stable part of Mojo: no form to port to.",
       "probes": [
         {
           "code": [
@@ -211,7 +237,8 @@
             "    print(f(1))"
           ],
           "builds": false,
-          "error": "unparenthesized lambda arguments are not supported"
+          "error": "unparenthesized lambda arguments are not supported",
+          "line": 2
         },
         {
           "code": [
@@ -287,10 +314,38 @@
       ]
     },
     {
+      "id": "generator-expressions",
+      "python": "generator expressions (`sum(x for x in xs)`)",
+      "status": "unsupported",
+      "note": "Refused; build the list with a comprehension, or loop.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    print(sum(x for x in range(3)))"
+          ],
+          "builds": false,
+          "error": "expected ')'",
+          "line": 2
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var total = 0",
+            "    for x in [y for y in range(3)]:",
+            "        total += x",
+            "    print(total)"
+          ],
+          "builds": true,
+          "stdout": "3"
+        }
+      ]
+    },
+    {
       "id": "f-strings",
       "python": "f-strings",
       "status": "trap",
-      "note": "`f\"...\"` is refused; t-strings (`t\"x={x}\"`) and `\"{}\".format(...)` work.",
+      "note": "`f\"...\"` is refused; t-strings (`t\"x={x}\"`) and `\"{}\".format(...)` work, but neither takes a format spec (see format-spec).",
       "probes": [
         {
           "code": [
@@ -299,7 +354,8 @@
             "    print(f\"x={x}\")"
           ],
           "builds": false,
-          "error": "expected ')'"
+          "error": "expected ')'",
+          "line": 3
         },
         {
           "code": [
@@ -321,10 +377,38 @@
       ]
     },
     {
+      "id": "format-spec",
+      "python": "format specs (`{:.2f}`, `{:>8}`)",
+      "status": "unsupported",
+      "note": "Refused in `.format` and in t-strings: format the number by hand (round, pad) before interpolating.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = Float64(3.14159)",
+            "    print(\"{:.2f}\".format(x))"
+          ],
+          "builds": false,
+          "error": "Index :.2f not in kwargs",
+          "line": 1
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = Float64(3.14159)",
+            "    print(t\"{x:.2f}\")"
+          ],
+          "builds": false,
+          "error": "format specifiers are not supported in t-strings",
+          "line": 3
+        }
+      ]
+    },
+    {
       "id": "varargs",
       "python": "`*args`",
       "status": "supported",
-      "note": "All of one type.",
+      "note": "Of one type (`*xs: Int`), or of several through a parameter pack (`def show[*Ts: Writable](*args: *Ts)`).",
       "probes": [
         {
           "code": [
@@ -340,6 +424,20 @@
           ],
           "builds": true,
           "stdout": "6"
+        },
+        {
+          "code": [
+            "def show[*Ts: Writable](*args: *Ts):",
+            "    comptime for i in range(args.__len__()):",
+            "        print(args[i], end=\" \")",
+            "    print()",
+            "",
+            "",
+            "def main() raises:",
+            "    show(1, \"a\", 2.5)"
+          ],
+          "builds": true,
+          "stdout": "1 a 2.5 "
         }
       ]
     },
@@ -359,7 +457,8 @@
             "    print(f(a=1, b=2))"
           ],
           "builds": false,
-          "error": "variadic keyword arguments only support the 'var' convention"
+          "error": "variadic keyword arguments only support the 'var' convention",
+          "line": 1
         },
         {
           "code": [
@@ -392,7 +491,8 @@
             "    print(f(*t))"
           ],
           "builds": false,
-          "error": "unpack is only supported when the callee accepts a variadic"
+          "error": "unpack is only supported when the callee accepts a variadic",
+          "line": 7
         }
       ]
     },
@@ -436,7 +536,8 @@
             "    print(counter)"
           ],
           "builds": false,
-          "error": "global variables are not supported"
+          "error": "global variables are not supported",
+          "line": 1
         },
         {
           "code": [
@@ -496,7 +597,8 @@
             "    a.append(3)"
           ],
           "builds": false,
-          "error": "has no attribute 'append'"
+          "error": "has no attribute 'append'",
+          "line": 3
         },
         {
           "code": [
@@ -524,7 +626,8 @@
             "    ys.append(3)"
           ],
           "builds": false,
-          "error": "cannot be implicitly copied"
+          "error": "cannot be implicitly copied",
+          "line": 3
         },
         {
           "code": [
@@ -552,7 +655,8 @@
             "    print(xs[-1])"
           ],
           "builds": false,
-          "error": "negative indexing is not supported"
+          "error": "negative indexing is not supported",
+          "line": 1
         },
         {
           "code": [
@@ -562,7 +666,7 @@
             "    print(xs[i])"
           ],
           "builds": true,
-          "crash": true
+          "crash": "out of bounds"
         }
       ]
     },
@@ -580,15 +684,15 @@
             "    print(xs[i])"
           ],
           "builds": true,
-          "crash": true
+          "crash": "out of bounds"
         }
       ]
     },
     {
       "id": "slices",
       "python": "list slices",
-      "status": "supported",
-      "note": "",
+      "status": "trap",
+      "note": "Steps work (`xs[::-1]`, `xs[::2]`), but a negative or out-of-range bound crashes the process: `xs[-2:]` and `xs[1:100]`, which Python clamps. Compute the bounds with `len(xs)` and clamp them.",
       "probes": [
         {
           "code": [
@@ -599,14 +703,43 @@
           ],
           "builds": true,
           "stdout": "2 2"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3, 4]",
+            "    print(xs[::-1], xs[::2])"
+          ],
+          "builds": true,
+          "stdout": "[4, 3, 2, 1] [1, 3]"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3, 4]",
+            "    var ys = xs[-2:]",
+            "    print(len(ys))"
+          ],
+          "builds": true,
+          "crash": "out of bounds"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3, 4]",
+            "    var ys = xs[1:100]",
+            "    print(len(ys))"
+          ],
+          "builds": true,
+          "crash": "out of bounds"
         }
       ]
     },
     {
       "id": "str-index",
-      "python": "`s[i]` on a string",
+      "python": "`s[i]` and `s[a:b]` on a string",
       "status": "trap",
-      "note": "Refused: strings are UTF-8. Index bytes with `s[byte=i]`, or iterate `s.codepoints()`; Python indexes code points.",
+      "note": "Both refused: strings are UTF-8. Python indexes code points: `s[codepoint=i]`, `s[codepoint=a:b]`; `s[byte=i]` and `s[byte=a:b]` index bytes.",
       "probes": [
         {
           "code": [
@@ -615,7 +748,18 @@
             "    print(s[1])"
           ],
           "builds": false,
-          "error": "String does not support direct positional indexing"
+          "error": "String does not support direct positional indexing",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"hello\")",
+            "    print(s[1:3])"
+          ],
+          "builds": false,
+          "error": "does not support direct positional slicing",
+          "line": 3
         },
         {
           "code": [
@@ -625,6 +769,15 @@
           ],
           "builds": true,
           "stdout": "h 6"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"héllo\")",
+            "    print(s[byte=0:1], s[codepoint=1:3], s[codepoint=1])"
+          ],
+          "builds": true,
+          "stdout": "h él é"
         }
       ]
     },
@@ -641,7 +794,8 @@
             "    print(len(s))"
           ],
           "builds": false,
-          "error": "is not supported because Mojo strings are UTF-8 encoded"
+          "error": "is not supported because Mojo strings are UTF-8 encoded",
+          "line": 3
         },
         {
           "code": [
@@ -712,7 +866,7 @@
       "id": "conversions",
       "python": "`int()`, `float()`, `str()` of numbers and strings",
       "status": "supported",
-      "note": "",
+      "note": "Parsing ints accepts spaces and `_` as Python's `int()` does; a bad string raises, with another message than Python's.",
       "probes": [
         {
           "code": [
@@ -721,6 +875,75 @@
           ],
           "builds": true,
           "stdout": "42 -7 1.5 3.0 10"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    print(Int(\" 42 \"), Int(\"1_000\"))",
+            "    try:",
+            "        print(Int(\"abc\"))",
+            "    except e:",
+            "        print(\"raised:\", e)"
+          ],
+          "builds": true,
+          "stdout": "42 1000\nraised: String is not convertible to integer with base 10: 'abc'"
+        }
+      ]
+    },
+    {
+      "id": "print-options",
+      "python": "`print(sep=..., end=...)`",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    print(1, 2, sep=\"-\", end=\"!\\n\")"
+          ],
+          "builds": true,
+          "stdout": "1-2!"
+        }
+      ]
+    },
+    {
+      "id": "bytes",
+      "python": "`bytes`",
+      "status": "trap",
+      "note": "No `bytes` type: `s.as_bytes()` gives a span of `UInt8`, and a `List[UInt8]` holds bytes.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"hi\")",
+            "    var b = s.as_bytes()",
+            "    print(len(b), b[0])"
+          ],
+          "builds": true,
+          "stdout": "2 104"
+        }
+      ]
+    },
+    {
+      "id": "files",
+      "python": "reading and writing files (`open`)",
+      "status": "supported",
+      "note": "Works, but a port that reads files is a call gate requires declaring (docs/gate.md).",
+      "probes": [
+        {
+          "code": [
+            "from std.tempfile import gettempdir",
+            "",
+            "",
+            "def main() raises:",
+            "    var path = gettempdir().value() + \"/mojo-anything-probe.txt\"",
+            "    with open(path, \"w\") as f:",
+            "        f.write(\"hello\")",
+            "    with open(path, \"r\") as f:",
+            "        print(f.read())"
+          ],
+          "builds": true,
+          "stdout": "hello"
         }
       ]
     },
@@ -867,7 +1090,7 @@
       "id": "round",
       "python": "`round`",
       "status": "trap",
-      "note": "Halves round to even as in Python, but `round(2.675, 2)` is 2.68 (Python: 2.67).",
+      "note": "Returns a float: `round(2.5)` is `2.0` (Python: the int `2`). Halves round to even as in Python, but `round(2.675, 2)` is 2.68 (Python: 2.67).",
       "probes": [
         {
           "code": [
@@ -928,8 +1151,8 @@
     {
       "id": "walrus",
       "python": "`:=`",
-      "status": "unsupported",
-      "note": "Assign on its own line.",
+      "status": "trap",
+      "note": "`:=` assigns but does not declare: it works on a variable declared before (`var n = 0`).",
       "probes": [
         {
           "code": [
@@ -938,7 +1161,18 @@
             "        print(n)"
           ],
           "builds": false,
-          "error": "use of unknown declaration 'n'"
+          "error": "use of unknown declaration 'n'",
+          "line": 2
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var n = 0",
+            "    if (n := 3) > 2:",
+            "        print(n)"
+          ],
+          "builds": true,
+          "stdout": "3"
         }
       ]
     },
@@ -979,7 +1213,7 @@
       "probes": [
         {
           "code": [
-            "def deco(f: def() -> Int) -> def() -> Int:",
+            "def deco(f: def() thin -> Int) -> def() thin -> Int:",
             "    return f",
             "",
             "",
@@ -992,7 +1226,8 @@
             "    print(g())"
           ],
           "builds": false,
-          "error": "cannot be implicitly copied"
+          "error": "unsupported compiler decorator",
+          "line": 5
         }
       ]
     },
@@ -1019,7 +1254,8 @@
             "    print(P().double)"
           ],
           "builds": false,
-          "error": "could not infer type"
+          "error": "use of unknown declaration 'property'",
+          "line": 13
         }
       ]
     },
@@ -1102,7 +1338,8 @@
             "    print(len(s))"
           ],
           "builds": false,
-          "error": "use of unknown declaration 'Set'"
+          "error": "use of unknown declaration 'Set'",
+          "line": 2
         },
         {
           "code": [
@@ -1123,7 +1360,7 @@
       "id": "sort",
       "python": "sorting",
       "status": "trap",
-      "note": "`sort(xs)` sorts comparable items in place, strings in Python's order; there is no `.sort()` method and no `key=`: for another order, sort a struct whose `__lt__` gives it.",
+      "note": "`sort(xs)` sorts comparable items in place (strings in Python's order), but is not stable unless `sort[stable=True](xs)`, where Python's sort always is. For another order, `sort(xs, cmp)` with a `def cmp(a, b) -> Bool`, or items whose `__lt__` gives it. No `sorted`, no `.sort()` method, no `key=`.",
       "probes": [
         {
           "code": [
@@ -1132,7 +1369,8 @@
             "    xs.sort()"
           ],
           "builds": false,
-          "error": "has no attribute 'sort'"
+          "error": "has no attribute 'sort'",
+          "line": 3
         },
         {
           "code": [
@@ -1164,6 +1402,64 @@
           ],
           "builds": true,
           "stdout": "3 2 1"
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Item(Comparable, Copyable, Writable):",
+            "    var key: Int",
+            "    var order: Int",
+            "",
+            "    def __lt__(self, o: Self) -> Bool:",
+            "        return self.key < o.key",
+            "",
+            "    def __eq__(self, o: Self) -> Bool:",
+            "        return self.key == o.key",
+            "",
+            "",
+            "def stable_after(xs: List[Item]) -> Bool:",
+            "    for i in range(1, len(xs)):",
+            "        if xs[i - 1].key == xs[i].key and xs[i - 1].order > xs[i].order:",
+            "            return False",
+            "    return True",
+            "",
+            "",
+            "def main() raises:",
+            "    var a = List[Item]()",
+            "    var b = List[Item]()",
+            "    for i in range(40):",
+            "        a.append(Item(i % 3, i))",
+            "        b.append(Item(i % 3, i))",
+            "    sort(a)",
+            "    sort[stable=True](b)",
+            "    print(stable_after(a), stable_after(b))"
+          ],
+          "builds": true,
+          "stdout": "False True"
+        },
+        {
+          "code": [
+            "def gt(a: Int, b: Int) -> Bool:",
+            "    return a > b",
+            "",
+            "",
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 3, 2]",
+            "    sort(xs, gt)",
+            "    print(xs)"
+          ],
+          "builds": true,
+          "stdout": "[3, 2, 1]"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [3, 1, 2]",
+            "    print(sorted(xs))"
+          ],
+          "builds": false,
+          "error": "use of unknown declaration 'sorted'",
+          "line": 3
         }
       ]
     },
@@ -1213,7 +1509,7 @@
       "id": "for-else",
       "python": "`for ... else`",
       "status": "trap",
-      "note": "Over `range(n)` with one argument, the `else` never runs; over a list or `range(a, b, step)` it runs as in Python. Use a flag.",
+      "note": "Over `range(n)` or `range(a, b)` the `else` never runs; over `range(a, b, step)` or a list it runs as in Python. Use a flag.",
       "probes": [
         {
           "code": [
@@ -1241,6 +1537,24 @@
           ],
           "builds": true,
           "stdout": "else ran"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var n = 3",
+            "    for i in range(0, n):",
+            "        if i == 5:",
+            "            break",
+            "    else:",
+            "        print(\"else ran\")",
+            "    for i in range(0, n, 1):",
+            "        if i == 5:",
+            "            break",
+            "    else:",
+            "        print(\"else ran with a step\")"
+          ],
+          "builds": true,
+          "stdout": "else ran with a step"
         }
       ]
     },
@@ -1296,7 +1610,8 @@
             "    del xs[0]"
           ],
           "builds": false,
-          "error": "unexpected token"
+          "error": "unexpected token",
+          "line": 3
         },
         {
           "code": [
@@ -1324,7 +1639,8 @@
             "    x = \"a\""
           ],
           "builds": false,
-          "error": "cannot implicitly convert"
+          "error": "cannot implicitly convert",
+          "line": 3
         }
       ]
     },
@@ -1342,7 +1658,8 @@
             "    print(a is b)"
           ],
           "builds": false,
-          "error": "does not implement the '__is__' method"
+          "error": "does not implement the '__is__' method",
+          "line": 4
         }
       ]
     },
@@ -1435,7 +1752,7 @@
         "std.math"
       ],
       "community": [],
-      "note": "Probed: sqrt, floor, ceil, log, exp, sin, cos, gcd, lcm, isclose, pi, inf, isnan, trunc, log2, log10, atan2, hypot, factorial. See float-pow for `**`.",
+      "note": "All imported by the probe: sqrt, floor, ceil, log, exp, sin, cos, gcd, lcm, isclose, pi, inf, isnan, trunc, log2, log10, atan2, hypot, factorial. `floor`, `ceil` and `trunc` return a float (`2.0`), where Python returns an int. See float-pow for `**`.",
       "probes": [
         {
           "code": [
@@ -1447,6 +1764,17 @@
           ],
           "builds": true,
           "stdout": "1.4142135623730951 2.0 6 12 3.0 120"
+        },
+        {
+          "code": [
+            "from std.math import floor, ceil, trunc",
+            "",
+            "",
+            "def main() raises:",
+            "    print(floor(Float64(2.5)), ceil(Float64(2.5)), trunc(Float64(-2.5)))"
+          ],
+          "builds": true,
+          "stdout": "2.0 3.0 -2.0"
         }
       ]
     },
@@ -1457,7 +1785,7 @@
         "std.random"
       ],
       "community": [],
-      "note": "Another generator: the same seed gives other numbers than Python's. A port that depends on the sequence cannot match.",
+      "note": "Another generator: after `seed(42)`, `random_float64(0, 1)` is 0.6129598811894158; Python's `random()` gives 0.6394267984578837. A port that depends on the sequence cannot match.",
       "probes": [
         {
           "code": [
@@ -1470,6 +1798,18 @@
           ],
           "builds": true,
           "stdout": "True True"
+        },
+        {
+          "code": [
+            "from std.random import seed, random_float64",
+            "",
+            "",
+            "def main() raises:",
+            "    seed(42)",
+            "    print(random_float64(0, 1))"
+          ],
+          "builds": true,
+          "stdout": "0.6129598811894158"
         }
       ]
     },
@@ -1497,6 +1837,18 @@
           ],
           "builds": true,
           "stdout": "2 1"
+        },
+        {
+          "code": [
+            "from std.collections import OrderedDict",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'OrderedDict'",
+          "line": 1
         }
       ]
     },
@@ -1516,7 +1868,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "does not contain 'defaultdict'"
+          "error": "does not contain 'defaultdict'",
+          "line": 1
         }
       ]
     },
@@ -1567,6 +1920,77 @@
           ],
           "builds": true,
           "stdout": "6"
+        },
+        {
+          "code": [
+            "from std.itertools import cycle, drop, drop_while, take, take_while",
+            "",
+            "",
+            "def main() raises:",
+            "    print(\"ok\")"
+          ],
+          "builds": true,
+          "stdout": "ok"
+        },
+        {
+          "code": [
+            "from std.itertools import accumulate",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'accumulate'",
+          "line": 1
+        },
+        {
+          "code": [
+            "from std.itertools import permutations",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'permutations'",
+          "line": 1
+        },
+        {
+          "code": [
+            "from std.itertools import combinations",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'combinations'",
+          "line": 1
+        },
+        {
+          "code": [
+            "from std.itertools import groupby",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'groupby'",
+          "line": 1
+        },
+        {
+          "code": [
+            "from std.itertools import islice",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'islice'",
+          "line": 1
         }
       ]
     },
@@ -1577,7 +2001,7 @@
         "std.base64"
       ],
       "community": [],
-      "note": "`b64encode`, `b64decode`, `b16encode`.",
+      "note": "`b64encode` gives a `String` and `b64decode` a list of byte values, where Python uses `bytes`; `b16encode` too.",
       "probes": [
         {
           "code": [
@@ -1611,7 +2035,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'hashlib'"
+          "error": "unable to locate module 'hashlib'",
+          "line": 1
         }
       ]
     },
@@ -1646,7 +2071,20 @@
             "    pass"
           ],
           "builds": false,
-          "error": "does not contain 'splitext'"
+          "error": "does not contain 'splitext'",
+          "line": 1
+        },
+        {
+          "code": [
+            "from std.os import getcwd",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'getcwd'",
+          "line": 1
         }
       ]
     },
@@ -1735,7 +2173,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "does not contain 'strftime'"
+          "error": "does not contain 'strftime'",
+          "line": 1
         }
       ]
     },
@@ -1847,7 +2286,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'json'"
+          "error": "unable to locate module 'json'",
+          "line": 1
         }
       ]
     },
@@ -1869,7 +2309,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 're'"
+          "error": "unable to locate module 're'",
+          "line": 1
         }
       ]
     },
@@ -1893,7 +2334,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'datetime'"
+          "error": "unable to locate module 'datetime'",
+          "line": 1
         }
       ]
     },
@@ -1916,7 +2358,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'decimal'"
+          "error": "unable to locate module 'decimal'",
+          "line": 1
         }
       ]
     },
@@ -1936,7 +2379,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'fractions'"
+          "error": "unable to locate module 'fractions'",
+          "line": 1
         }
       ]
     },
@@ -1956,7 +2400,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'functools'"
+          "error": "unable to locate module 'functools'",
+          "line": 1
         }
       ]
     },
@@ -1978,7 +2423,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'csv'"
+          "error": "unable to locate module 'csv'",
+          "line": 1
         }
       ]
     },
@@ -2000,7 +2446,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'uuid'"
+          "error": "unable to locate module 'uuid'",
+          "line": 1
         }
       ]
     },
@@ -2020,7 +2467,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'unicodedata'"
+          "error": "unable to locate module 'unicodedata'",
+          "line": 1
         }
       ]
     },
@@ -2042,7 +2490,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'socket'"
+          "error": "unable to locate module 'socket'",
+          "line": 1
         }
       ]
     },
@@ -2062,7 +2511,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'urllib'"
+          "error": "unable to locate module 'urllib'",
+          "line": 1
         }
       ]
     },
@@ -2084,7 +2534,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'http'"
+          "error": "unable to locate module 'http'",
+          "line": 1
         }
       ]
     },
@@ -2104,7 +2555,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'threading'"
+          "error": "unable to locate module 'threading'",
+          "line": 1
         }
       ]
     },
@@ -2124,7 +2576,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'multiprocessing'"
+          "error": "unable to locate module 'multiprocessing'",
+          "line": 1
         }
       ]
     },
@@ -2144,7 +2597,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'statistics'"
+          "error": "unable to locate module 'statistics'",
+          "line": 1
         }
       ]
     },
@@ -2164,7 +2618,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'bisect'"
+          "error": "unable to locate module 'bisect'",
+          "line": 1
         }
       ]
     },
@@ -2184,7 +2639,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'zlib'"
+          "error": "unable to locate module 'zlib'",
+          "line": 1
         }
       ]
     },
@@ -2204,7 +2660,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'textwrap'"
+          "error": "unable to locate module 'textwrap'",
+          "line": 1
         }
       ]
     },
@@ -2224,7 +2681,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'difflib'"
+          "error": "unable to locate module 'difflib'",
+          "line": 1
         }
       ]
     },
@@ -2244,7 +2702,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'string'"
+          "error": "unable to locate module 'string'",
+          "line": 1
         }
       ]
     },
@@ -2264,7 +2723,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'enum'"
+          "error": "unable to locate module 'enum'",
+          "line": 1
         }
       ]
     },
@@ -2284,7 +2744,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'dataclasses'"
+          "error": "unable to locate module 'dataclasses'",
+          "line": 1
         }
       ]
     },
@@ -2304,7 +2765,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'copy'"
+          "error": "unable to locate module 'copy'",
+          "line": 1
         }
       ]
     },
@@ -2324,7 +2786,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'typing'"
+          "error": "unable to locate module 'typing'",
+          "line": 1
         }
       ]
     },
@@ -2344,7 +2807,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "unable to locate module 'array'"
+          "error": "unable to locate module 'array'",
+          "line": 1
         }
       ]
     },
@@ -2364,7 +2828,8 @@
             "    pass"
           ],
           "builds": false,
-          "error": "expected module name"
+          "error": "expected module name",
+          "line": 1
         }
       ]
     }
@@ -2380,8 +2845,9 @@
         "latest_needs": [
           "mojo-compiler >=1.2.0,<1.3.0a0"
         ],
-        "status": "installs",
-        "installs": "1.0.2"
+        "status": "imports",
+        "imports": "1.0.2",
+        "why": ""
       },
       {
         "name": "argmojo",
@@ -2389,8 +2855,9 @@
         "latest_needs": [
           "mojo-compiler >=1.2.0,<1.3.0"
         ],
-        "status": "installs",
-        "installs": "0.10.0"
+        "status": "imports",
+        "imports": "0.10.0",
+        "why": ""
       },
       {
         "name": "balsa",
@@ -2399,8 +2866,9 @@
           "mojo-compiler ==1.2.0",
           "max-core ==26.7.0"
         ],
-        "status": "installs",
-        "installs": "0.2.1"
+        "status": "imports",
+        "imports": "0.2.1",
+        "why": ""
       },
       {
         "name": "bridge",
@@ -2409,7 +2877,8 @@
           "max >=25.4.0,<26.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=25.4.0,<26.0a0"
       },
       {
         "name": "create",
@@ -2418,7 +2887,8 @@
           "mojo-compiler >=1.1.0,<1.2.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler >=1.1.0,<1.2.0a0"
       },
       {
         "name": "crypto",
@@ -2426,8 +2896,9 @@
         "latest_needs": [
           "mojo-compiler >=1.0.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.2.0"
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "cvc5_mojo",
@@ -2436,8 +2907,9 @@
           "mojo-compiler >=1.2.0,<1.3.0a0",
           "apn_mojo 1.0.2.*"
         ],
-        "status": "installs",
-        "installs": "1.4.1.1"
+        "status": "imports",
+        "imports": "1.4.1.1",
+        "why": ""
       },
       {
         "name": "decimo",
@@ -2445,8 +2917,9 @@
         "latest_needs": [
           "mojo-compiler >=1.2.0,<1.3.0"
         ],
-        "status": "installs",
-        "installs": "0.16.0"
+        "status": "imports",
+        "imports": "0.16.0",
+        "why": ""
       },
       {
         "name": "decimojo",
@@ -2455,7 +2928,8 @@
           "mojo-compiler 0.26.1.*"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler 0.26.1.*"
       },
       {
         "name": "difpatch",
@@ -2463,8 +2937,9 @@
         "latest_needs": [
           "mojo-compiler ==1.2.0"
         ],
-        "status": "installs",
-        "installs": "0.1.0"
+        "status": "imports",
+        "imports": "0.1.0",
+        "why": ""
       },
       {
         "name": "dodo",
@@ -2472,8 +2947,9 @@
         "latest_needs": [
           "mojo-compiler 1.2.0.*"
         ],
-        "status": "installs",
-        "installs": "0.0.1"
+        "status": "imports",
+        "imports": "0.0.1",
+        "why": ""
       },
       {
         "name": "duckdb-mojo",
@@ -2482,7 +2958,8 @@
           "mojo-compiler ==1.1.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler ==1.1.0"
       },
       {
         "name": "emberjson",
@@ -2491,8 +2968,9 @@
           "mojo-compiler >=1.1.0,<2.0a0",
           "emberserde 0.1.0.*"
         ],
-        "status": "installs",
-        "installs": "0.4.0"
+        "status": "lags",
+        "imports": null,
+        "why": "needs emberserde 0.1.0.*: precompiled by Mojo 1.1.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "emberserde",
@@ -2500,8 +2978,9 @@
         "latest_needs": [
           "mojo-compiler >=1.1.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.1.0"
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.1.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "endia",
@@ -2510,7 +2989,8 @@
           "max >=24.6.0,<25.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=24.6.0,<25.0a0"
       },
       {
         "name": "extramojo",
@@ -2519,7 +2999,8 @@
           "mojo-compiler 1.0.0.*"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler 1.0.0.*"
       },
       {
         "name": "filelock-mojo",
@@ -2527,8 +3008,9 @@
         "latest_needs": [
           "mojo-compiler ==1.2.0"
         ],
-        "status": "installs",
-        "installs": "0.2.0"
+        "status": "imports",
+        "imports": "0.2.0",
+        "why": ""
       },
       {
         "name": "flare-routegen",
@@ -2536,8 +3018,9 @@
         "latest_needs": [
           "mojo-compiler >=1.0.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.1.0"
+        "status": "unknown",
+        "imports": null,
+        "why": "its pins admit the compiler, but it ships no precompiled Mojo to tell which compiler built it"
       },
       {
         "name": "fp_mojo",
@@ -2545,8 +3028,9 @@
         "latest_needs": [
           "mojo-compiler >=1.2.0,<1.3.0a0"
         ],
-        "status": "installs",
-        "installs": "1.0.2"
+        "status": "imports",
+        "imports": "1.0.2",
+        "why": ""
       },
       {
         "name": "grpc-mojo",
@@ -2559,7 +3043,8 @@
           "protomojo >=0.4.3,<0.5.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
       },
       {
         "name": "hdf5-mojo",
@@ -2568,8 +3053,9 @@
           "mojo-compiler >=1.2.0,<1.3.0",
           "numojo ==0.12.0"
         ],
-        "status": "installs",
-        "installs": "0.3.0"
+        "status": "imports",
+        "imports": "0.3.0",
+        "why": ""
       },
       {
         "name": "heat-url",
@@ -2577,8 +3063,9 @@
         "latest_needs": [
           "mojo-compiler >=1.0.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "1.0.0"
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "hue",
@@ -2587,7 +3074,8 @@
           "max >=24.6.0,<25.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=24.6.0,<25.0a0"
       },
       {
         "name": "infrared",
@@ -2596,7 +3084,8 @@
           "max >=24.5.0,<25.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=24.5.0,<25.0a0"
       },
       {
         "name": "ish",
@@ -2605,7 +3094,8 @@
           "mojo-compiler 0.25.6.*"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler 0.25.6.*"
       },
       {
         "name": "judgment",
@@ -2615,8 +3105,9 @@
           "apn_mojo 1.0.2.*",
           "fp_mojo 1.0.2.*"
         ],
-        "status": "installs",
-        "installs": "1.0.1"
+        "status": "imports",
+        "imports": "1.0.1",
+        "why": ""
       },
       {
         "name": "kelvin",
@@ -2624,8 +3115,9 @@
         "latest_needs": [
           "mojo-compiler >=1.1.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.3.1"
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.1.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "knap",
@@ -2634,7 +3126,8 @@
           "mojo-compiler ==1.0.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler ==1.0.0"
       },
       {
         "name": "lambda_runtime",
@@ -2643,8 +3136,9 @@
           "mojo-compiler >=1.0.0b1,<2.0a0",
           "emberjson >=0.3.2,<0.3.3"
         ],
-        "status": "installs",
-        "installs": "0.1.0"
+        "status": "lags",
+        "imports": null,
+        "why": "needs emberjson >=0.3.2,<0.3.3: precompiled by Mojo 1.0.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "libc",
@@ -2653,7 +3147,8 @@
           "max >=24.6.0,<25.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=24.6.0,<25.0a0"
       },
       {
         "name": "libclang_mojo",
@@ -2661,8 +3156,9 @@
         "latest_needs": [
           "mojo-compiler >=1.0.0b2,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.1.0"
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "lightbug_http",
@@ -2671,7 +3167,8 @@
           "max >=25.4.0,<26.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=25.4.0,<26.0a0"
       },
       {
         "name": "linamo",
@@ -2681,8 +3178,9 @@
           "decimo >=0.16.0,<0.17",
           "max-core >=26.7.0,<26.8"
         ],
-        "status": "installs",
-        "installs": "0.3.0"
+        "status": "imports",
+        "imports": "0.3.0",
+        "why": ""
       },
       {
         "name": "mav",
@@ -2690,8 +3188,9 @@
         "latest_needs": [
           "mojo-compiler 1.2.0.*"
         ],
-        "status": "installs",
-        "installs": "0.0.5"
+        "status": "imports",
+        "imports": "0.0.5",
+        "why": ""
       },
       {
         "name": "mbpe",
@@ -2699,8 +3198,9 @@
         "latest_needs": [
           "mojo-compiler >=1.2.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.1.1"
+        "status": "imports",
+        "imports": "0.1.1",
+        "why": ""
       },
       {
         "name": "mcrypto",
@@ -2709,7 +3209,8 @@
           "mojo-compiler >=1.0.0,<1.1.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
       },
       {
         "name": "mimage",
@@ -2718,7 +3219,8 @@
           "max >=25.2.0,<26.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=25.2.0,<26.0a0"
       },
       {
         "name": "mist",
@@ -2726,8 +3228,9 @@
         "latest_needs": [
           "mojo-compiler 1.2.0.*"
         ],
-        "status": "installs",
-        "installs": "26.3.0"
+        "status": "imports",
+        "imports": "26.3.0",
+        "why": ""
       },
       {
         "name": "mog",
@@ -2736,8 +3239,9 @@
           "mojo-compiler 1.2.0.*",
           "mist 26.3.0.*"
         ],
-        "status": "installs",
-        "installs": "0.4.0"
+        "status": "imports",
+        "imports": "0.4.0",
+        "why": ""
       },
       {
         "name": "mogo-tester",
@@ -2745,8 +3249,9 @@
         "latest_needs": [
           "mojo-compiler"
         ],
-        "status": "unpinned",
-        "installs": null
+        "status": "unknown",
+        "imports": null,
+        "why": "pins no compiler version"
       },
       {
         "name": "mojmelo",
@@ -2754,8 +3259,9 @@
         "latest_needs": [
           "mojo-compiler >=1.2.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.1.7"
+        "status": "imports",
+        "imports": "0.1.7",
+        "why": ""
       },
       {
         "name": "mojo-dotenv",
@@ -2764,7 +3270,8 @@
           "mojo-compiler >=0.26.1.0,<1.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler >=0.26.1.0,<1.0a0"
       },
       {
         "name": "mojo-http2",
@@ -2775,7 +3282,8 @@
           "mojo-tls >=0.3.3,<0.4.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
       },
       {
         "name": "mojo-ini",
@@ -2784,7 +3292,8 @@
           "max >=25.4.0,<26.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=25.4.0,<26.0a0"
       },
       {
         "name": "mojo-intel-gpu",
@@ -2792,8 +3301,9 @@
         "latest_needs": [
           "mojo-compiler 1.2.0.*"
         ],
-        "status": "installs",
-        "installs": "0.2.1"
+        "status": "imports",
+        "imports": "0.2.1",
+        "why": ""
       },
       {
         "name": "mojo-net",
@@ -2802,7 +3312,8 @@
           "mojo-compiler >=1.0.0,<1.1.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
       },
       {
         "name": "mojo-regex",
@@ -2810,8 +3321,9 @@
         "latest_needs": [
           "mojo-compiler >=1.0.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.21.0"
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "mojo-snappy",
@@ -2819,8 +3331,9 @@
         "latest_needs": [
           "mojo-compiler ==1.2.0"
         ],
-        "status": "installs",
-        "installs": "0.2.1"
+        "status": "imports",
+        "imports": "0.2.1",
+        "why": ""
       },
       {
         "name": "mojo-tls",
@@ -2830,7 +3343,8 @@
           "mojo-net >=0.2.8,<0.3.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
       },
       {
         "name": "mojo-toml",
@@ -2839,7 +3353,8 @@
           "mojo-compiler >=0.26.1.0,<1.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler >=0.26.1.0,<1.0a0"
       },
       {
         "name": "mojo-wayland",
@@ -2847,8 +3362,9 @@
         "latest_needs": [
           "mojo-compiler ==1.2.0"
         ],
-        "status": "installs",
-        "installs": "1.2.0"
+        "status": "imports",
+        "imports": "1.2.0",
+        "why": ""
       },
       {
         "name": "mojo-window",
@@ -2856,8 +3372,9 @@
         "latest_needs": [
           "mojo-compiler >=1.1.0,<1.2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.1.2"
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.1.0,<1.2.0a0"
       },
       {
         "name": "mojo-yaml",
@@ -2866,7 +3383,8 @@
           "mojo-compiler >=0.26.1.0,<1.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler >=0.26.1.0,<1.0a0"
       },
       {
         "name": "mojo_csv",
@@ -2874,8 +3392,9 @@
         "latest_needs": [
           "max >=26.7.0,<27.0a0"
         ],
-        "status": "installs",
-        "installs": "1.8.1"
+        "status": "imports",
+        "imports": "1.8.1",
+        "why": ""
       },
       {
         "name": "mojo_datetime",
@@ -2883,8 +3402,9 @@
         "latest_needs": [
           "mojo-compiler >=1.0.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.1.3"
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "mojo_raylib",
@@ -2893,7 +3413,8 @@
           "mojo-compiler 1.0.0.*"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler 1.0.0.*"
       },
       {
         "name": "mojoblas",
@@ -2903,7 +3424,8 @@
           "max-core ==26.5.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler ==1.0.0"
       },
       {
         "name": "mojogp",
@@ -2913,7 +3435,8 @@
           "max 26.4.0.*"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo 1.0.0b2.*"
       },
       {
         "name": "mojolearn",
@@ -2923,7 +3446,8 @@
           "max-core ==26.5.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler ==1.0.0"
       },
       {
         "name": "mojopt",
@@ -2932,7 +3456,8 @@
           "mojo-compiler 1.0.0.*"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler 1.0.0.*"
       },
       {
         "name": "morrow",
@@ -2941,7 +3466,8 @@
           "mojo-compiler 1.1.0.*"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler 1.1.0.*"
       },
       {
         "name": "mosaic",
@@ -2950,7 +3476,8 @@
           "max >=25.4.0,<26.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=25.4.0,<26.0a0"
       },
       {
         "name": "mosaic-mojo",
@@ -2959,8 +3486,9 @@
           "mojo-compiler >=1.2.0,<2.0a0",
           "max-core >=26.7.0,<27.0a0"
         ],
-        "status": "installs",
-        "installs": "0.2.0"
+        "status": "imports",
+        "imports": "0.2.0",
+        "why": ""
       },
       {
         "name": "msl",
@@ -2970,7 +3498,8 @@
           "mojoblas"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler ==1.0.0"
       },
       {
         "name": "mtest",
@@ -2979,7 +3508,8 @@
           "mojo-compiler ==1.1.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler ==1.1.0"
       },
       {
         "name": "nabla",
@@ -2988,7 +3518,8 @@
           "max >=25.3.0,<26.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=25.3.0,<26.0a0"
       },
       {
         "name": "nanoid",
@@ -2997,7 +3528,8 @@
           "max >=25.3.0,<26.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=25.3.0,<26.0a0"
       },
       {
         "name": "numojo",
@@ -3006,8 +3538,9 @@
           "mojo-compiler >=1.2.0,<1.3.0",
           "max-core >=26.7.0,<26.8"
         ],
-        "status": "installs",
-        "installs": "0.12.0"
+        "status": "imports",
+        "imports": "0.12.0",
+        "why": ""
       },
       {
         "name": "pion",
@@ -3015,8 +3548,9 @@
         "latest_needs": [
           "mojo-compiler ==1.2.0"
         ],
-        "status": "installs",
-        "installs": "1.1.2"
+        "status": "unknown",
+        "imports": null,
+        "why": "its pins admit the compiler, but it ships no precompiled Mojo to tell which compiler built it"
       },
       {
         "name": "pion-resp",
@@ -3024,8 +3558,9 @@
         "latest_needs": [
           "mojo-compiler >=1.2.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "1.1.0"
+        "status": "imports",
+        "imports": "1.1.0",
+        "why": ""
       },
       {
         "name": "pion-simd",
@@ -3033,8 +3568,9 @@
         "latest_needs": [
           "mojo-compiler >=1.2.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "1.1.0"
+        "status": "imports",
+        "imports": "1.1.0",
+        "why": ""
       },
       {
         "name": "pion-slab",
@@ -3042,8 +3578,9 @@
         "latest_needs": [
           "mojo-compiler >=1.2.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "1.1.0"
+        "status": "imports",
+        "imports": "1.1.0",
+        "why": ""
       },
       {
         "name": "polars-mojo",
@@ -3051,8 +3588,9 @@
         "latest_needs": [
           "mojo-compiler >=1.0.0,<2.0a0"
         ],
-        "status": "installs",
-        "installs": "0.2.0"
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "poly_mojo",
@@ -3061,8 +3599,9 @@
           "mojo-compiler >=1.2.0,<1.3.0a0",
           "apn_mojo 1.0.2.*"
         ],
-        "status": "installs",
-        "installs": "1.0.2"
+        "status": "imports",
+        "imports": "1.0.2",
+        "why": ""
       },
       {
         "name": "projectodyssey",
@@ -3070,8 +3609,9 @@
         "latest_needs": [
           "mojo-compiler >=1.0.0b1"
         ],
-        "status": "installs",
-        "installs": "0.1.0"
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "protomojo",
@@ -3080,7 +3620,8 @@
           "mojo-compiler >=1.0.0,<1.1.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
       },
       {
         "name": "pyroquet",
@@ -3092,7 +3633,8 @@
           "modular-community::mojo-snappy ==0.2.0 hb0f4dca_0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler ==1.0.0"
       },
       {
         "name": "rendercanvas-mojo",
@@ -3100,8 +3642,9 @@
         "latest_needs": [
           "mojo-compiler >=1.0.0b"
         ],
-        "status": "installs",
-        "installs": "0.1.0"
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "req",
@@ -3110,7 +3653,8 @@
           "mojo-compiler ==1.1.0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler ==1.1.0"
       },
       {
         "name": "safetensors-mojo",
@@ -3118,8 +3662,9 @@
         "latest_needs": [
           "mojo-compiler ==1.2.0"
         ],
-        "status": "installs",
-        "installs": "0.9.1"
+        "status": "imports",
+        "imports": "0.9.1",
+        "why": ""
       },
       {
         "name": "scijo",
@@ -3128,8 +3673,9 @@
           "mojo-compiler ==1.2.0",
           "max-core ==26.7.0"
         ],
-        "status": "installs",
-        "installs": "0.4.0"
+        "status": "imports",
+        "imports": "0.4.0",
+        "why": ""
       },
       {
         "name": "small_time",
@@ -3138,7 +3684,8 @@
           "mojo-compiler 0.26.2.0.*"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler 0.26.2.0.*"
       },
       {
         "name": "stamojo",
@@ -3147,7 +3694,8 @@
           "mojo-compiler 1.0.0b1.*"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler 1.0.0b1.*"
       },
       {
         "name": "strata",
@@ -3156,7 +3704,8 @@
           "mojo-compiler 1.0.0.*"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs mojo-compiler 1.0.0.*"
       },
       {
         "name": "symspell",
@@ -3164,8 +3713,9 @@
         "latest_needs": [
           "mojo-compiler >=1.2.0,<1.3.0"
         ],
-        "status": "installs",
-        "installs": "0.1.0"
+        "status": "imports",
+        "imports": "0.1.0",
+        "why": ""
       },
       {
         "name": "usd-mojo",
@@ -3173,8 +3723,9 @@
         "latest_needs": [
           "mojo-compiler ==1.2.0"
         ],
-        "status": "installs",
-        "installs": "0.2.0"
+        "status": "imports",
+        "imports": "0.2.0",
+        "why": ""
       },
       {
         "name": "uuid",
@@ -3183,8 +3734,9 @@
           "mojo-compiler >=1.0.0,<2.0a0",
           "crypto >=0.2.0,<1.0a0"
         ],
-        "status": "installs",
-        "installs": "1.2.0"
+        "status": "lags",
+        "imports": null,
+        "why": "needs crypto >=0.2.0,<1.0a0: precompiled by Mojo 1.0.0, which Mojo 1.2.0 refuses to import"
       },
       {
         "name": "vulkan-mojo",
@@ -3193,7 +3745,8 @@
           "max >=25.6.0,<26.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=25.6.0,<26.0a0"
       },
       {
         "name": "websockets",
@@ -3202,7 +3755,8 @@
           "max >=25.2.0,<26.0a0"
         ],
         "status": "lags",
-        "installs": null
+        "imports": null,
+        "why": "needs max >=25.2.0,<26.0a0"
       },
       {
         "name": "wgpu-mojo",
@@ -3210,8 +3764,9 @@
         "latest_needs": [
           "mojo-compiler 1.2.0.*"
         ],
-        "status": "installs",
-        "installs": "0.4.0"
+        "status": "imports",
+        "imports": "0.4.0",
+        "why": ""
       }
     ]
   }
