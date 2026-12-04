@@ -24,7 +24,19 @@ analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench 
    (for example to `~/.local/share/mojo-anything`). It needs [pixi](https://pixi.sh) and Linux
    x86-64 or macOS on Apple silicon; the first run installs Mojo 1.2 in the checkout. Below,
    `MA` stands for the script's path. Run it from the user's project: paths are read from there.
-2. **Mojo knowledge.** What you remember of Mojo is outdated (`fn`, `inout`, `owned`, `alias`,
+   Give units as `.py` paths; a module name works only for an installed module. The checkout's
+   docs (`docs/*.md`: `record.md`, `cases-schema.md` for value formats, `gate.md`) explain every
+   tool in full.
+2. **The original runs in the checkout's environment** (Python 3.13), not the user's. A unit
+   whose imports are missing there gets `cannot be imported` from analyze: that is an
+   environment problem, not a Mojo limit. Say so to the user, who can add the packages to the
+   checkout (`pixi add --manifest-path <checkout>/pixi.toml --pypi <package>`); the same holds
+   for what the user's tests need with `--from-tests`.
+3. **Isolation.** diff, fuzz, bench and gate run the port shut off from the original by the
+   kernel (Linux Landlock). Elsewhere (macOS) they fail unless run with `--no-isolation`, which
+   loosens every verdict and is the user's decision: ask once, before starting, and pass it to
+   all four.
+4. **Mojo knowledge.** What you remember of Mojo is outdated (`fn`, `inout`, `owned`, `alias`,
    `@value` no longer compile). Load the `mojo-syntax` and `mojo-python-interop` skills from
    [modular/skills](https://github.com/modular/skills) before writing Mojo; if they are not
    installed, tell the user how (`/plugin marketplace add modular/skills` then
@@ -33,7 +45,7 @@ analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench 
    enough, only slower. Check anything version-sensitive with the Mojo docs MCP server
    (`https://mojo-mcp.modular.com/mcp/`) or <https://mojolang.org/llms.txt>. When a skill and the
    compiler disagree, the compiler wins.
-3. **A safe place.** `record` runs the original's real code on hundreds of inputs. Work in the
+5. **A safe place.** `record` runs the original's real code on hundreds of inputs. Work in the
    user's project under git (gate's baseline is checked against `HEAD`), and point anything with
    side effects (files, databases, network) at test resources. If the unit has side effects you
    cannot contain, stop and ask.
@@ -46,12 +58,14 @@ port folder.
 
 ```sh
 $MA analyze path/to/unit.py            # or a module name, or a folder to rank candidates
-$MA analyze path/to/unit.py --fn name  # only the functions the user wants ported
+$MA analyze path/to/unit.py --fn a --fn b  # only the functions the user wants ported
 ```
 
 Three verdicts: `portable`; `portable with calls into Python` (each call listed); `not portable
 today` (each blocker at `file:line`). Without `--fn`, functions that cannot be ported are
 **left out**, with why. `risk` lines are traps to port carefully; each carries the matrix's note.
+Only module-level functions are ported: classes and their methods stay in Python. Tell the user
+which ones stay.
 
 - **Not portable today: stop.** Tell the user the blockers as analyze gives them, and what would
   change the verdict (porting fewer functions with `--fn`, a refactor of the original they could
@@ -62,7 +76,7 @@ today` (each blocker at `file:line`). Without `--fn`, functions that cannot be p
 ## 2. bridge: the stubs and the bindings
 
 ```sh
-$MA bridge new path/to/unit.py --out ports/<unit> [--fn name ...]
+$MA bridge new path/to/unit.py --out ports/<unit> [--fn a --fn b]
 ```
 
 It writes `port.mojo` (one stub per function, typed from the hints: yours to edit, never
@@ -72,8 +86,11 @@ itself and refuses what analyze refuses.
 ## 3. record: what the original does
 
 ```sh
-$MA record path/to/unit.py --out recordings/<unit> [--fn name ...] [--from-tests tests/]
+$MA record path/to/unit.py --out recordings/<unit> [--fn a --fn b] [--from-tests tests/]
 ```
+
+`--fn` repeats, once per function, and bridge and record take the same set: gate refuses a
+bridged function left as a stub, recorded or not.
 
 Use `--from-tests` when the original has tests: their calls are the realistic ones. If record
 warns that most cases of a function raise, the generated inputs rarely reach the logic (wrong
@@ -106,7 +123,8 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
   `ValueError("message")` in Python.
 - Port the logic, not the answers: never paste recorded results into the code (gate refuses
   literals the original does not spell, and tests the port on inputs it never saw), never import
-  or call the original, never read the recording or any data file at run time.
+  or call the original, never read the recording or a file of answers. Reading a file at run
+  time (one the original reads too) is a call to declare, like a call into Python.
 - **Calls back into Python** (only those the user approved at step 1): each direct use, such as
   `Python.import_module("re")`, gets a line in `ports/<unit>/python-calls.jsonl`:
   `{"file": "port.mojo", "call": "Python.import_module", "reason": "re: no regex in Mojo 1.2"}`
@@ -131,8 +149,13 @@ both pass; `fuzz --append` adds the differences it finds to the recording, so th
 from then on. Both run the port isolated from the original by the kernel (Landlock); if that is
 not available they fail, and `--no-isolation` is the user's decision, stated in every verdict.
 
-A difference the user decides to keep (for example Python ints beyond 64 bits) goes in
-`recordings/<unit>/known-diffs.jsonl` only with the user's yes, and it is capped.
+A difference the user decides to keep goes in `recordings/<unit>/known-diffs.jsonl`, only with
+the user's yes, one line each with a `reason`: a single call (`{"fn": ..., "args": [...],
+"kwargs": {...}, "reason": ...}`), or for Python ints beyond 64 bits
+`{"fn": ..., "condition": "int-beyond-i64", "reason": ...}`. They are capped at 10% of the cases,
+and gate then fails `known-diffs` until run with `--accept-known-diffs N`, the count the user
+accepted. For big ints the other way is a `PythonObject` parameter (diff suggests it), which
+is a call into Python: that choice is the user's too.
 
 ## 6. bench: is it faster?
 
@@ -152,17 +175,18 @@ $MA gate recordings/<unit> ports/<unit> --target path/to/unit.py
 ```
 
 Every check must pass: the recording and fresh held-out inputs match, the recording and its
-original are untouched, format, no warnings, the port's own tests, no stub left, every call into
+original still agree, format, no warnings, the port's own tests, no stub left, every call into
 Python declared, no recorded answer pasted in, the original never named. A failure line comes
 with a fix: apply it to the port. On a pass gate writes `recordings/<unit>/gate.json`: commit it
-with the recording and the port, and never edit it by hand.
+with the recording and the port, and never edit or delete it.
 
 Commit `ports/<unit>/` (port, tests, `bridge.json`, `build.json`, bindings, shim,
 `python-calls.jsonl`), `recordings/<unit>/` and the inputs file. Do not commit the built
 extension (`*.so`), `.mojo-anything.lock` or `__pycache__/`: add them to `.gitignore`.
 
 Never use a flag that loosens the verdict (`--no-isolation`, `--accept-known-diffs`,
-`--recording-changed`, a chosen `--seed`, a `# gate: literal:` escape without a real reason)
+`--recording-changed`, a chosen `--seed`, a `--held-out` other than the default, another
+`--known-diffs` file, a `# gate: literal:` escape without a real reason)
 without the user's yes. Each is printed on gate's first line, and you report it.
 
 ## 8. report
@@ -174,6 +198,7 @@ Tell the user, plainly:
 - the calls into Python the port makes, and the packages it needs;
 - bench's numbers per function;
 - how Python code now uses the port: import the shim, `ports/<unit>/<module>_port.py`, in place
-  of the original (the original stays the source of truth until the user swaps it).
+  of the original (the original stays the source of truth until the user swaps it). The built
+  extension is not committed: after a clone, `bridge build` makes it again.
 
 One unit at a time: finish (or stop) this one before analyzing the next.

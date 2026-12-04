@@ -48,8 +48,9 @@ pixi run -e nightly test
 Install the skill, then ask your agent to port a unit ("port `slugify.py` to Mojo"):
 
 ```sh
-# Claude Code: the plugin carries the skill and the tooling
-/plugin install mojo-anything --marketplace msaelices/mojo-anything
+# Claude Code: the plugin carries the skill, the tooling and the Mojo docs MCP server
+/plugin marketplace add msaelices/mojo-anything
+/plugin install mojo-anything@mojo-anything
 
 # Other agents (Codex, Cursor, Gemini CLI, ...): the skill; it asks to clone the tooling
 npx skills add msaelices/mojo-anything --skill mojo-anything

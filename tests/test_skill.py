@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -47,5 +48,23 @@ def test_the_script_runs_a_tool_from_another_folder(tmp_path):
     shutil.copy(ROOT / "tests" / "fixtures" / "analyze" / "shapes.py", unit)
     run = subprocess.run([str(SCRIPT), "analyze", "shapes.py"], cwd=tmp_path, capture_output=True, text=True, timeout=600)
     assert run.returncode == 1 and "shapes.py: not portable today" in run.stdout, run.stdout + run.stderr
+    # A module of the user's named like one the tools import does not replace it.
+    (tmp_path / "random.py").write_text("raise SystemExit(7)\n")
+    (tmp_path / "ast.py").write_text("raise SystemExit(7)\n")
+    again = subprocess.run([str(SCRIPT), "analyze", "shapes.py"], cwd=tmp_path, capture_output=True, text=True, timeout=600)
+    assert again.returncode == 1 and "shapes.py: not portable today" in again.stdout, again.stdout + again.stderr
     usage = subprocess.run([str(SCRIPT), "rm"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert usage.returncode == 2 and "usage: mojo-anything" in usage.stderr
+
+
+def test_every_flag_the_skill_passes_is_one_the_tool_takes():
+    """The skill's command lines against each tool's own --help."""
+    for line in re.findall(r"^\$MA (.+)$", SKILL.read_text(), re.M):
+        words = line.split("#")[0].split()
+        tool, rest = words[0], words[1:]
+        command = [sys.executable, "-m", f"mojo_anything.{tool}"]
+        if tool == "bridge":
+            command.append(rest[0])
+        helptext = subprocess.run([*command, "--help"], capture_output=True, text=True, cwd=ROOT, timeout=120).stdout
+        for flag in re.findall(r"--[\w-]+", line.split("#")[0]):
+            assert flag in helptext, f"{flag} in `$MA {line}` is not an option of {tool}"

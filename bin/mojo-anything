@@ -12,7 +12,14 @@ if [[ $# -eq 0 || " $tools " != *" $1 "* ]]; then
     echo "usage: mojo-anything <tool> [args]; tool is one of: $tools" >&2
     exit 2
 fi
+if ! command -v pixi >/dev/null; then
+    echo "mojo-anything needs pixi: see https://pixi.sh" >&2
+    exit 2
+fi
 tool="$1"
 shift
-PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec pixi run --manifest-path "$root/pixi.toml" \
-    --environment "${MOJO_ANYTHING_ENV:-default}" python -m "mojo_anything.$tool" "$@"
+# PYTHONSAFEPATH: the user's folder is not on the tools' import path, so a random.py or ast.py
+# there cannot replace a module the tools import. Units are given as .py paths.
+PYTHONSAFEPATH=1 PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec pixi run --frozen \
+    --manifest-path "$root/pixi.toml" --environment "${MOJO_ANYTHING_ENV:-default}" \
+    python -m "mojo_anything.$tool" "$@"
