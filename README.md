@@ -7,8 +7,9 @@ The original stays the source of truth. The tooling records what it returns, rai
 edge cases, on your own inputs and on the calls its own tests make; a port is done only when every recorded case and a batch of
 fresh inputs match, and the anti-cheat checks pass. An agent skill drives the loop.
 
-> **Status:** early. The environment is set up; the verification tooling and the skill are being
-> built. See the [milestones](https://github.com/msaelices/mojo-anything/milestones).
+> **Status:** early. The verification tooling, the feasibility check and the skill work for
+> Python units; real ports and C come next. See the
+> [milestones](https://github.com/msaelices/mojo-anything/milestones).
 
 ## Scope
 
@@ -42,6 +43,22 @@ pixi install -e nightly # optional: latest Mojo nightly
 pixi run -e nightly test
 ```
 
+## Use it
+
+Install the skill, then ask your agent to port a unit ("port `slugify.py` to Mojo"):
+
+```sh
+# Claude Code: the plugin carries the skill, the tooling and the Mojo docs MCP server
+/plugin marketplace add msaelices/mojo-anything
+/plugin install mojo-anything@mojo-anything
+
+# Other agents (Codex, Cursor, Gemini CLI, ...): the skill; it asks to clone the tooling
+npx skills add msaelices/mojo-anything --skill mojo-anything
+```
+
+Every tool also runs by hand from your project, through this checkout:
+`path/to/mojo-anything/bin/mojo-anything analyze path/to/unit.py`.
+
 For agents working on this repo or on ports, see [docs/agents.md](docs/agents.md): Modular's
 official Mojo skills and the Mojo docs MCP server.
 
@@ -51,7 +68,9 @@ Planned; directories marked *(planned)* do not exist yet.
 
 | Path | What lives there |
 | --- | --- |
-| `skills/mojo-anything/` *(planned)* | The agent skill: the workflow and the per-language traps |
+| `skills/mojo-anything/` | The agent skill: the workflow, and when to stop |
+| `bin/mojo-anything` | Runs any tool from another folder: `mojo-anything analyze unit.py` |
+| `.claude-plugin/` | The Claude Code plugin marketplace (the skill plus this checkout's tooling) |
 | `mojo_anything/` | The Python tooling. Today: the recording format (`cases.py`), `record`, `bridge`, `diff`, `fuzz`, `bench`, `gate`, `selftest`, the capability matrix (`capabilities.py`, `capabilities/`) and `analyze` |
 | `tests/` | Tests for the tooling (pytest) |
 | `smoke/` | Toolchain smoke tests |
