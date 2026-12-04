@@ -459,8 +459,9 @@ def sources(out: Path, extension: str | None = None) -> dict[str, str]:
     return {str(p.relative_to(out)): _sha256(p) for p in files}
 
 
-# The one import a port may make from std.python without declaring it: the type itself.
-PYTHON_OBJECT_IMPORT = re.compile(r"^\s*from\s+std\.python(?:\.\w+)*\s+import\s+PythonObject\s*$")
+# Imports from std.python: PYTHON_CALLS judges them (only `import PythonObject` is free), so
+# naming the type there is not a value of Python.
+PYTHON_IMPORT = re.compile(r"^\s*(?:from\s+std\.python\b|import\s+std\.python\b)")
 
 
 def _top_level_regions(code: str) -> list[tuple[str | None, int, int, str]]:
@@ -503,7 +504,7 @@ def _python_objects(rel: str, code: str, bridged: set[str]) -> list[str]:
             continue
         for number in range(first, last + 1):
             line = lines[number - 1]
-            if PYTHON_OBJECT_IMPORT.match(line):
+            if PYTHON_IMPORT.match(line):
                 continue
             if re.search(r"\bPythonObject\b", line):
                 hits.append(f"{rel}:{number}: PythonObject")
