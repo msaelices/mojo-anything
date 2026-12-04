@@ -1024,7 +1024,7 @@
       "id": "int-division",
       "python": "`/` on ints",
       "status": "trap",
-      "note": "`7 / 2` is `3` (Python: `3.5`); convert to `Float64` first. `//` and `%` on negatives match Python.",
+      "note": "On `Int` values `/` truncates: `a / b` with 7 and 2 is `3`, and `-7 / 2` is `-3` (Python: `3.5`, `-3.5`); convert to `Float64` first. The literal `7 / 2` is `3.5`, which hides the trap in a quick test. `//` and `%` on negatives match Python.",
       "probes": [
         {
           "code": [
@@ -1035,6 +1035,16 @@
           ],
           "builds": true,
           "stdout": "3 3 -4 2"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var a: Int = -7",
+            "    var b: Int = 2",
+            "    print(a / b, 7 / 2)"
+          ],
+          "builds": true,
+          "stdout": "-3 3.5"
         }
       ]
     },
