@@ -67,6 +67,11 @@ today` (each blocker at `file:line`). Without `--fn`, functions that cannot be p
 **left out**, with why. `risk` lines are traps to port carefully; each carries the matrix's note.
 Only module-level functions are ported: classes and their methods stay in Python. Tell the user
 which ones stay.
+When the user wants speed, ask whether analyze may run the functions (`--speed`, with real calls
+in `--inputs` when you have them): it runs the original's code, as record does. A `speed` line
+means the original, on those inputs, does less work per call than a few crossings of the bridge:
+ported alone it is unlikely to be much faster. Say so, ask about real input sizes, and suggest
+porting the loop that calls it instead (analyze that).
 
 - **Not portable today: stop.** Tell the user the blockers as analyze gives them, and what would
   change the verdict (porting fewer functions with `--fn`, a refactor of the original they could

@@ -321,3 +321,84 @@ def test_targets_that_could_not_be_judged_are_in_the_json(capsys):
     assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.2.0", "--json"]) == 2
     data = json.loads(capsys.readouterr().out)
     assert len(data["units"]) == 1 and "missing.py" in data["failed"][0]
+
+
+def test_a_function_doing_little_work_per_call_is_flagged_for_speed():
+    report = analyze.analyze_unit(str(FIXTURES / "mixed.py"), ["clamp"], matrix=MATRIX, speed=True)
+    (finding,) = [f for f in report["findings"] if f["kind"] == "speed"]
+    assert finding["what"] == "little work per call" and finding["functions"] == ["clamp"] and finding["line"] == 11
+    assert "ported alone it is unlikely to be much faster" in finding["why"]
+    assert report["verdict"] == analyze.PORTABLE  # advice, not a blocker
+
+
+def test_a_function_doing_real_work_per_call_is_not_flagged():
+    report = analyze.analyze_unit(str(FIXTURES / "heavy.py"), None, matrix=MATRIX, speed=True)
+    assert not [f for f in report["findings"] if f["kind"] == "speed"], report["findings"]
+
+
+def test_speed_is_only_estimated_when_asked(capsys):
+    assert not [f for f in _run("mixed.py")["findings"] if f["kind"] == "speed"]  # bridge's call
+    assert analyze.main([str(FIXTURES / "mixed.py"), "--version", "1.2.0"]) == 0
+    assert "speed" not in capsys.readouterr().out
+
+
+def test_a_call_that_never_ends_costs_only_its_own_function(capfd, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert analyze.main([str(FIXTURES / "speedy.py"), "--version", "1.2.0", "--speed", "--json", "--fn", "count_to",
+                         "--fn", "tiny", "--fn", "noisy", "--fn", "touch"]) == 0
+    captured = capfd.readouterr()  # file descriptors: the worker's raw writes would show here
+    data = json.loads(captured.out)  # the functions' own output reached neither stdout nor stderr
+    assert "noise" not in captured.out + captured.err
+    speed = {(", ".join(f["functions"]), f["what"]) for f in data["units"][0]["findings"] if f["kind"] == "speed"}
+    assert ("tiny", "little work per call") in speed  # timed, though count_to hangs
+    assert not any("count_to" in names for names, _ in speed)  # ran past the limit: work enough
+    assert not list(tmp_path.iterdir())  # touch wrote in a scratch folder, not here
+
+
+def test_a_function_another_ported_one_calls_is_not_flagged():
+    report = analyze.analyze_unit(str(FIXTURES / "speedy.py"), ["tiny", "helper"], matrix=MATRIX, speed=True)
+    flagged = {n for f in report["findings"] if f["kind"] == "speed" for n in f["functions"]}
+    assert "tiny" in flagged and "helper" not in flagged
+
+
+def test_speed_times_the_calls_given(tmp_path):
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text('{"fn": "checksum", "args": ["abc"], "kwargs": {}}\n')
+    report = analyze.analyze_unit(str(FIXTURES / "heavy.py"), None, matrix=MATRIX, speed=True, inputs=analyze.read_inputs(inputs))
+    assert not [f for f in report["findings"] if f["kind"] == "speed"]
+    assert analyze.main([str(FIXTURES / "heavy.py"), "--inputs", str(inputs)]) == 2  # --inputs needs --speed
+
+
+def test_mutually_recursive_functions_are_both_judged():
+    report = analyze.analyze_unit(str(FIXTURES / "speedy.py"), ["is_even", "is_odd"], matrix=MATRIX, speed=True)
+    flagged = {n for f in report["findings"] if f["kind"] == "speed" for n in f["functions"]}
+    assert flagged == {"is_even", "is_odd"}, report["findings"]
+
+
+def test_real_calls_with_plenty_of_work_are_enough_not_not_timed(tmp_path):
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text("".join(f'{{"fn": "crunch", "args": [{300000 + i}], "kwargs": {{}}}}\n' for i in range(400)))
+    report = analyze.analyze_unit(str(FIXTURES / "speedy.py"), ["crunch"], matrix=MATRIX, speed=True, inputs=analyze.read_inputs(inputs))
+    assert not [f for f in report["findings"] if f["kind"] == "speed"], report["findings"]
+
+
+def test_inputs_are_checked(tmp_path, capsys):
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text('{"fn": "nosuch", "args": [1], "kwargs": {}}\n')
+    assert analyze.main([str(FIXTURES / "speedy.py"), "--speed", "--inputs", str(inputs)]) == 2
+    assert "does not define: nosuch" in capsys.readouterr().err
+    assert analyze.main([str(FIXTURES / "speedy.py"), str(FIXTURES / "heavy.py"), "--speed", "--inputs", str(inputs)]) == 2
+    inputs.write_text('{"fn": "tiny", "args": [{"$weird": 1}, 2], "kwargs": {}}\n')
+    assert analyze.main([str(FIXTURES / "speedy.py"), "--speed", "--inputs", str(inputs)]) == 2
+    assert "inputs.jsonl:1" in capsys.readouterr().err
+
+
+def test_copying_large_arguments_does_not_count_as_work(tmp_path):
+    """sum over 200000 floats takes ~1.5 ms; their crossing would cost ~40 ms: flagged."""
+    inputs = tmp_path / "inputs.jsonl"
+    from mojo_anything.cases import encode_value
+
+    line = json.dumps({"fn": "total", "args": [encode_value([0.5] * 200_000)], "kwargs": {}})
+    inputs.write_text((line + "\n") * 8)
+    report = analyze.analyze_unit(str(FIXTURES / "speedy.py"), ["total"], matrix=MATRIX, speed=True, inputs=analyze.read_inputs(inputs))
+    assert [f["what"] for f in report["findings"] if f["kind"] == "speed"] == ["little work per call"]

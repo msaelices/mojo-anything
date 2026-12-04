@@ -160,6 +160,110 @@ def _shape_json(shape):
     return shape
 
 
+class _Overtime(BaseException):
+    pass
+
+
+def _items(value, budget: list | None = None) -> int:
+    """Items a value carries across the bridge one by one: those of lists, tuples, sets and
+    dicts, nested ones included (a 6 x 6 list is 42), counting at most 100000."""
+    budget = [100_000] if budget is None else budget
+    if not isinstance(value, (list, tuple, set, frozenset, dict)) or budget[0] <= 0:
+        return 0
+    budget[0] -= len(value)
+    inner = value.values() if isinstance(value, dict) else value
+    return len(value) + sum(_items(v, budget) for v in inner if isinstance(v, (list, tuple, set, frozenset, dict)))
+
+
+def _cap_memory(extra: int = 4 << 30) -> None:
+    """Cap the address space at what the process already has plus `extra`: a generated call
+    building a huge list fails with MemoryError, not the machine."""
+    import resource
+
+    try:
+        size = 0
+        with open("/proc/self/status") as status:
+            for line in status:
+                if line.startswith("VmSize:"):
+                    size = int(line.split()[1]) * 1024
+        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+        cap = size + extra
+        if soft == resource.RLIM_INFINITY or soft > cap:
+            resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
+    except (ValueError, OSError, AttributeError):
+        pass
+
+
+def speed(module, name: str, calls, count: int, seed: int, min_time: float, call_limit: float, budget: float, enough_ns) -> dict:
+    """For analyze: about how long `name` takes per call (bench's timing, unpinned and short: an
+    estimate), and how many list items cross the bridge per call. On `calls` (encoded, from
+    --inputs) or generated ones; only calls that return are timed. Everything the function
+    writes goes to /dev/null, in a scratch folder (relative paths land there). A call that runs
+    over `call_limit` seconds, a first pass over `budget` seconds, or a first pass whose mean is
+    over `enough_ns(items)` ends the estimate: that is work enough. At most 50 of `calls` run."""
+    import copy
+    import signal
+    import tempfile
+    import time
+
+    from mojo_anything import _timing
+
+    fn = getattr(module, name, None)
+    if not inspect.isfunction(fn):
+        return {"error": "not a function of the unit"}
+    _cap_memory()
+    if calls and len(calls) > 50:  # a sample, spread over all of them
+        calls = [calls[i * len(calls) // 50] for i in range(50)]
+    decoded = [([decode_value(a) for a in args], {k: decode_value(v) for k, v in kwargs.items()}) for args, kwargs in calls] if calls else generate.calls_for(fn, count, seed)
+    saved = os.dup(1), os.dup(2)
+    sink = os.open(os.devnull, os.O_WRONLY)
+    here = os.getcwd()
+
+    def overtime(signum, frame):
+        raise _Overtime
+
+    previous = signal.signal(signal.SIGALRM, overtime)
+    try:
+        os.dup2(sink, 1)
+        os.dup2(sink, 2)
+        with tempfile.TemporaryDirectory(prefix="mojo-anything-speed-") as scratch:
+            os.chdir(scratch)
+            ok, items, spent = [], [], []
+            for args, kwargs in decoded:
+                if sum(spent) / 1e9 > budget:  # time inside the function only, not copying its arguments
+                    return {"enough": budget}
+                try:
+                    encoded = [[encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()}]
+                    copies = copy.deepcopy((args, kwargs))
+                    signal.setitimer(signal.ITIMER_REAL, call_limit)
+                    t = time.perf_counter_ns()
+                    try:
+                        result = fn(*copies[0], **copies[1])
+                    finally:
+                        signal.setitimer(signal.ITIMER_REAL, 0)
+                    spent.append(time.perf_counter_ns() - t)
+                except _Overtime:
+                    return {"enough": call_limit}
+                except BaseException:  # noqa: BLE001 - a call that raises is not timed
+                    continue
+                ok.append(encoded)
+                items.append(sum(_items(a) for a in args) + sum(_items(v) for v in kwargs.values()) + _items(result))
+            if not ok:
+                return {"ns": None, "calls": len(decoded)}
+            mean_items = sum(items) / len(items)
+            if sum(spent) / len(spent) > enough_ns(mean_items):  # plenty already: no need to time finely
+                return {"enough": "first pass"}
+            timed = _timing.time_calls(fn, ok, min_time=min_time, samples=3, cpu=None)
+            return {"ns": sorted(timed["per_call_ns"])[1], "items": mean_items, "calls": len(ok)}
+    finally:
+        os.chdir(here)
+        signal.signal(signal.SIGALRM, previous)
+        os.dup2(saved[0], 1)
+        os.dup2(saved[1], 2)
+        for fd in (*saved, sink):
+            os.close(fd)
+
+
 class State:
     module = None
     before: set[str] = set()
@@ -200,6 +304,10 @@ def handle(state: State, target: str, request) -> object:
 
         _, fn_name, cases, min_time, samples, cpu, fresh, loops, _share = request
         return _timing.time_calls(getattr(state.module, fn_name), cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops)
+    if kind == "speed":
+        _, name, calls, count, seed, min_time, call_limit, budget, (bridge_ns, per_item_ns, crossings) = request
+        return speed(state.module, name, calls, count, seed, min_time, call_limit, budget,
+                     lambda items: crossings * (bridge_ns + per_item_ns * items) * 10)
     if kind == "call":
         _, fn_name, args_enc, kwargs_enc = request
         return call(state.module, fn_name, args_enc, kwargs_enc)

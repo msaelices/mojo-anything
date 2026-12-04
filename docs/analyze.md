@@ -33,6 +33,7 @@ Each finding has a kind:
 | `python` | a call into Python: a module with no Mojo form and no community package that imports, an installed package, a parameter or result whose hinted type has no Mojo form, reading files |
 | `package` | none, but the port needs the community package named |
 | `risk` | none: a trap to port with care, with the matrix's note (`/` on ints, slices, `round`, a missing type hint, ...) |
+| `speed` | none: with `--speed`, the original does so little work per call that a port of the function alone is unlikely to be much faster (below) |
 
 ## What decides
 
@@ -63,9 +64,31 @@ For a Mojo without a matrix (a nightly), the newest older matrix is used and the
 
 A finding shared by several functions is listed once, with every function and line.
 
+## Work per call
+
+A port is called through the bridge: its arguments are converted in, its result out, through a
+Python shim. That costs about 400 ns a call with scalar arguments (`bench` measured 360 to 830 ns
+on colorsys's and bridgekit's ports), plus about 200 ns for each list, tuple, set or dict item
+converted at the boundary; strings are cheap. A function whose original does less than three such
+crossings of work per call is unlikely to be much faster ported alone, however fast its Mojo:
+port it together with the loop that calls it.
+
+`--speed` estimates this. It **runs the original's code**, as `record` does: each function to port
+on 50 generated calls (`--inputs FILE`, in record's format, for one unit, times up to 50 of its
+real calls instead; names and values are checked first), timing those that return the way
+`bench` times (short and unpinned: an estimate). Generated inputs are
+small (a few items per list, short strings), so a finding on them says so: check it against the
+sizes the function really gets. Each function is timed in its own worker, in a scratch folder
+(relative paths land there), with its output discarded and its memory capped at 4 GiB more than it has; a call
+over 0.1 s, a first pass over 2 s, calls already far above the threshold, or a function still
+running after 30 s (C code the limit cannot interrupt) end the estimate: that is work enough. A function another ported function
+calls is not judged (its caller is the one crossing the bridge), unless they call each other. One that no call reaches gets an
+informational line that does not count in the ranking. `bridge new` never times.
+
 ## Ranking
 
-Units are listed best first: by verdict, then fewest blockers, calls, packages and risks.
+Units are listed best first: by verdict, then fewest blockers, calls into Python, functions with
+too little work per call (with `--speed`), packages and risks.
 
 ## Limits
 
