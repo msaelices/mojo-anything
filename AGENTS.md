@@ -31,6 +31,7 @@ pixi run python -m mojo_anything.bench REC_DIR PORT_DIR --target path/to/unit.py
 pixi run python -m mojo_anything.gate REC_DIR PORT_DIR --target path/to/unit.py   # the definition of done (docs/gate.md)
 pixi run selftest                  # planted wrong ports must be refused (docs/selftest.md)
 pixi run python -m mojo_anything.capabilities [check|packages]   # what this Mojo can do, checked (docs/capabilities.md)
+pixi run python -m mojo_anything.analyze path/to/unit.py [--fn NAME] [--json]   # can it be ported today? (docs/analyze.md)
 ```
 
 - There is no `mojo test`: a Mojo test file ends with

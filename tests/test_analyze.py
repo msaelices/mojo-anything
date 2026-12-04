@@ -1,0 +1,323 @@
+"""analyze: the blocking feasibility verdict (DECISIONS.md F1 to F4)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from mojo_anything import analyze, bridge, capabilities
+
+FIXTURES = Path(__file__).parent / "fixtures" / "analyze"
+MATRIX = capabilities.load("1.2.0")
+
+
+def _run(name: str, functions=None, matrix=MATRIX) -> dict:
+    return analyze.analyze_unit(str(FIXTURES / name), functions, matrix=matrix)
+
+
+def _found(report: dict, kind: str) -> list[tuple[str, int, str]]:
+    return [(f["path"], f["line"], f["what"]) for f in report["findings"] if f["kind"] == kind]
+
+
+def test_a_class_hierarchy_is_refused_at_the_class_that_inherits():
+    report = _run("shapes.py")
+    assert report["verdict"] == analyze.BLOCKED
+    assert ("shapes.py", 9, "inheritance (class Square(Shape))") in _found(report, "blocks")
+
+
+def test_a_generator_is_refused_at_its_def():
+    report = _run("counting.py")
+    assert report["verdict"] == analyze.BLOCKED
+    assert _found(report, "blocks") == [("counting.py", 4, "record")]
+    assert "is a generator" in report["findings"][0]["why"]
+
+
+def test_re_needs_a_call_into_python_while_no_regex_package_imports():
+    report = _run("words.py")
+    assert report["verdict"] == analyze.PYTHON
+    (finding,) = [f for f in report["findings"] if f["what"] == "re"]
+    assert finding["kind"] == "python" and "mojo-regex lags" in finding["why"] and finding["line"] == 7
+
+
+def test_re_is_portable_once_a_regex_package_imports():
+    matrix = copy.deepcopy(MATRIX)
+    for entry in matrix["packages"]["entries"]:
+        if entry["name"] == "mojo-regex":
+            entry["status"] = "imports"
+    report = _run("words.py", matrix=matrix)
+    assert report["verdict"] == analyze.PORTABLE
+    assert ("words.py", 7, "re") in _found(report, "package")
+
+
+@pytest.mark.parametrize(("name", "says"), [
+    ("checksum.js", "a JavaScript unit: Mojo has no verified bridge to JavaScript"),
+    ("checksum.c", "a C unit: its feasibility check is not written yet (issue #20)"),
+])
+def test_a_unit_in_another_language_is_refused_with_why(name, says):
+    report = _run(name)
+    assert report["verdict"] == analyze.BLOCKED and says in report["findings"][0]["why"]
+
+
+def test_a_file_that_does_not_parse_is_refused_at_the_error():
+    report = _run("broken.py")
+    assert report["verdict"] == analyze.BLOCKED and _found(report, "blocks") == [("broken.py", 5, "syntax")]
+
+
+def test_unportable_functions_are_left_out_unless_asked_for():
+    report = _run("mixed.py")
+    assert report["verdict"] == analyze.PORTABLE and report["ported"] == ["clamp"]
+    assert "generator" in report["left_out"]["evens"]
+    # Through the imported function into the other module's hierarchy.
+    assert report["left_out"]["area_of"].startswith("shapes.py:9: inheritance") and "through shapes.total_area" in report["left_out"]["area_of"]
+    assert _run("mixed.py", ["clamp"])["verdict"] == analyze.PORTABLE
+    asked = _run("mixed.py", ["clamp", "evens"])
+    assert asked["verdict"] == analyze.BLOCKED and asked["left_out"] == {}
+
+
+def test_project_code_a_function_reaches_is_judged_too():
+    report = _run("uses_helper.py")
+    assert ("helper.py", 2, "generator-expressions") in _found(report, "risk")
+    assert any("through helper.add_all" in f["why"] for f in report["findings"])
+
+
+def _judge(tmp_path: Path, code: str, params=(), returns="Int") -> dict:
+    """A unit judged without its worker: the description bridge would give is made up."""
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent(code))
+    described = {"functions": {"f": {"params": [{"name": n, "mojo": t} for n, t in params], "returns": returns}}, "skipped": {}}
+    return analyze.analyze_unit(str(unit), None, matrix=MATRIX, described=described)
+
+
+def test_constructs_are_found_and_weighed_by_the_matrix(tmp_path):
+    report = _judge(tmp_path, '''
+        import json
+
+        def f(xs, s):
+            global COUNT
+            g = lambda x: x
+            del xs[0]
+            t = f"{s:>8}"
+            n = sum(x for x in xs)
+            for x in xs:
+                pass
+            else:
+                pass
+            assert n
+            return s[1:] + json.dumps(xs) + str(len(s)) + s.upper()
+        ''', params=[("xs", "PythonObject"), ("s", "String")])
+    found = {(f["kind"], f["what"].split(" (")[0]) for f in report["findings"]}
+    assert {("blocks", "global-variables"), ("risk", "lambda"), ("risk", "del"), ("risk", "f-strings"), ("risk", "format-spec"),
+            ("risk", "generator-expressions"), ("risk", "for-else"), ("risk", "assert"), ("risk", "slices"), ("risk", "str-index"),
+            ("risk", "str-len"), ("risk", "str-case"), ("python", "json"), ("risk", "untyped xs")} <= found, found
+    assert report["verdict"] == analyze.BLOCKED
+
+
+def test_custom_exceptions_and_enums_are_traps_not_hierarchies(tmp_path):
+    report = _judge(tmp_path, '''
+        from enum import Enum
+
+        class Bad(ValueError):
+            pass
+
+        class Worse(Bad):
+            pass
+
+        class Color(Enum):
+            RED = 1
+
+        def f(x):
+            if x == Color.RED:
+                raise Worse("no")
+            raise Bad("no")
+        ''')
+    found = {f["what"].split(" (")[0] for f in report["findings"]}
+    assert "custom-exceptions" in found and "enums" in found and "inheritance" not in found, report["findings"]
+
+
+def test_hinted_types_without_a_mojo_form_cross_as_python(tmp_path):
+    report = _judge(tmp_path, '''
+        from fractions import Fraction
+
+        def f(x: Fraction) -> Fraction:
+            return x
+        ''', params=[("x", "PythonObject")], returns="PythonObject")
+    assert {"parameter x", "return"} <= {w for _, _, w in _found(report, "python")}
+    assert report["verdict"] == analyze.PYTHON
+
+
+def test_third_party_packages_are_calls_into_python(tmp_path):
+    report = _judge(tmp_path, '''
+        import numpy as np
+
+        def f(x):
+            return np.sum(x)
+        ''')
+    assert ("unit.py", 5, "numpy") in _found(report, "python")
+
+
+def test_units_are_ranked_best_first():
+    reports = analyze.rank([_run(n) for n in ("shapes.py", "words.py", "mixed.py")])
+    assert [Path(r["unit"]).name for r in reports] == ["mixed.py", "words.py", "shapes.py"]
+
+
+def test_a_mojo_without_a_matrix_is_judged_with_the_newest_older_one():
+    matrix, note = analyze.load_matrix("1.3.0.dev2026120205")
+    assert matrix["mojo"] == "1.2" and "judged with Mojo 1.2's" in note
+    with pytest.raises(analyze.AnalyzeFailed):
+        analyze.load_matrix("0.9.0")
+
+
+def test_an_unsupported_construct_must_say_what_a_port_does_instead():
+    matrix = copy.deepcopy(MATRIX)
+    entry = next(e for e in matrix["language"] if e["id"] == "generators")
+    del entry["fallback"]
+    assert any("generators" in p and "fallback" in p for p in capabilities.schema_problems(matrix))
+
+
+def test_cli_exit_code_and_json(capsys):
+    assert analyze.main([str(FIXTURES / "mixed.py"), "--version", "1.2.0"]) == 0
+    out = capsys.readouterr().out
+    assert "mixed.py: portable: 1 function (clamp)" in out and "left out evens" in out
+    assert analyze.main([str(FIXTURES / "shapes.py"), str(FIXTURES / "words.py"), "--version", "1.2.0", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert [u["verdict"] for u in data["units"]] == [analyze.PYTHON, analyze.BLOCKED]
+    assert analyze.main([str(FIXTURES / "shapes.py"), str(FIXTURES / "words.py"), "--fn", "words"]) == 2
+    assert "--fn names functions of one unit" in capsys.readouterr().err
+
+
+def test_bridge_refuses_what_analyze_judges_not_portable(tmp_path):
+    with pytest.raises(bridge.BridgeFailed, match="not portable today(.|\n)*shapes.py:9"):
+        bridge.new(str(FIXTURES / "shapes.py"), tmp_path / "port")
+    result = bridge.new(str(FIXTURES / "mixed.py"), tmp_path / "mixed")
+    assert result["functions"] == ["clamp"] and result["skipped"]["area_of"].startswith("analyze: shapes.py:9")
+    assert result["verdict"] == analyze.PORTABLE
+
+
+def test_a_module_level_value_is_followed_to_what_it_needs():
+    report = _run("patterns.py")  # WORD = re.compile(...): still a regex
+    assert report["verdict"] == analyze.PYTHON
+    assert any(f["what"] == "re" and "through WORD" in f["why"] for f in report["findings"])
+
+
+def test_names_from_a_star_import_are_judged():
+    report = _run("star.py")
+    assert report["verdict"] == analyze.BLOCKED and ("animals.py", 6, "inheritance (class Dog(Animal))") in _found(report, "blocks")
+
+
+def test_a_parameter_shadows_the_module_it_is_named_after():
+    assert _run("shadow.py")["verdict"] == analyze.PORTABLE
+
+
+def test_a_unit_given_as_a_module_name_keeps_its_package(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(FIXTURES))
+    report = analyze.analyze_unit("pkg.rel", None, matrix=MATRIX)  # a relative import inside
+    assert report["verdict"] == analyze.PORTABLE and report["ported"] == ["twice"]
+    monkeypatch.setenv("PYTHONPATH", str(FIXTURES))
+    assert bridge.new("pkg.rel", tmp_path / "port")["functions"] == ["twice"]
+
+
+def test_the_standard_library_is_judged_by_the_matrix_not_scanned():
+    import statistics
+
+    report = analyze.analyze_unit(statistics.__file__, ["mean"], matrix=MATRIX)
+    assert report["verdict"] == analyze.PYTHON
+    assert {"fractions", "functools"} <= {f["what"] for f in report["findings"] if f["kind"] == "python"}
+
+
+def test_inheritance_inside_a_function_and_defs_inside_if_blocks(tmp_path):
+    report = _judge(tmp_path, '''
+        import sys
+
+        if sys.version_info >= (3, 0):
+            def f(x):
+                class A:
+                    pass
+
+                class B(A):
+                    pass
+
+                return B()
+        ''')
+    assert report["verdict"] == analyze.BLOCKED and ("unit.py", 9, "inheritance") in _found(report, "blocks")
+
+
+def test_a_function_whose_code_cannot_be_read_is_not_portable(tmp_path):
+    report = _judge(tmp_path, "f = len\n")
+    assert report["verdict"] == analyze.BLOCKED and _found(report, "blocks") == [("unit.py", 0, "source")]
+
+
+def test_a_file_in_another_encoding_is_read_as_it_declares(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_bytes("# -*- coding: latin-1 -*-\ndef f(x):\n    return 'é' + x\n".encode("latin-1"))
+    described = {"functions": {"f": {"params": [{"name": "x", "mojo": "String"}], "returns": "String"}}, "skipped": {}}
+    assert analyze.analyze_unit(str(unit), None, matrix=MATRIX, described=described)["verdict"] == analyze.PORTABLE
+
+
+def test_a_risk_shared_by_functions_is_listed_once(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text("def f(x):\n    return x / 2\n\n\ndef g(x):\n    return x / 3\n")
+    described = {"functions": {n: {"params": [{"name": "x", "mojo": "Float64"}], "returns": "Float64"} for n in "fg"}, "skipped": {}}
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX, described=described)
+    (division,) = [f for f in report["findings"] if f["what"] == "int-division"]
+    assert division["functions"] == ["f", "g"] and division["lines"] == [2, 6]
+
+
+def test_every_report_has_the_same_keys():
+    keys = {frozenset(_run(n)) for n in ("broken.py", "checksum.js", "words.py", "counting.py")}
+    assert len(keys) == 1
+
+
+def test_one_target_that_cannot_be_judged_keeps_the_others(capsys):
+    assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.2.0"]) == 2
+    captured = capsys.readouterr()
+    assert "words.py: portable with calls into Python" in captured.out and "missing.py" in captured.err
+
+
+def test_a_module_level_value_of_a_sibling_module_is_followed():
+    report = _run("from_patterns.py")
+    assert report["verdict"] == analyze.PYTHON
+    (regex,) = [f for f in report["findings"] if f["what"] == "re"]
+    assert regex["functions"] == ["count", "first"] and regex["path"] == "patterns.py"
+
+
+def test_every_definition_of_a_name_is_judged(tmp_path):
+    report = _judge(tmp_path, '''
+        import sys
+
+        class A:
+            pass
+
+        class B(A):
+            pass
+
+        if sys.version_info < (3, 0):
+            def f(x):
+                return x
+        else:
+            def f(x):
+                return B()
+        ''')
+    assert report["verdict"] == analyze.BLOCKED
+
+
+def test_an_installed_package_is_scanned_though_it_lives_under_the_stdlib_folder(tmp_path, monkeypatch):
+    site = tmp_path / "lib" / "site-packages" / "vpkg"
+    site.mkdir(parents=True)
+    (site / "__init__.py").write_text("")
+    (site / "shapes.py").write_text("class A:\n    pass\n\n\nclass B(A):\n    pass\n")
+    (site / "unit.py").write_text("from .shapes import B\n\n\ndef f(x):\n    return B()\n")
+    monkeypatch.setattr(analyze, "STDLIB_DIRS", {(tmp_path / "lib").resolve()})
+    monkeypatch.setattr(analyze, "PACKAGE_DIRS", {(tmp_path / "lib" / "site-packages").resolve()})
+    described = {"functions": {"f": {"params": [{"name": "x", "mojo": "PythonObject"}], "returns": "PythonObject"}}, "skipped": {}}
+    report = analyze.analyze_unit(str(site / "unit.py"), None, matrix=MATRIX, described=described)
+    assert report["verdict"] == analyze.BLOCKED and ("shapes.py", 5, "inheritance (class B(A))") in _found(report, "blocks")
+
+
+def test_targets_that_could_not_be_judged_are_in_the_json(capsys):
+    assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.2.0", "--json"]) == 2
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["units"]) == 1 and "missing.py" in data["failed"][0]

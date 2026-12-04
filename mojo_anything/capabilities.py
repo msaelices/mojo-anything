@@ -46,6 +46,9 @@ COMPILER = "mojo-compiler"
 COMPILER_CARRIERS = ("modular", "mojo", "max", "max-core")
 LANGUAGE_STATUSES = ("supported", "trap", "unsupported")
 STDLIB_STATUSES = ("partial", "missing")
+# What a port does about an unsupported construct (analyze): `rewrite` it as the note says, call
+# back into `python` for it, or nothing (`none`): the construct blocks the port.
+FALLBACKS = ("rewrite", "python", "none")
 PROBE_TIMEOUT = 300.0
 FETCH_TIMEOUT = 120.0
 USER_AGENT = "mojo-anything-capabilities"
@@ -123,6 +126,8 @@ def schema_problems(matrix: dict) -> list[str]:
                 problems.append(f"{label}: status {entry.get('status')!r}, not one of {', '.join(statuses)}")
             if not entry.get("probes"):
                 problems.append(f"{label}: no probes, so nothing shows it is true")
+            if part == "language" and entry.get("status") == "unsupported" and entry.get("fallback") not in FALLBACKS:
+                problems.append(f"{label}: an unsupported construct states its `fallback`: {', '.join(FALLBACKS)}")
             if entry.get("status") in ("trap", "unsupported") and not entry.get("note"):
                 problems.append(f"{label}: a {entry['status']} entry needs a note saying what to write instead")
             for i, probe in enumerate(entry.get("probes", [])):

@@ -142,6 +142,26 @@ def describe_unit(target: str, functions: list[str] | None, load_timeout: float)
     return answer
 
 
+def judge(target: str, functions: list[str] | None, answer: dict, load_timeout: float) -> str:
+    """`analyze`'s verdict on what is about to be bridged (DECISIONS.md F1, F3): refuse a unit
+    that is not portable today, and leave out, with why, the functions it leaves out."""
+    from mojo_anything import analyze
+
+    try:
+        matrix, _ = analyze.load_matrix()
+        report = analyze.analyze_unit(target, functions, matrix=matrix, described=answer, load_timeout=load_timeout)
+    except analyze.AnalyzeFailed as e:
+        raise BridgeFailed(f"analyze could not judge {target}: {e}") from None
+    if report["verdict"] == analyze.BLOCKED:
+        raise BridgeFailed(f"analyze: {target} is not portable today:\n" + "\n".join(analyze.render(report).splitlines()[1:]))
+    for name, why in report["left_out"].items():
+        if name in answer["skipped"]:  # record's own reason, already given
+            continue
+        answer["functions"].pop(name, None)
+        answer["skipped"][name] = f"analyze: {why}"
+    return report["verdict"]
+
+
 def new(target: str, out: Path, *, functions: list[str] | None = None, load_timeout: float = 60.0) -> dict:
     """Describe the unit, write bridge.json and the stubs (unless port.mojo exists), then refresh."""
     out = Path(out)
@@ -152,6 +172,7 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
             raise BridgeFailed("cannot bridge the functions asked for: " + "; ".join(f"{fn} {why}" for fn, why in lost.items()))
         if not answer["functions"]:
             raise BridgeFailed(f"nothing to bridge in {target}: " + ("; ".join(f"{k} {v}" for k, v in answer["skipped"].items()) or "no exported functions"))
+        verdict = judge(target, functions, answer, load_timeout)
         target_path = Path(target)
         spec = {
             "schema": SCHEMA,
@@ -166,7 +187,7 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
         if not kept:
             _write(port, port_template(answer["module"], answer["functions"]))
         warnings = _refresh(out)
-    return {"kept_port": kept, "functions": sorted(answer["functions"]), "skipped": answer["skipped"], "warnings": warnings}
+    return {"kept_port": kept, "functions": sorted(answer["functions"]), "skipped": answer["skipped"], "warnings": warnings, "verdict": verdict}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -566,6 +587,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "new":
             result = new(args.target, args.out, functions=args.functions, load_timeout=args.load_timeout)
             print(f"Bridged {len(result['functions'])} functions into {args.out}: {', '.join(result['functions'])}")
+            print(f"analyze: {result['verdict']} (python -m mojo_anything.analyze {args.target} for the details)")
             if result["kept_port"]:
                 print(f"kept the existing {PORT_FILE}; bindings and shim regenerated from it")
             for fn, why in sorted(result["skipped"].items()):
