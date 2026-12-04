@@ -490,7 +490,7 @@ ASSERTION = re.compile(r"\bassert_\w+\s*\(")
 
 
 MAIN_DEF = re.compile(r"^def\s+main\s*\(.*?(?=^\S|\Z)", re.S | re.M)
-GATE_MAIN = "\n\ndef main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n"
+GATE_MAIN = "\n\ndef main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n    print(\"{nonce}\")\n"
 PASSED = re.compile(r"^\s*PASS\s*\[[^\]]*\]\s*(\w+)\s*$", re.M | re.I)  # "PASS" on 1.2, "pass" on nightly
 
 
@@ -514,7 +514,9 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
             total["assertions"] += len(ASSERTION.findall(code))
             runnable = copy_dir / path.relative_to(port_dir)
             body = MAIN_DEF.sub("", text).rstrip("\n")
-            runnable.write_text("from std.testing import TestSuite\n" + body + GATE_MAIN)
+            # Printed after the real run returns: a test that prints a fake run and exits never reaches it.
+            nonce = f"gate-tests-done-{random.SystemRandom().getrandbits(64):016x}"
+            runnable.write_text("from std.testing import TestSuite\n" + body + GATE_MAIN.format(nonce=nonce))
             try:
                 run = subprocess.run([mojo, "run", "-I", str(copy_dir), str(runnable)], capture_output=True, text=True,
                                      stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir)
@@ -522,6 +524,9 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
                 total["failures"].append(f"{path.name}: took longer than {timeout}s")
                 continue
             output = run.stdout + run.stderr
+            if run.stdout.strip().splitlines()[-1:] != [nonce]:
+                total["failures"].append(f"{path.name}: the test run did not finish (a test exited, or the run failed): {output.strip()[-200:]}")
+                continue
             summaries = SUMMARY.findall(output)
             if len(summaries) != 1:
                 total["failures"].append(f"{path.name}: {len(summaries)} test summaries, one expected: {output.strip()[-200:]}")

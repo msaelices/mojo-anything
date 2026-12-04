@@ -83,7 +83,7 @@ A port that reaches Python, or native code, any other way is not declared by any
 reads the port's own Mojo files and lists in `build.json` (`python_calls`), with a warning:
 any import from `std.python` other than `PythonObject` (so also `Python as P`), `import
 std.python`, `Python.<anything>`, `external_call`, `DLHandle`, `std.ffi`, `std.subprocess`,
-`popen`, `fork`, `exec*` and `system` calls, reading files (`open(`, `std.fs`, `std.pathlib`: a table read at run time is read by no check), any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...: the walks
+`popen`, `fork`, `exec*` and `system` calls, reading files (`open(`, `FileHandle`, `std.fs`, `std.pathlib`: a table read at run time is read by no check), any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...: the walks
 from a value to the interpreter's internals need no `Python.` at all); and every precompiled
 `.mojoc` or `.mojopkg`, which cannot be read. `check` recomputes the list, so editing
 `build.json` does not hide it, and `gate` refuses any not declared, with a reason, in

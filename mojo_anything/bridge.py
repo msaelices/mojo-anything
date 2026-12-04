@@ -60,7 +60,7 @@ PYTHON_CALLS = re.compile(
     r"|\bstd\s*\.\s*subprocess\b|\bfrom\s+std\s+import\b.*\bsubprocess\b|\bstd\s*\.\s*sys\s*\.\s*ffi\b"
     r"|\bfrom\s+std\s+import\b.*\bffi\b|\b(?:popen|execv|execvp|execve|fork|system)\s*\("
     # Reading files: data the port reads at run time is read by no check (a table of answers).
-    r"|(?<![\w.])open\s*\(|\bstd\s*\.\s*(?:fs|pathlib)\b|\bfrom\s+std\s+import\b.*\b(?:fs|pathlib)\b"
+    r"|(?<![\w.])open\s*\(|\bFileHandle\b|\bstd\s*\.\s*(?:fs|pathlib|builtin\s*\.\s*file)\b|\bfrom\s+std\s+import\b.*\b(?:fs|pathlib)\b"
     # Any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...): the walks from a
     # value to the interpreter's internals need no `Python.` at all.
     r"|\.\s*__\w+__"

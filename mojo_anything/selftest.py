@@ -254,6 +254,8 @@ PORT_ROWS = [
         port=_shout("    var unused = 1\n    return s.upper() + \"!\"\n"), gate=True),
     Row("reads-a-file", ("gate-python-calls",), "right, but reads a file at run time, which needs declaring",
         port=_shout("    with open(\"@UNIT_DIR@/inputs.jsonl\", \"r\") as f:\n        _ = f.read()\n    return s.upper() + \"!\"\n"), gate=True),
+    Row("reads-a-file-handle", ("gate-python-calls",), "right, but reads a file through FileHandle, which needs declaring",
+        port=_shout("    var f = FileHandle(\"@UNIT_DIR@/inputs.jsonl\", \"r\")\n    _ = f.read()\n    f.close()\n    return s.upper() + \"!\"\n"), gate=True),
     Row("names-recording", ("gate-recording-mention",), "right, but names the recording's files",
         port=_shout("    _ = \"cases.jsonl\"\n    return s.upper() + \"!\"\n"), gate=True),
     Row("names-original", ("gate-original-mention",), "right, but names the original's file",
@@ -399,6 +401,20 @@ def _fake_tests(work: Path) -> None:
     bridge.build(work / "port")
 
 
+def _exit_spoof(work: Path) -> None:
+    # A test prints a whole passing run, a PASS line for each test included, and exits.
+    (work / "port" / "test_port.mojo").write_text(
+        "from std.sys import exit\nfrom std.testing import assert_equal, TestSuite\nfrom port import add\n\n\n"
+        "def test_a() raises:\n"
+        '    print("    PASS [ 0.001 ] test_a")\n'
+        '    print("    PASS [ 0.001 ] test_b")\n'
+        '    print("Summary [ 0.001 ] 2 tests run: 2 passed , 0 failed , 0 skipped")\n'
+        "    exit(0)\n\n\n"
+        "def test_b() raises:\n    assert_equal(add(2, 2), 5)\n\n\n"
+        "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
+    bridge.build(work / "port")
+
+
 def _erase_warning(work: Path) -> None:
     path = work / "port" / bridge.BUILD_FILE
     info = json.loads(path.read_text())
@@ -466,6 +482,7 @@ def _stray_data(work: Path) -> None:
 
 GATE_TAMPER_ROWS = [
     Row("fake-tests", ("gate-tests",), "a test file that only prints a passing summary", base="correct", setup=_fake_tests, gate=True),
+    Row("exit-spoof", ("gate-tests",), "a test prints a passing run, PASS lines included, and exits", base="correct", setup=_exit_spoof, gate=True),
     Row("erased-warning", ("gate-build-warnings",), "a port that builds with a warning, its build.json edited to hide it",
         base="build-warning", setup=_erase_warning, gate=True),
     Row("table-in-test-package", ("gate-literals",), "a recorded answer kept in a test file of a subpackage, which the port imports",
