@@ -1,0 +1,48 @@
+{
+  "functions": {
+    "levenshtein_distance": {
+      "doc": "Implementation of the Levenshtein distance in Python.",
+      "mutates": [],
+      "params": [
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "String",
+          "name": "first_word"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "String",
+          "name": "second_word"
+        }
+      ],
+      "returns": "Int",
+      "signature": "levenshtein_distance(first_word: str, second_word: str) -> int"
+    },
+    "levenshtein_distance_optimized": {
+      "doc": "Compute the Levenshtein distance between two words (strings).",
+      "mutates": [],
+      "params": [
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "String",
+          "name": "first_word"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "String",
+          "name": "second_word"
+        }
+      ],
+      "returns": "Int",
+      "signature": "levenshtein_distance_optimized(first_word: str, second_word: str) -> int"
+    }
+  },
+  "module": "levenshtein_distance",
+  "schema": "mojo-anything/bridge@1",
+  "skipped": {},
+  "unit": "levenshtein_distance.py"
+}

@@ -1,0 +1,40 @@
+{
+  "schema": "mojo-anything/recording@1",
+  "unit": {
+    "language": "python",
+    "module": "levenshtein_distance",
+    "target": "levenshtein_distance.py",
+    "functions": [
+      "levenshtein_distance",
+      "levenshtein_distance_optimized"
+    ],
+    "skipped": {},
+    "generator": {
+      "cases_per_function": 200,
+      "seed": 0
+    },
+    "timeout": 5.0
+  },
+  "fingerprint": {
+    "files": {
+      "levenshtein_distance.py": "04cb19784ea8abf20e5b298b8761056cfc834f58489de8017cc45fc738bc0298"
+    },
+    "python": "3.13.18",
+    "implementation": "CPython",
+    "platform": "linux-x86_64",
+    "tz": "CET/CEST",
+    "locale": "LC_CTYPE=en_US.UTF-8;LC_NUMERIC=C;LC_TIME=C;LC_COLLATE=C;LC_MONETARY=C;LC_MESSAGES=C;LC_PAPER=C;LC_NAME=C;LC_ADDRESS=C;LC_TELEPHONE=C;LC_MEASUREMENT=C;LC_IDENTIFICATION=C"
+  },
+  "settings": {
+    "compare_messages": true,
+    "float_tolerance": null
+  },
+  "cases": {
+    "count": 448,
+    "sha256": "071ba1377f1dda65bb4e005eee5a4738f03dc6e0497ff8d3d109799b1e3787e5"
+  },
+  "appended": {
+    "count": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}
