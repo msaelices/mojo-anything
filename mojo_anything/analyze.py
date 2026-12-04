@@ -128,6 +128,7 @@ class Source:
                         self.assigned.setdefault(name.id, []).append(n.value)
         self.imports = imports_in(top)
         self.stars = stars_in(top)
+        self.optional = optional_imports(tree)
         self.label = os.path.relpath(path, root) if root else path.name
 
 
@@ -154,6 +155,39 @@ def imports_in(nodes) -> dict[str, str]:
                 if alias.name != "*":
                     out[alias.asname or alias.name] = f"{base}.{alias.name}" if base and not base.endswith(".") else base + alias.name
     return out
+
+
+IMPORT_ERRORS = {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
+
+
+def optional_imports(tree: ast.Module) -> set[str]:
+    """Top-level modules imported in a `try` whose handlers catch ImportError (or a bare
+    except): an optional accelerator, used only when it is there."""
+    out = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        caught = set()
+        for handler in node.handlers:
+            if handler.type is None:
+                caught.add("BaseException")
+            else:
+                caught |= {n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(handler.type) if isinstance(n, (ast.Name, ast.Attribute))}
+        if not caught & IMPORT_ERRORS:
+            continue
+        for stmt in node.body:
+            if isinstance(stmt, ast.Import):
+                out |= {alias.name.split(".")[0] for alias in stmt.names}
+            elif isinstance(stmt, ast.ImportFrom) and stmt.module and not stmt.level:
+                out.add(stmt.module.split(".")[0])
+    return out
+
+
+def _installed(module: str) -> bool:
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def stars_in(nodes) -> list[tuple[str, int]]:
@@ -342,10 +376,20 @@ class Scan:
             shadow |= {n.id for n in _nodes(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
             shadow -= {name for n in _nodes(node) if isinstance(n, ast.Global) for name in n.names}
         parents = {child: parent for parent in _nodes(node) for child in ast.iter_child_nodes(parent)}
+        # An Enum or exception base of a class is judged by its trap (enums, custom-exceptions),
+        # not as a use of its module.
+        judged = set()
+        if isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                name = base.id if isinstance(base, ast.Name) else base.attr if isinstance(base, ast.Attribute) else ""
+                if name in ENUM_BASES or name in EXCEPTION_BASES:
+                    judged |= {id(n) for n in ast.walk(base)}
         for n in _nodes(node):
             line = getattr(n, "lineno", getattr(node, "lineno", 0))
             if n is node and isinstance(node, ast.ClassDef):
                 continue  # a class followed from its use: judged by uses_class
+            if id(n) in judged:
+                continue
             for what in _constructs(n, self.string_params if via is None else set()):
                 self.construct(what, source, line, via)
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -434,6 +478,10 @@ class Scan:
             return
         if top in ("__future__", "typing", "builtins"):
             return
+        if top in source.optional and not _installed(top):
+            self.add("risk", top, f"`{top}` is imported only if it can be (try/except ImportError), and it is not installed where "
+                     "the original runs: the original takes the path without it, and so must the port", source, line, via)
+            return
         if top not in sys.stdlib_module_names:
             self.add("python", top, f"`{top}` is not part of Python's standard library: the port calls it through Python", source, line, via)
             return
@@ -444,6 +492,9 @@ class Scan:
         name = entry["python"]
         if entry["status"] == "partial":
             self.add("risk", name, f"partly in Mojo ({', '.join(entry['mojo'])}): {entry['note']}", source, line, via)
+            return
+        if entry.get("fallback") == "rewrite":
+            self.add("risk", name, f"no Mojo stdlib module; rewrite: {entry['note']}", source, line, via)
             return
         packages = self.analysis.packages
         ready = [c for c in entry["community"] if packages.get(c, {}).get("status") == "imports"]
@@ -601,7 +652,9 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
         report["findings"] = _merge([f for name in sorted(per_function) for f in per_function[name]])
         report["left_out"] = {}
         if not report["findings"]:
-            refuse(path, 0, "functions", "has no exported function to port")
+            private = sorted(n for n in source.functions if n.startswith("_") and not n.startswith("__"))
+            refuse(path, 0, "functions", "has no exported function to port" + (
+                f"; its functions are private ({', '.join(private[:6])}): name them with --fn to port them" if private else ""))
         report["verdict"] = BLOCKED
     report["ported"] = sorted(chosen)
     unknown = sorted(set(inputs or {}) - set(source.functions))

@@ -1931,7 +1931,8 @@
           "error": "does not contain 'defaultdict'",
           "line": 1
         }
-      ]
+      ],
+      "fallback": "rewrite"
     },
     {
       "python": "heapq",
@@ -2772,7 +2773,7 @@
       "status": "missing",
       "mojo": [],
       "community": [],
-      "note": "",
+      "note": "Write the members as comptime constants of a small struct (the `enums` trap); `auto()` becomes numbers in order.",
       "probes": [
         {
           "code": [
@@ -2786,7 +2787,8 @@
           "error": "unable to locate module 'enum'",
           "line": 1
         }
-      ]
+      ],
+      "fallback": "rewrite"
     },
     {
       "python": "dataclasses",

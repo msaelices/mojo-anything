@@ -17,7 +17,7 @@ One file per Mojo minor version: `mojo_anything/capabilities/mojo-1.2.json`.
 | Part | Entries | Status |
 | --- | --- | --- |
 | `language` | Python constructs (`class`, generators, f-strings, `/` on ints, `for ... else`, ...) | `supported`: works as in Python; `trap`: a Mojo form exists but is spelled or behaves differently (the note says how); `unsupported`: no Mojo form (the note gives the usual rewrite, and `fallback` what a port does: `rewrite` it, call back into `python`, or `none`, which blocks the port in `analyze`) |
-| `stdlib` | Python modules | `partial`: the Mojo modules (`mojo`) that cover part of it, and which part; `missing`: no Mojo module, with community packages that may cover it (`community`, by name: check them) |
+| `stdlib` | Python modules | `partial`: the Mojo modules (`mojo`) that cover part of it, and which part; `missing`: no Mojo module, with community packages that may cover it (`community`, by name: check them), and `fallback: rewrite` where the note gives an easy rewrite (`analyze` then reports a risk, not a call into Python) |
 | `packages` | every package of the [modular-community](https://repo.prefix.dev/modular-community) channel | `imports` (the newest version that can be imported with the matrix's compiler), `lags` (no build can), `unknown` (nothing tells; `why` says what is missing) |
 
 The traps are the ones a port meets without an error: `Int` wraps at 64 bits (`2 ** 100` is 0),

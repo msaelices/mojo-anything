@@ -264,6 +264,16 @@ def speed(module, name: str, calls, count: int, seed: int, min_time: float, call
             os.close(fd)
 
 
+def _exported(name: str, fn, module, only) -> bool:
+    """A function of the unit to record, describe or bridge: one defined in it, public unless
+    named (`--fn _crc32` asks for a private one), and among `only` when given."""
+    if not inspect.isfunction(fn) or fn.__module__ != module.__name__:
+        return False
+    if only:
+        return name in only
+    return not name.startswith("_")
+
+
 class State:
     module = None
     before: set[str] = set()
@@ -281,9 +291,7 @@ def handle(state: State, target: str, request) -> object:
         _, only, count, seed, inputs = request
         module, functions, skipped = state.module, {}, {}
         for name, fn in vars(module).items():
-            if name.startswith("_") or not inspect.isfunction(fn) or fn.__module__ != module.__name__:
-                continue
-            if only and name not in only:
+            if not _exported(name, fn, module, only):
                 continue
             try:
                 generate.check_recordable(fn, module)
@@ -315,9 +323,7 @@ def handle(state: State, target: str, request) -> object:
         _, only = request
         module, functions, skipped = state.module, {}, {}
         for name, fn in vars(module).items():
-            if name.startswith("_") or not inspect.isfunction(fn) or fn.__module__ != module.__name__:
-                continue
-            if only and name not in only:
+            if not _exported(name, fn, module, only):
                 continue
             try:
                 functions[name] = describe.describe(fn, module)

@@ -22,7 +22,8 @@ judged (a missing file; the other targets are still reported).
 | `not portable today` | a blocker, named at `file:line` |
 
 The unit is the functions to port: those named with `--fn`, else every exported function (public,
-defined in the file). Without `--fn`, a function that cannot be ported is **left out**, with why,
+defined in the file; a private one, `_crc32`, only when named, and a unit with nothing but
+private functions says so). Without `--fn`, a function that cannot be ported is **left out**, with why,
 as `bridge` leaves it out, and the verdict is about the rest. With `--fn`, it blocks the unit.
 
 Each finding has a kind:
@@ -55,8 +56,11 @@ The rule is shared with `bridge` (DECISIONS.md F3):
    `unsupported` one by its `fallback` (`rewrite`: a risk; `python`: a call; `none`: a blocker,
    as inheritance, generators, async and module-level state are). A class that is an exception
    or an `Enum` is a trap, not a hierarchy. Each imported name is looked up: a `partial` stdlib
-   module is a risk, a `missing` one a package (if a community candidate imports) or a call, an
-   installed package a call.
+   module is a risk, a `missing` one a rewrite (a risk, where the matrix says `fallback: rewrite`:
+   `enum`, `collections.defaultdict`), a package (if a community candidate imports) or a call, an
+   installed package a call. A module imported in a `try` that catches `ImportError` (an
+   optional accelerator) and not installed where the original runs is a risk: the original
+   takes the path without it. An `Enum` or exception base of a class is judged by its trap.
 4. **The boundary.** A parameter or result hinted with a type `bridge` cannot convert crosses as
    a `PythonObject`: a call. An `Int` there may overflow: a risk.
 

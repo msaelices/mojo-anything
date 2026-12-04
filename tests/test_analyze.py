@@ -402,3 +402,35 @@ def test_copying_large_arguments_does_not_count_as_work(tmp_path):
     inputs.write_text((line + "\n") * 8)
     report = analyze.analyze_unit(str(FIXTURES / "speedy.py"), ["total"], matrix=MATRIX, speed=True, inputs=analyze.read_inputs(inputs))
     assert [f["what"] for f in report["findings"] if f["kind"] == "speed"] == ["little work per call"]
+
+
+def test_private_functions_are_ported_when_named():
+    report = _run("private_core.py")
+    assert report["verdict"] == analyze.BLOCKED and "name them with --fn" in report["findings"][0]["why"]
+    named = _run("private_core.py", ["_crc8"])
+    assert named["ported"] == ["_crc8"] and named["verdict"] != analyze.BLOCKED
+
+
+def test_an_optional_accelerator_that_is_not_installed_is_a_risk_not_a_call():
+    report = _run("accelerated.py")
+    assert report["verdict"] == analyze.PORTABLE
+    (finding,) = [f for f in report["findings"] if f["what"] == "_no_such_accelerator"]
+    assert finding["kind"] == "risk" and "not installed" in finding["why"]
+
+
+def test_missing_modules_with_a_rewrite_are_risks():
+    report = _run("codes.py")
+    assert report["verdict"] == analyze.PORTABLE, report["findings"]
+    whats = {f["what"].split(" (")[0]: f["kind"] for f in report["findings"]}
+    assert whats.get("collections.defaultdict") == "risk" and whats.get("enums") == "risk" and "enum" not in whats
+
+
+def test_a_stdlib_rewrite_needs_a_note():
+    matrix = copy.deepcopy(MATRIX)
+    entry = next(e for e in matrix["stdlib"] if e["python"] == "bisect")
+    entry["fallback"] = "rewrite"
+    assert any("bisect" in p and "note" in p for p in capabilities.schema_problems(matrix))
+
+
+def test_bridge_ports_a_private_function_named_with_fn(tmp_path):
+    assert bridge.new(str(FIXTURES / "private_core.py"), tmp_path / "port", functions=["_crc8"])["functions"] == ["_crc8"]
