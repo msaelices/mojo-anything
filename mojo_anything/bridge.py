@@ -206,6 +206,11 @@ def _code_only(text: str) -> str:
             j = n if j < 0 else j
             out.append(" " * (j - i))
             i = j
+        elif ch == "`":  # a backtick name is code: a quote inside it opens no string
+            j = text.find("`", i + 1)
+            j = n if j < 0 or "\n" in text[i:j] else j + 1
+            out.append(text[i:j])
+            i = j
         elif ch in "\"'":
             quote = text[i : i + 3] if text[i : i + 3] in ('"""', "'''") else ch
             j = i + len(quote)

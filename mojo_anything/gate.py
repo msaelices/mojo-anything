@@ -229,7 +229,7 @@ def _recorded_values(value: Any, out: set):
 
 
 IMPORT = re.compile(r"\b(?:from|import)\s+([.\w]+)")
-IMPORT_STATEMENT = re.compile(r"^[ \t]*(?:from|import)\b(?:[^\n(]*\([^)]*\)|[^\n]*)", re.M)
+IMPORT_STATEMENT = re.compile(r"^[ \t]*(?:from|import)\b(?:[^\n(]*\([^)]*\)|(?:[^\n]*\\\n)*[^\n]*)", re.M)
 
 
 def pasted_literals(port_dir: Path, cases: list[Case], original_text: str) -> tuple[list[str], int]:

@@ -436,3 +436,8 @@ def test_port_code_that_reaches_a_test_file_is_listed(tmp_path):
     tests = "def up(s: String) raises -> String:\n    return String(py=PythonObject(s).upper())\n"
     port = "import std.math, test_up\n\n\ndef g(s: String) raises -> String:\n    return test_up.up(s)\n"
     assert _calls(tmp_path, port, test_up=tests) == ["port.mojo:1: test_up", "port.mojo:5: test_up"]
+
+
+def test_a_quote_inside_a_backtick_name_hides_nothing(tmp_path):
+    port = "def g(s: String) raises -> String:\n    var `q'` = String(py=PythonObject(s).upper())\n    return `q'` + \"!\"\n"
+    assert _calls(tmp_path, port) == ["port.mojo:2: PythonObject"]

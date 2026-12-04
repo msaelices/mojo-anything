@@ -167,6 +167,6 @@ def test_cli_exit_codes_and_held_out_cannot_be_off(copy, capsys):
 def test_every_module_of_an_import_statement_is_read_for_test_files(tmp_path):
     from mojo_anything import gate as gate_module
 
-    code = "import std.math, test_up\nfrom std import (\n    test_down,\n)\nimport std.os\n"
+    code = "import std.math, test_up\nfrom std import (\n    test_down,\n)\nimport std.os, \\\n    test_side\n"
     found = [(m.group(0), code.count("\n", 0, m.start()) + 1) for m in gate_module.IMPORT_STATEMENT.finditer(code)]
-    assert [line for _, line in found] == [1, 2, 5] and "test_down" in found[1][0]
+    assert [line for _, line in found] == [1, 2, 5] and "test_down" in found[1][0] and "test_side" in found[2][0]
