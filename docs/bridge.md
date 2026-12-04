@@ -89,8 +89,9 @@ a function whose parameter and result types have none), one in a default value, 
 signature or at module level, and any use of a declaring function's name from undeclared code
 (a call, a reference, `port.f` from a helper, a call split over lines), in `port.mojo` or a
 helper file. A bridged function defined more than once (overloads) is refused. The port's own
-tests (`test_*.mojo`) may build PythonObjects and call what they test: the port's code may not
-import them (gate's `literals`), and the other ways into Python are listed there too. A port that reaches Python, or
+tests (`test_*.mojo`) may build PythonObjects and call what they test; the other ways into
+Python are listed there too, and any mention of a test module in the port's other files is
+listed (gate's `literals` also refuses importing one). A port that reaches Python, or
 native code, any other way is not declared by any type either. `build`
 reads the port's own Mojo files and lists in `build.json` (`python_calls`), with a warning:
 any import from `std.python` other than `PythonObject` (so also `Python as P`), `import

@@ -426,5 +426,13 @@ def test_the_ports_own_tests_may_call_a_declared_function(tmp_path):
 
 
 def test_an_overloaded_bridged_function_is_refused():
+    overloaded = DECLARED + "def f(a: Int, b: Int) raises -> Int:\n    return a + b\n"
     with pytest.raises(bridge.BridgeFailed, match="defines f more than once"):
-        bridge.parse_port(DECLARED + "def f(a: Int, b: Int) raises -> Int:\n    return a + b\n")
+        bridge.parse_port(overloaded, {"f"})
+    assert "f" in bridge.parse_port(overloaded, {"g"})  # an overloaded helper is fine
+
+
+def test_port_code_that_reaches_a_test_file_is_listed(tmp_path):
+    tests = "def up(s: String) raises -> String:\n    return String(py=PythonObject(s).upper())\n"
+    port = "import std.math, test_up\n\n\ndef g(s: String) raises -> String:\n    return test_up.up(s)\n"
+    assert _calls(tmp_path, port, test_up=tests) == ["port.mojo:1: test_up", "port.mojo:5: test_up"]

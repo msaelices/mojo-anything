@@ -227,8 +227,9 @@ def _code_only(text: str) -> str:
 _DEF = re.compile(r"def\s+(\w+)\s*(\[[^\]]*\])?\s*\(", re.DOTALL)
 
 
-def parse_port(text: str) -> dict[str, dict]:
-    """Top-level function signatures of port.mojo: name -> params [(name, mut, type)], returns."""
+def parse_port(text: str, bridged: set[str] | None = None) -> dict[str, dict]:
+    """Top-level function signatures of port.mojo: name -> params [(name, mut, type)], returns.
+    A function of `bridged` defined more than once is refused."""
     code = _code_only(text)
     found = {}
     for match in re.finditer(r"(?m)^def\s", code):
@@ -258,7 +259,7 @@ def parse_port(text: str) -> dict[str, dict]:
             convention, rest = (words[0], words[1]) if len(words) == 2 and words[0] in ("mut", "var", "imm", "read", "ref", "out") else ("", part)
             pname, _, ptype = rest.partition(":")
             params.append((pname.strip(), convention == "mut", ptype.split("=")[0].strip()))
-        if head.group(1) in found:
+        if head.group(1) in found and head.group(1) in (bridged or ()):
             # Overloads: the bindings call one by its arguments' types, and which Python each
             # declares would hang on that choice (#42).
             raise BridgeFailed(f"{PORT_FILE} defines {head.group(1)} more than once: give each overload its own name")
@@ -414,7 +415,7 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
     """The generated files' contents, from bridge.json and port.mojo; plus warnings."""
     spec = json.loads((out / BRIDGE_FILE).read_text("utf-8"))
     _check_spec(spec)
-    port = parse_port((out / PORT_FILE).read_text("utf-8"))
+    port = parse_port((out / PORT_FILE).read_text("utf-8"), set(spec["functions"]))
     typed, warnings = _check_signatures(spec, port)
     files = {
         f"{ext_name(spec['module'])}.mojo": bindings(spec["module"], typed),
@@ -571,6 +572,8 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
         declared = _declared_functions(_code_only((Path(out) / PORT_FILE).read_text("utf-8")), bridged)
     except OSError:
         declared = set()
+    # The tests are spared the PythonObject rules, so the port's own code may not reach them.
+    test_modules = sorted({p.stem for p in Path(out).rglob("test_*.mojo")})
     hits = []
     for path in sorted(p for p in Path(out).rglob("*") if p.is_file()):
         rel = str(path.relative_to(out))
@@ -586,6 +589,9 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
             for match in PYTHON_CALLS.finditer(line.strip()):
                 hits.append(f"{rel}:{number}: {' '.join(match.group(0).split())}")
         hits += _python_objects(rel, code, declared, own=rel == PORT_FILE)
+        if not Path(rel).name.startswith("test_"):
+            for number, line in enumerate(code.splitlines(), start=1):
+                hits += [f"{rel}:{number}: {m}" for m in test_modules if re.search(rf"(?<!\w){m}\b", line)]
     return hits
 
 

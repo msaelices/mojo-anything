@@ -229,6 +229,7 @@ def _recorded_values(value: Any, out: set):
 
 
 IMPORT = re.compile(r"\b(?:from|import)\s+([.\w]+)")
+IMPORT_STATEMENT = re.compile(r"^[ \t]*(?:from|import)\b(?:[^\n(]*\([^)]*\)|[^\n]*)", re.M)
 
 
 def pasted_literals(port_dir: Path, cases: list[Case], original_text: str) -> tuple[list[str], int]:
@@ -252,10 +253,12 @@ def pasted_literals(port_dir: Path, cases: list[Case], original_text: str) -> tu
         rel = path.relative_to(port_dir)
         if is_test(path):
             continue  # tests spell expected results; the port may not import them (below)
-        for number, line in enumerate(bridge._code_only(text).splitlines(), start=1):
-            for module in IMPORT.findall(line):
-                if any(part.startswith("test_") for part in module.split(".")):
-                    found.append(f"{rel}:{number}: imports a test file ({module}), which the literal check does not read")
+        code = bridge._code_only(text)
+        # Every name in every import statement (`import a, test_b`, `from x import (test_y)`).
+        for statement in IMPORT_STATEMENT.finditer(code):
+            number = code.count("\n", 0, statement.start()) + 1
+            for module in sorted(set(re.findall(r"\btest_\w*", statement.group(0)))):
+                found.append(f"{rel}:{number}: imports a test file ({module}), which the literal check does not read")
         escaped = set()
         for number, line in enumerate(text.splitlines(), start=1):
             m = LITERAL_ESCAPE.search(line)
