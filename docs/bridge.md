@@ -13,6 +13,9 @@ pixi run python -m mojo_anything.bridge check ports/unit --target path/to/unit.p
 
 `new` takes `--fn NAME` (repeatable) and `--load-timeout`, like `record`.
 
+`build` compiles with `mojo build --emit shared-lib --fp-mode contract=off`: Python never fuses
+`a * b + c` into one FMA, and Mojo does by default, which changes the last digit of float results.
+
 `new` first runs [`analyze`](analyze.md) on what it is about to bridge (DECISIONS.md F1, F3): it
 refuses a unit judged not portable today, with each blocker at `file:line`, and leaves out, with
 why, the functions `analyze` leaves out.

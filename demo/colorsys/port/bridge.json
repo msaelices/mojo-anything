@@ -1,0 +1,164 @@
+{
+  "functions": {
+    "hls_to_rgb": {
+      "doc": "",
+      "mutates": [],
+      "params": [
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "h"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "l"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "s"
+        }
+      ],
+      "returns": "PythonObject",
+      "signature": "hls_to_rgb(h, l, s)"
+    },
+    "hsv_to_rgb": {
+      "doc": "",
+      "mutates": [],
+      "params": [
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "h"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "s"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "v"
+        }
+      ],
+      "returns": "PythonObject",
+      "signature": "hsv_to_rgb(h, s, v)"
+    },
+    "rgb_to_hls": {
+      "doc": "",
+      "mutates": [],
+      "params": [
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "r"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "g"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "b"
+        }
+      ],
+      "returns": "PythonObject",
+      "signature": "rgb_to_hls(r, g, b)"
+    },
+    "rgb_to_hsv": {
+      "doc": "",
+      "mutates": [],
+      "params": [
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "r"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "g"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "b"
+        }
+      ],
+      "returns": "PythonObject",
+      "signature": "rgb_to_hsv(r, g, b)"
+    },
+    "rgb_to_yiq": {
+      "doc": "",
+      "mutates": [],
+      "params": [
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "r"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "g"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "b"
+        }
+      ],
+      "returns": "PythonObject",
+      "signature": "rgb_to_yiq(r, g, b)"
+    },
+    "yiq_to_rgb": {
+      "doc": "",
+      "mutates": [],
+      "params": [
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "y"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "i"
+        },
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "PythonObject",
+          "name": "q"
+        }
+      ],
+      "returns": "PythonObject",
+      "signature": "yiq_to_rgb(y, i, q)"
+    }
+  },
+  "module": "colorsys",
+  "schema": "mojo-anything/bridge@1",
+  "skipped": {},
+  "unit": "colorsys.py"
+}

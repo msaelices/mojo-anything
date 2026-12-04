@@ -15,7 +15,8 @@
   and defaults bind as in the original; it checks each value against the port's types and
   turns the port's errors back into Python exceptions.
 
-`build` compiles the bindings and the port with `mojo build --emit shared-lib` and writes
+`build` compiles the bindings and the port with `mojo build --emit shared-lib --fp-mode contract=off`
+(Python never fuses `a * b + c` into one FMA; Mojo does by default) and writes
 `build.json` with a hash of every file in the folder, so `check` can tell when what would run is
 not what was built: an edited shim, a replaced extension, a changed port or helper.
 """
@@ -43,6 +44,9 @@ BUILD_FILE = "build.json"
 PORT_FILE = "port.mojo"
 SCHEMA = "mojo-anything/bridge@1"
 BUILD_TIMEOUT = 600.0
+# Python never fuses a*b + c into one FMA; mojo build does by default (contract=fast), which
+# changes the last digit of float results. Ports, and anything that checks them, build without.
+FP_MODE = ("--fp-mode", "contract=off")
 # Words that cannot name a Mojo function or argument: renamed in the port (the bindings call by
 # position and register each function under the original's name).
 MOJO_RESERVED = {"var", "ref", "imm", "read", "mut", "out", "deinit", "def", "struct", "trait", "comptime", "fn", "let",
@@ -614,7 +618,7 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
         so = out / f"{ext}.so"
         so.unlink(missing_ok=True)
         try:
-            run = subprocess.run([mojo, "build", str(out / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(so)],
+            run = subprocess.run([mojo, "build", *FP_MODE, str(out / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(so)],
                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
             version = subprocess.run([mojo, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60).stdout.strip()
         except subprocess.TimeoutExpired:

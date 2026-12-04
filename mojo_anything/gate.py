@@ -481,7 +481,7 @@ def fresh_build_warnings(port_dir: Path, mojo: str = "mojo") -> list[str]:
     ext = bridge.ext_name(spec["module"])
     with tempfile.TemporaryDirectory(prefix="mojo-anything-build-") as scratch:
         copy_dir = _scratch_copy(port_dir, Path(scratch))
-        run = subprocess.run([mojo, "build", str(copy_dir / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(Path(scratch) / "check.so")],
+        run = subprocess.run([mojo, "build", *bridge.FP_MODE, str(copy_dir / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(Path(scratch) / "check.so")],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=BUILD_TIMEOUT, cwd=scratch)
         if run.returncode != 0:
             raise RuntimeError(f"the port does not build: {(run.stdout + run.stderr).strip()[:300]}")
@@ -521,7 +521,7 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
             nonce = f"gate-tests-done-{random.SystemRandom().getrandbits(64):016x}"
             runnable.write_text("from std.testing import TestSuite\n" + body + GATE_MAIN.format(nonce=nonce))
             try:
-                run = subprocess.run([mojo, "run", "-I", str(copy_dir), str(runnable)], capture_output=True, text=True,
+                run = subprocess.run([mojo, "run", *bridge.FP_MODE, "-I", str(copy_dir), str(runnable)], capture_output=True, text=True,
                                      stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir)
             except subprocess.TimeoutExpired:
                 total["failures"].append(f"{path.name}: took longer than {timeout}s")

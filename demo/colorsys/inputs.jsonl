@@ -1,0 +1,8 @@
+{"fn": "rgb_to_hls", "args": [-1, {"$int": "9007199254740993"}, -1], "kwargs": {}}
+{"fn": "rgb_to_hls", "args": [0, -1, {"$int": "9007199254740993"}], "kwargs": {}}
+{"fn": "rgb_to_hls", "args": [0, {"$int": "9223372036854775807"}, {"$int": "-9223372036854775808"}], "kwargs": {}}
+{"fn": "rgb_to_hsv", "args": [0, -4503599627370497, {"$int": "13510798882111488"}], "kwargs": {}}
+{"fn": "rgb_to_hsv", "args": [1, {"$int": "9007199254740993"}, 3], "kwargs": {}}
+{"fn": "hls_to_rgb", "args": [0.25, {"$int": "9007199254740993"}, 3], "kwargs": {}}
+{"fn": "hls_to_rgb", "args": [0, 1, 2], "kwargs": {}}
+{"fn": "rgb_to_hsv", "args": [1, 1, 1], "kwargs": {}}

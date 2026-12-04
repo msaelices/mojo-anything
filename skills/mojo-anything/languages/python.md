@@ -145,6 +145,34 @@ OverflowError: beyond 64 bits
 15
 ```
 
+## Fused multiply-add
+
+Python rounds `a * b + c` twice, once per operation. `mojo build` and `mojo run` fuse it into one
+FMA instruction by default (`--fp-mode contract=fast`), which rounds once: results differ in the
+last digit. bridge and gate build ports with `--fp-mode contract=off`, which matches Python;
+pass the same flag to any other build or run of code that must agree with the original.
+
+```python
+r, g, b = 0.0, -0.5, 2.5
+print(0.30 * r + 0.59 * g + 0.11 * b)
+```
+
+```output
+-0.019999999999999962
+```
+
+```mojo
+def main() raises:
+    var r = Float64(atof("0.0"))
+    var g = Float64(atof("-0.5"))
+    var b = Float64(atof("2.5"))
+    print(0.30 * r + 0.59 * g + 0.11 * b)  # fused: built without --fp-mode contract=off
+```
+
+```output
+-0.019999999999999983
+```
+
 ## Strings are UTF-8
 
 Python indexes, slices and measures strings by code point. Mojo strings are UTF-8 bytes: `len(s)`
