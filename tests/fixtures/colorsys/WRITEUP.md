@@ -1,4 +1,10 @@
-# Demo: CPython's `colorsys`, ported to Mojo
+# CPython's `colorsys`, ported to Mojo: a regression fixture
+
+> **Not a demo, and not to be used.** The port is correct but slower than the original (each call
+> does less work than crossing the bridge; `analyze --speed` says so up front). It was the first
+> real port (#16), kept here because it exercises what was hard to get right, and
+> `tests/test_colorsys_regression.py` checks on every run that it still matches: every recorded
+> case and 100 fresh inputs per function. Ports chosen for speed are in `demo/`.
 
 The first real port (issue #16): CPython 3.13's `Lib/colorsys.py`, unchanged, taken through the
 whole loop. Folders:
@@ -7,7 +13,7 @@ whole loop. Folders:
 | --- | --- |
 | `original/` | `colorsys.py` as CPython ships it (PSF license, see `NOTICE.md`) |
 | `port/` | `port.mojo` (the port), `test_colorsys.mojo` (its tests), and what bridge generates |
-| `recording/` | 1208 recorded cases and `gate.json`, the baseline of the pass below |
+| `recording/` | 1208 recorded cases (gate's baseline is not kept: the test runs diff and fuzz) |
 | `inputs.jsonl` | 8 calls added to the generated ones (`record --inputs`): results that stay ints, and ints a `Float64` cannot hold (4 of them only the exact-int path gets right) |
 
 ## The verdict
@@ -33,8 +39,8 @@ the next run, against this baseline, needs no flag.)
 To run it again (from the repo root):
 
 ```sh
-pixi run python -m mojo_anything.bridge build demo/colorsys/port
-pixi run python -m mojo_anything.gate demo/colorsys/recording demo/colorsys/port --target demo/colorsys/original/colorsys.py
+pixi run python -m mojo_anything.bridge build tests/fixtures/colorsys/port
+pixi run python -m mojo_anything.gate tests/fixtures/colorsys/recording tests/fixtures/colorsys/port --target tests/fixtures/colorsys/original/colorsys.py
 ```
 
 ## The port
