@@ -70,12 +70,14 @@ def test_results_that_stay_ints() raises:
 
 
 def test_ints_beyond_float_precision_are_exact() raises:
-    # 2**53 + 1 has no Float64: a port computing on floats alone gets s = 1.0 here.
+    # Ints a Float64 cannot hold: a port computing on floats alone gets the last digits wrong.
     var big = PythonObject(2) ** PythonObject(53) + PythonObject(1)
-    var hsv = rgb_to_hsv(1, big, 3)
-    assert_equal(Float64(py=hsv[0]), 0.3333333333333333)
-    assert_equal(Float64(py=hsv[1]), 0.9999999999999999)
-    assert_true(Bool(hsv[2] == big))
+    var hls = rgb_to_hls(0, -1, big)
+    assert_equal(
+        Float64(py=hls[1]), 4503599627370496.0
+    )  # floats alone: ...495.5
+    var hsv = rgb_to_hsv(0, -4503599627370497, 13510798882111488)
+    assert_equal(Float64(py=hsv[1]), 1.3333333333333335)  # floats alone: ...333
 
 
 def test_division_by_zero_raises_like_python() raises:

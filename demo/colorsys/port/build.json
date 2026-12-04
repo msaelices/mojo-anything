@@ -9,7 +9,7 @@
     "bridge.json": "58dd61e6188f0b943a3801e552c871edddd578c845626bf1a5de21f89e20dd65",
     "colorsys_port.py": "be2ea0a38658d8b74a1815464b8fb048256028d9a4c395d57736a5d304429714",
     "port.mojo": "780ce7b36cdcff90e7dce0d50d47f4b652e3321c15a5195a4556af785f9d741a",
-    "test_colorsys.mojo": "ecdb4e7d2eb542d605d10a80e0a89b83128338dd0d6cb63033fbd88ac307dcc9"
+    "test_colorsys.mojo": "5a217171afa88dae195a9b737c77fc2431d34335988521e55cf6a6455dfa2689"
   },
   "warnings": []
 }

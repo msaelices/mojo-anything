@@ -9,10 +9,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from mojo_anything.bridge import ext_name  # noqa: E402 - the name bridge gives its bindings
+
 files = subprocess.run(
     ["git", "ls-files", "-z", "*.mojo"], check=True, capture_output=True, text=True
 ).stdout.split("\0")
-
 
 
 def generated(path: Path) -> bool:
@@ -24,7 +26,7 @@ def generated(path: Path) -> bool:
         module = json.loads(spec.read_text("utf-8"))["module"]
     except (OSError, ValueError, KeyError):
         return False
-    return path.name == f"_mojo_{module}.mojo"
+    return path.name == f"{ext_name(module)}.mojo"
 
 
 files = [f for f in files if f and not generated(Path(f))]

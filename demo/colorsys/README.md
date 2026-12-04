@@ -8,7 +8,7 @@ whole loop. Folders:
 | `original/` | `colorsys.py` as CPython ships it (PSF license, see `NOTICE.md`) |
 | `port/` | `port.mojo` (the port), `test_colorsys.mojo` (its tests), and what bridge generates |
 | `recording/` | 1208 recorded cases and `gate.json`, the baseline of the pass below |
-| `inputs.jsonl` | 8 calls added to the generated ones (`record --inputs`): results that stay ints, and ints a `Float64` cannot hold |
+| `inputs.jsonl` | 8 calls added to the generated ones (`record --inputs`): results that stay ints, and ints a `Float64` cannot hold (4 of them only the exact-int path gets right) |
 
 ## The verdict
 
