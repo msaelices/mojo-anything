@@ -200,6 +200,34 @@ def handle(state: State, target: str, request) -> object:
 
         _, fn_name, cases, min_time, samples, cpu, fresh, loops, _share = request
         return _timing.time_calls(getattr(state.module, fn_name), cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops)
+    if kind == "speed":
+        # For analyze: about how long each function takes per call, on generated calls that
+        # return (bench's timing, unpinned and short: an estimate, not a measurement).
+        import copy
+
+        from mojo_anything import _timing
+
+        _, names, count, seed, min_time = request
+        out = {}
+        for name in names:
+            fn = getattr(state.module, name, None)
+            if not inspect.isfunction(fn):
+                continue
+            ok = []
+            for args, kwargs in generate.calls_for(fn, count, seed):
+                try:
+                    encoded = [[encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()}]
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        fn(*copy.deepcopy(args), **copy.deepcopy(kwargs))
+                except BaseException:  # noqa: BLE001 - a call that raises is not timed
+                    continue
+                ok.append(encoded)
+            if not ok:
+                out[name] = None
+                continue
+            timed = _timing.time_calls(fn, ok, min_time=min_time, samples=3, cpu=None)
+            out[name] = sorted(timed["per_call_ns"])[1]
+        return out
     if kind == "call":
         _, fn_name, args_enc, kwargs_enc = request
         return call(state.module, fn_name, args_enc, kwargs_enc)

@@ -34,8 +34,15 @@ from mojo_anything import capabilities
 PORTABLE, PYTHON, BLOCKED = "portable", "portable with calls into Python", "not portable today"
 VERDICTS = (PORTABLE, PYTHON, BLOCKED)  # best first
 # What a finding does to a verdict: `blocks` makes it not portable, `python` needs a declared
-# call back into Python, `package` needs a community package, `risk` is a trap to port carefully.
-KINDS = ("blocks", "python", "package", "risk")
+# call back into Python, `package` needs a community package, `risk` is a trap to port carefully,
+# `speed` says a port of the function alone is unlikely to be faster (the verdict is unchanged).
+KINDS = ("blocks", "python", "package", "risk", "speed")
+# Crossing the bridge (arguments in, result out, through the shim) costs about this much per
+# call: what bench measured for colorsys's ports, whose own work is a few float operations.
+BRIDGE_NS = 400
+# A function whose original takes less than this per call is unlikely to be faster ported alone.
+TOO_LITTLE_NS = 1000
+SPEED_TIMEOUT = 60.0
 # Languages a unit may be written in that `analyze` refuses, by file suffix (S1).
 OTHER_LANGUAGES = {
     ".js": "JavaScript", ".mjs": "JavaScript", ".ts": "TypeScript", ".rb": "Ruby", ".go": "Go", ".java": "Java",
@@ -514,9 +521,10 @@ def _verdict(findings: list[dict]) -> str:
 
 
 def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dict, described: dict | None = None,
-                 load_timeout: float = 60.0) -> dict:
+                 load_timeout: float = 60.0, speed: bool = False) -> dict:
     """The verdict for one unit. `described` is `bridge`'s description of it (from the worker),
-    when the caller already has one."""
+    when the caller already has one. With `speed`, each function to port is also run on
+    generated calls and timed, to say whether a port of it alone could be faster."""
     report = {"unit": target, "verdict": BLOCKED, "functions": {}, "left_out": {}, "findings": [], "ported": []}
 
     def refuse(path: Path, line: int, what: str, why: str) -> dict:
@@ -589,7 +597,40 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
             refuse(path, 0, "functions", "has no exported function to port")
         report["verdict"] = BLOCKED
     report["ported"] = sorted(chosen)
+    if speed and report["verdict"] != BLOCKED and report["ported"]:
+        report["findings"] = _merge(report["findings"] + _speed(target, report["ported"], source, path.name, load_timeout))
     return report
+
+
+def _speed(target: str, names: list[str], source: Source, label: str, load_timeout: float) -> list[dict]:
+    """A `speed` finding for each function whose original does less work per call than crossing
+    the bridge costs a few times over; one finding saying why when it cannot be timed."""
+    from mojo_anything.record import Original, RecordFailed
+
+    original = Original(target, SPEED_TIMEOUT, load_timeout)
+    try:
+        status, answer = original.request(("speed", names, 50, 0, 0.05), SPEED_TIMEOUT)
+    except RecordFailed as e:
+        status, answer = "error", str(e)
+    finally:
+        original.close()
+    if status != "ok":
+        why = f"took longer than {SPEED_TIMEOUT:g}s on generated calls" if status == "timeout" else f"{status}: {answer}"
+        return [{"kind": "speed", "what": "not timed", "why": f"the work per call could not be estimated ({why})",
+                 "path": label, "line": 0, "function": None}]
+    out = []
+    for name in names:
+        ns = answer.get(name)
+        line = source.functions[name].lineno if name in source.functions else 0
+        if ns is None:
+            out.append({"kind": "speed", "what": "not timed", "path": label, "line": line, "function": name,
+                        "why": "no generated call returned, so the work per call was not estimated"})
+        elif ns < TOO_LITTLE_NS:
+            out.append({"kind": "speed", "what": "little work per call", "path": label, "line": line, "function": name,
+                        "why": f"the original takes about {ns:.0f} ns per call on generated inputs, and crossing the bridge "
+                               f"alone costs about {BRIDGE_NS} ns: ported alone it is unlikely to be faster. Port it "
+                               "together with its caller (the loop that calls it), or pass the work in batches"})
+    return out
 
 
 def _boundary(name: str, fn: dict, node: ast.FunctionDef, label: str) -> list[dict]:
@@ -637,10 +678,11 @@ def _merge(findings: list[dict]) -> list[dict]:
 
 
 def rank(reports: list[dict]) -> list[dict]:
-    """Best first ports first: by verdict, then fewest blockers, calls into Python and risks."""
+    """Best first ports first: by verdict, then fewest blockers, calls into Python, functions
+    with too little work per call to gain, packages and risks."""
     def key(r):
         count = {k: sum(1 for f in r["findings"] if f["kind"] == k) for k in KINDS}
-        return (VERDICTS.index(r["verdict"]), count["blocks"], count["python"], count["package"], count["risk"], r["unit"])
+        return (VERDICTS.index(r["verdict"]), count["blocks"], count["python"], count["speed"], count["package"], count["risk"], r["unit"])
     return sorted(reports, key=key)
 
 
@@ -686,6 +728,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="the reports as JSON, best first")
     parser.add_argument("--version", help="judge for this Mojo version (default: the installed one)")
     parser.add_argument("--load-timeout", type=float, default=60.0)
+    parser.add_argument("--no-speed", action="store_true",
+                        help="do not run the functions to estimate their work per call (they run on generated inputs, as record runs them)")
     args = parser.parse_args(argv)
     try:
         matrix, note = load_matrix(args.version)
@@ -698,7 +742,7 @@ def main(argv: list[str] | None = None) -> int:
     reports, failed = [], []
     for target in targets:  # one target that cannot be judged does not lose the others' verdicts
         try:
-            reports.append(analyze_unit(target, args.functions, matrix=matrix, load_timeout=args.load_timeout))
+            reports.append(analyze_unit(target, args.functions, matrix=matrix, load_timeout=args.load_timeout, speed=not args.no_speed))
         except AnalyzeFailed as e:
             failed.append(f"{target}: {e}")
     reports = rank(reports)

@@ -67,6 +67,9 @@ today` (each blocker at `file:line`). Without `--fn`, functions that cannot be p
 **left out**, with why. `risk` lines are traps to port carefully; each carries the matrix's note.
 Only module-level functions are ported: classes and their methods stay in Python. Tell the user
 which ones stay.
+A `speed` line means the original does less work per call than crossing the bridge costs: ported
+alone, that function will not be faster. Say so before going on, and suggest porting the code
+that calls it in a loop instead (analyze that), or a function that does more per call.
 
 - **Not portable today: stop.** Tell the user the blockers as analyze gives them, and what would
   change the verdict (porting fewer functions with `--fn`, a refactor of the original they could

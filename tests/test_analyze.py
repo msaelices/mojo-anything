@@ -321,3 +321,22 @@ def test_targets_that_could_not_be_judged_are_in_the_json(capsys):
     assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.2.0", "--json"]) == 2
     data = json.loads(capsys.readouterr().out)
     assert len(data["units"]) == 1 and "missing.py" in data["failed"][0]
+
+
+def test_a_function_doing_little_work_per_call_is_flagged_for_speed():
+    report = analyze.analyze_unit(str(FIXTURES / "mixed.py"), ["clamp"], matrix=MATRIX, speed=True)
+    (finding,) = [f for f in report["findings"] if f["kind"] == "speed"]
+    assert finding["what"] == "little work per call" and finding["functions"] == ["clamp"] and finding["line"] == 11
+    assert "ported alone it is unlikely to be faster" in finding["why"]
+    assert report["verdict"] == analyze.PORTABLE  # advice, not a blocker
+
+
+def test_a_function_doing_real_work_per_call_is_not_flagged():
+    report = analyze.analyze_unit(str(FIXTURES / "heavy.py"), None, matrix=MATRIX, speed=True)
+    assert not [f for f in report["findings"] if f["kind"] == "speed"], report["findings"]
+
+
+def test_speed_is_only_estimated_when_asked(capsys):
+    assert not [f for f in _run("mixed.py")["findings"] if f["kind"] == "speed"]  # bridge's call
+    assert analyze.main([str(FIXTURES / "mixed.py"), "--version", "1.2.0", "--no-speed"]) == 0
+    assert "speed" not in capsys.readouterr().out

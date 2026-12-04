@@ -33,6 +33,7 @@ Each finding has a kind:
 | `python` | a call into Python: a module with no Mojo form and no community package that imports, an installed package, a parameter or result whose hinted type has no Mojo form, reading files |
 | `package` | none, but the port needs the community package named |
 | `risk` | none: a trap to port with care, with the matrix's note (`/` on ints, slices, `round`, a missing type hint, ...) |
+| `speed` | none: the original does so little work per call that a port of the function alone is unlikely to be faster (below) |
 
 ## What decides
 
@@ -63,9 +64,24 @@ For a Mojo without a matrix (a nightly), the newest older matrix is used and the
 
 A finding shared by several functions is listed once, with every function and line.
 
+## Work per call
+
+A port is called through the bridge: its arguments are converted in, its result out, through a
+Python shim. That costs about 400 ns a call (what `bench` measured for colorsys, whose ports do a
+few float operations), whatever the port does inside. A function whose original takes less than
+1 µs per call is unlikely to be faster ported alone, however fast its Mojo is: `analyze` says so
+with a `speed` finding, and the way out is to port it together with the loop that calls it, or to
+pass the work in batches.
+
+To know, `analyze` runs each function to port on 50 generated calls and times those that return,
+the way `bench` times (an estimate: short, and not pinned to a CPU). So it runs the original's
+code, as `record` does next: `--no-speed` skips it. `bridge new` never times. A unit whose calls
+cannot be timed (they all raise, or run past 60 s) gets a `speed` finding saying so.
+
 ## Ranking
 
-Units are listed best first: by verdict, then fewest blockers, calls, packages and risks.
+Units are listed best first: by verdict, then fewest blockers, calls into Python, functions with
+too little work per call, packages and risks.
 
 ## Limits
 
