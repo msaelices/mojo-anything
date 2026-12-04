@@ -623,9 +623,21 @@ def _speed(target: str, names: list[str], source: Source, label: str, load_timeo
     for name in names:
         node = source.functions.get(name)
         calls_of[name] = {n.func.id for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)} - {name} if node else set()
-    # Not entry points: functions another ported one calls, unless they call it back (mutual
-    # recursion, where both are judged).
-    called = {callee for caller, callees in calls_of.items() for callee in callees if caller not in calls_of.get(callee, set())}
+    def reaches(start: str, goal: str) -> bool:
+        seen, todo = set(), [start]
+        while todo:
+            name = todo.pop()
+            if name == goal:
+                return True
+            if name not in seen:
+                seen.add(name)
+                todo.extend(calls_of.get(name, ()))
+        return False
+
+    # Not entry points: functions another ported one calls, unless they reach it back (mutual
+    # recursion, over any cycle: all of it is judged).
+    called = {callee for caller, callees in calls_of.items() for callee in callees
+              if callee in calls_of and not reaches(callee, caller)}
     out = []
     for name in names:
         if name in called:

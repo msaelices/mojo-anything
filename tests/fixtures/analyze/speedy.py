@@ -46,3 +46,7 @@ def crunch(n: int) -> int:
     for i in range(min(abs(n), 10**6)):
         total = (total + i * i) % 1000003
     return total
+
+
+def total(xs: list[float]) -> float:
+    return sum(xs)

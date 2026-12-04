@@ -229,9 +229,8 @@ def speed(module, name: str, calls, count: int, seed: int, min_time: float, call
         with tempfile.TemporaryDirectory(prefix="mojo-anything-speed-") as scratch:
             os.chdir(scratch)
             ok, items, spent = [], [], []
-            started = time.perf_counter()
             for args, kwargs in decoded:
-                if time.perf_counter() - started > budget:
+                if sum(spent) / 1e9 > budget:  # time inside the function only, not copying its arguments
                     return {"enough": budget}
                 try:
                     encoded = [[encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()}]

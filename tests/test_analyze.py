@@ -391,3 +391,14 @@ def test_inputs_are_checked(tmp_path, capsys):
     inputs.write_text('{"fn": "tiny", "args": [{"$weird": 1}, 2], "kwargs": {}}\n')
     assert analyze.main([str(FIXTURES / "speedy.py"), "--speed", "--inputs", str(inputs)]) == 2
     assert "inputs.jsonl:1" in capsys.readouterr().err
+
+
+def test_copying_large_arguments_does_not_count_as_work(tmp_path):
+    """sum over 200000 floats takes ~1.5 ms; their crossing would cost ~40 ms: flagged."""
+    inputs = tmp_path / "inputs.jsonl"
+    from mojo_anything.cases import encode_value
+
+    line = json.dumps({"fn": "total", "args": [encode_value([0.5] * 200_000)], "kwargs": {}})
+    inputs.write_text((line + "\n") * 8)
+    report = analyze.analyze_unit(str(FIXTURES / "speedy.py"), ["total"], matrix=MATRIX, speed=True, inputs=analyze.read_inputs(inputs))
+    assert [f["what"] for f in report["findings"] if f["kind"] == "speed"] == ["little work per call"]
