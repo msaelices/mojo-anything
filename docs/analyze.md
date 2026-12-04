@@ -33,7 +33,7 @@ Each finding has a kind:
 | `python` | a call into Python: a module with no Mojo form and no community package that imports, an installed package, a parameter or result whose hinted type has no Mojo form, reading files |
 | `package` | none, but the port needs the community package named |
 | `risk` | none: a trap to port with care, with the matrix's note (`/` on ints, slices, `round`, a missing type hint, ...) |
-| `speed` | none: the original does so little work per call that a port of the function alone is unlikely to be faster (below) |
+| `speed` | none: with `--speed`, the original does so little work per call that a port of the function alone is unlikely to be much faster (below) |
 
 ## What decides
 
@@ -67,21 +67,26 @@ A finding shared by several functions is listed once, with every function and li
 ## Work per call
 
 A port is called through the bridge: its arguments are converted in, its result out, through a
-Python shim. That costs about 400 ns a call (what `bench` measured for colorsys, whose ports do a
-few float operations), whatever the port does inside. A function whose original takes less than
-1 µs per call is unlikely to be faster ported alone, however fast its Mojo is: `analyze` says so
-with a `speed` finding, and the way out is to port it together with the loop that calls it, or to
-pass the work in batches.
+Python shim. That costs about 400 ns a call with scalar arguments (`bench` measured 360 to 830 ns
+on colorsys's and bridgekit's ports), plus about 200 ns for each list, tuple, set or dict item
+converted at the boundary; strings are cheap. A function whose original does less than three such
+crossings of work per call is unlikely to be much faster ported alone, however fast its Mojo:
+port it together with the loop that calls it.
 
-To know, `analyze` runs each function to port on 50 generated calls and times those that return,
-the way `bench` times (an estimate: short, and not pinned to a CPU). So it runs the original's
-code, as `record` does next: `--no-speed` skips it. `bridge new` never times. A unit whose calls
-cannot be timed (they all raise, or run past 60 s) gets a `speed` finding saying so.
+`--speed` estimates this. It **runs the original's code**, as `record` does: each function to port
+on 50 generated calls (`--inputs FILE`, in record's format, times real calls instead), timing
+those that return the way `bench` times (short and unpinned: an estimate). Generated inputs are
+small (a few items per list, short strings), so a finding on them says so: check it against the
+sizes the function really gets. Each function is timed in its own worker, in a scratch folder
+(relative paths land there), with its output discarded and memory capped at 4 GiB; a call that
+runs over 0.1 s ends the estimate, since that is work enough. A function another ported function
+calls is not judged (its caller is the one crossing the bridge). One that no call reaches gets an
+informational line that does not count in the ranking. `bridge new` never times.
 
 ## Ranking
 
 Units are listed best first: by verdict, then fewest blockers, calls into Python, functions with
-too little work per call, packages and risks.
+too little work per call (with `--speed`), packages and risks.
 
 ## Limits
 

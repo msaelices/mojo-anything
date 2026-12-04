@@ -37,12 +37,17 @@ VERDICTS = (PORTABLE, PYTHON, BLOCKED)  # best first
 # call back into Python, `package` needs a community package, `risk` is a trap to port carefully,
 # `speed` says a port of the function alone is unlikely to be faster (the verdict is unchanged).
 KINDS = ("blocks", "python", "package", "risk", "speed")
-# Crossing the bridge (arguments in, result out, through the shim) costs about this much per
-# call: what bench measured for colorsys's ports, whose own work is a few float operations.
+# Crossing the bridge (arguments in, result out, through the shim) costs about BRIDGE_NS per
+# call with scalars (bench: 360 to 830 ns for colorsys's and bridgekit's ports), and about
+# PER_ITEM_NS more for each list, tuple, set or dict item converted at the boundary.
 BRIDGE_NS = 400
-# A function whose original takes less than this per call is unlikely to be faster ported alone.
-TOO_LITTLE_NS = 1000
-SPEED_TIMEOUT = 60.0
+PER_ITEM_NS = 200
+# A function whose original takes less than this many crossings per call is unlikely to be much
+# faster ported alone, however fast its Mojo.
+CROSSINGS = 3
+SPEED_CALLS = 50  # generated calls per function
+CALL_LIMIT = 0.1  # seconds: a call that runs longer has work enough
+SPEED_TIMEOUT = 30.0  # per function
 # Languages a unit may be written in that `analyze` refuses, by file suffix (S1).
 OTHER_LANGUAGES = {
     ".js": "JavaScript", ".mjs": "JavaScript", ".ts": "TypeScript", ".rb": "Ruby", ".go": "Go", ".java": "Java",
@@ -521,7 +526,7 @@ def _verdict(findings: list[dict]) -> str:
 
 
 def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dict, described: dict | None = None,
-                 load_timeout: float = 60.0, speed: bool = False) -> dict:
+                 load_timeout: float = 60.0, speed: bool = False, inputs: dict[str, list] | None = None) -> dict:
     """The verdict for one unit. `described` is `bridge`'s description of it (from the worker),
     when the caller already has one. With `speed`, each function to port is also run on
     generated calls and timed, to say whether a port of it alone could be faster."""
@@ -598,38 +603,54 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
         report["verdict"] = BLOCKED
     report["ported"] = sorted(chosen)
     if speed and report["verdict"] != BLOCKED and report["ported"]:
-        report["findings"] = _merge(report["findings"] + _speed(target, report["ported"], source, path.name, load_timeout))
+        report["findings"] = _merge(report["findings"] + _speed(target, report["ported"], source, path.name, load_timeout, inputs))
     return report
 
 
-def _speed(target: str, names: list[str], source: Source, label: str, load_timeout: float) -> list[dict]:
-    """A `speed` finding for each function whose original does less work per call than crossing
-    the bridge costs a few times over; one finding saying why when it cannot be timed."""
+def _speed(target: str, names: list[str], source: Source, label: str, load_timeout: float, inputs: dict[str, list] | None) -> list[dict]:
+    """A `speed` finding for each entry point (a function no other ported one calls) whose
+    original does less work per call than CROSSINGS crossings of the bridge; an informational
+    one for a function that could not be timed. Each function is timed by its own request, so a
+    call that hangs or crashes loses only that function."""
     from mojo_anything.record import Original, RecordFailed
 
-    original = Original(target, SPEED_TIMEOUT, load_timeout)
-    try:
-        status, answer = original.request(("speed", names, 50, 0, 0.05), SPEED_TIMEOUT)
-    except RecordFailed as e:
-        status, answer = "error", str(e)
-    finally:
-        original.close()
-    if status != "ok":
-        why = f"took longer than {SPEED_TIMEOUT:g}s on generated calls" if status == "timeout" else f"{status}: {answer}"
-        return [{"kind": "speed", "what": "not timed", "why": f"the work per call could not be estimated ({why})",
-                 "path": label, "line": 0, "function": None}]
+    called = set()  # functions the unit's other ported functions call: not entry points
+    for name in names:
+        node = source.functions.get(name)
+        if node is not None:
+            called |= {n.func.id for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id != name}
     out = []
     for name in names:
-        ns = answer.get(name)
+        if name in called:
+            continue
         line = source.functions[name].lineno if name in source.functions else 0
-        if ns is None:
+        calls = (inputs or {}).get(name)
+        where = (f"the {len(calls)} calls in --inputs" if calls else
+                 "small generated inputs (a few items per list, short strings; pass real calls with --inputs)")
+        original = Original(target, SPEED_TIMEOUT, load_timeout)
+        try:
+            status, answer = original.request(("speed", name, calls, SPEED_CALLS, 0, 0.05, CALL_LIMIT), SPEED_TIMEOUT)
+        except RecordFailed as e:
+            status, answer = "error", str(e)
+        finally:
+            original.close()
+        if status != "ok" or answer.get("error"):
+            why = f"took longer than {SPEED_TIMEOUT:g}s" if status == "timeout" else f"{status}: {answer if status != 'ok' else answer['error']}"
             out.append({"kind": "speed", "what": "not timed", "path": label, "line": line, "function": name,
-                        "why": "no generated call returned, so the work per call was not estimated"})
-        elif ns < TOO_LITTLE_NS:
-            out.append({"kind": "speed", "what": "little work per call", "path": label, "line": line, "function": name,
-                        "why": f"the original takes about {ns:.0f} ns per call on generated inputs, and crossing the bridge "
-                               f"alone costs about {BRIDGE_NS} ns: ported alone it is unlikely to be faster. Port it "
-                               "together with its caller (the loop that calls it), or pass the work in batches"})
+                        "why": f"the work per call was not estimated ({why})"})
+        elif "enough" in answer:
+            continue  # a call ran over the limit: work enough per call
+        elif answer["ns"] is None:
+            out.append({"kind": "speed", "what": "not timed", "path": label, "line": line, "function": name,
+                        "why": f"none of the {answer['calls']} calls on {where} returned, so the work per call was not estimated"})
+        else:
+            crossing = BRIDGE_NS + PER_ITEM_NS * answer["items"]
+            if answer["ns"] < CROSSINGS * crossing:
+                out.append({"kind": "speed", "what": "little work per call", "path": label, "line": line, "function": name,
+                            "why": f"the original takes about {answer['ns']:.0f} ns per call on {where}, and crossing the "
+                                   f"bridge costs about {crossing:.0f} ns ({BRIDGE_NS} ns, plus about {PER_ITEM_NS} ns per list "
+                                   f"item at the boundary): ported alone it is unlikely to be much faster. Port it together "
+                                   "with the loop that calls it, or check with real input sizes"})
     return out
 
 
@@ -682,8 +703,27 @@ def rank(reports: list[dict]) -> list[dict]:
     with too little work per call to gain, packages and risks."""
     def key(r):
         count = {k: sum(1 for f in r["findings"] if f["kind"] == k) for k in KINDS}
-        return (VERDICTS.index(r["verdict"]), count["blocks"], count["python"], count["speed"], count["package"], count["risk"], r["unit"])
+        slow = sum(1 for f in r["findings"] if f["kind"] == "speed" and f["what"] == "little work per call")
+        return (VERDICTS.index(r["verdict"]), count["blocks"], count["python"], slow, count["package"], count["risk"], r["unit"])
     return sorted(reports, key=key)
+
+
+def read_inputs(path: Path) -> dict[str, list]:
+    """Calls from a file in record's --inputs format, by function: [args, kwargs] encoded."""
+    out: dict[str, list] = {}
+    try:
+        lines = path.read_text("utf-8").splitlines()
+    except OSError as e:
+        raise AnalyzeFailed(f"cannot read {path}: {e}") from None
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            call = json.loads(line)
+            out.setdefault(call["fn"], []).append([call.get("args", []), call.get("kwargs", {})])
+        except (ValueError, KeyError, TypeError):
+            raise AnalyzeFailed(f"{path}:{number}: not a call ({{\"fn\": ..., \"args\": [...], \"kwargs\": {{...}}}})") from None
+    return out
 
 
 def expand(targets: list[str]) -> list[str]:
@@ -728,21 +768,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="the reports as JSON, best first")
     parser.add_argument("--version", help="judge for this Mojo version (default: the installed one)")
     parser.add_argument("--load-timeout", type=float, default=60.0)
-    parser.add_argument("--no-speed", action="store_true",
-                        help="do not run the functions to estimate their work per call (they run on generated inputs, as record runs them)")
+    parser.add_argument("--speed", action="store_true",
+                        help="also run each function to port, to estimate its work per call: it runs the original's code, as record does")
+    parser.add_argument("--inputs", type=Path, help="with --speed: time these calls (record's --inputs format) instead of generated ones")
     args = parser.parse_args(argv)
     try:
         matrix, note = load_matrix(args.version)
         targets = expand(args.targets)
         if args.functions and len(targets) != 1:
             raise AnalyzeFailed("--fn names functions of one unit: give one file or module")
+        if args.inputs and not args.speed:
+            raise AnalyzeFailed("--inputs gives the calls --speed times: pass --speed too")
+        inputs = read_inputs(args.inputs) if args.inputs else None
     except (AnalyzeFailed, capabilities.CapabilityError) as e:
         print(f"analyze failed: {e}", file=sys.stderr)
         return 2
     reports, failed = [], []
     for target in targets:  # one target that cannot be judged does not lose the others' verdicts
         try:
-            reports.append(analyze_unit(target, args.functions, matrix=matrix, load_timeout=args.load_timeout, speed=not args.no_speed))
+            reports.append(analyze_unit(target, args.functions, matrix=matrix, load_timeout=args.load_timeout, speed=args.speed, inputs=inputs))
         except AnalyzeFailed as e:
             failed.append(f"{target}: {e}")
     reports = rank(reports)
