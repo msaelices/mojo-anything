@@ -7,23 +7,27 @@ whole loop. Folders:
 | --- | --- |
 | `original/` | `colorsys.py` as CPython ships it (PSF license, see `NOTICE.md`) |
 | `port/` | `port.mojo` (the port), `test_colorsys.mojo` (its tests), and what bridge generates |
-| `recording/` | 1200 recorded cases and `gate.json`, the baseline of the pass below |
+| `recording/` | 1208 recorded cases and `gate.json`, the baseline of the pass below |
+| `inputs.jsonl` | 8 calls added to the generated ones (`record --inputs`): results that stay ints, and ints a `Float64` cannot hold |
 
 ## The verdict
 
 ```
-gate: PASS [held-out seed 2560029010; exception messages not compared; no gate.json yet: nothing to ratchet against; this pass sets it]
+gate: PASS [held-out seed 1512284759; --recording-changed: the recording is not checked against the last pass's; exception messages not compared]
 ```
 
-- **Every recorded case matches exactly**: 1200 of 1200, **no float tolerance**. diff compares
+(`--recording-changed` because the review added `inputs.jsonl` and the unit was recorded again;
+the next run, against this baseline, needs no flag.)
+
+- **Every recorded case matches exactly**: 1208 of 1208, **no float tolerance**. diff compares
   floats exactly and by type: `1` and `1.0` differ, `-0.0` and `0.0` differ, NaN matches NaN.
-- **Held-out inputs**: 300 fresh and 1173 near-recorded calls match; `fuzz` with 500 inputs
+- **Held-out inputs**: 300 fresh and 1181 near-recorded calls match; `fuzz` with 500 inputs
   per function (3000) found no difference.
 - **No loosening** other than what record does by default: exception *types* are compared, not
   their messages (`ZeroDivisionError` matches whether Python said "division by zero" or "float
   division by zero"). Recording with `--messages` would need the port to track which operand of
   each division was an int.
-- No known differences, no calls into Python to declare, no literal escapes; 6 tests, 25
+- No known differences, no calls into Python to declare, no literal escapes; 6 tests, 26
   assertions.
 
 To run it again (from the repo root):
@@ -36,7 +40,9 @@ pixi run python -m mojo_anything.gate demo/colorsys/recording demo/colorsys/port
 ## The port
 
 colorsys has no type hints, and its callers pass ints and floats alike. Three things in it are
-not plain float arithmetic, and the recording holds all three:
+not plain float arithmetic, and the recording has cases that only a port handling each gets
+right (`inputs.jsonl` adds the ones generation did not reach: without the exact-int path below, 4
+recorded cases differ):
 
 1. **Results that are an argument, as it was.** `rgb_to_hsv` returns the largest argument as
    `v`, `hsv_to_rgb` returns `v`, and both `hsv_to_rgb` and `hls_to_rgb` return their argument
@@ -59,6 +65,23 @@ PythonObject]`), declared by the signatures, and the work runs on `Float64`:
 Python's `%` on floats, `int()` of a float and its `OverflowError`/`ValueError`, and the
 division by zero Python raises are written out (`_mod1`, the end of `hsv_to_rgb`, `_div`).
 
+### Its domain
+
+The port matches the original on ints (bools included) and floats whose values a `Float64` can
+hold, that is ints below 2**1024 in size: the review compared 85,000 boundary combinations and
+30,000 random inputs per function and found no difference there. Outside it, the port differs:
+
+- **ints of 2**1024 and more**: every function converts its arguments to `Float64` first, which
+  fails, where the original uses some only as ints (`rgb_to_hsv(2**1100, 0, 0)` works in
+  Python); and an error Python raises inside the port's `PythonObject` arithmetic reaches the
+  caller as `PortError`, not its own class (#48);
+- **other types**: `Fraction`, `Decimal`, complex numbers, strings where Python ignores the
+  argument. The parameters are `PythonObject`, so nothing refuses them: some give a result
+  where Python raises, some a float where Python keeps a `Fraction`.
+
+Neither occurs in the recording or in what `fuzz` draws (ints and floats), so `gate` does not see
+them. A caller passing such values keeps the original.
+
 ## Bench
 
 `bench`, bridge included, one pinned CPU, the 200 recorded calls of each function:
@@ -74,8 +97,9 @@ division by zero Python raises are written out (`_mod1`, the end of `hsv_to_rgb`
 
 **The port is slower.** Each original call does a few hundred nanoseconds of work, less than
 one crossing of the bridge costs (converting three `PythonObject`s in and a tuple out, through
-the shim). bench says so for every function: "port it together with its caller, or pass the
-work in batches". colorsys is the right first port for checking the loop (rust-anything used it
+the shim). For each function it finds slower, bench says so: "port it together with its caller,
+or pass the work in batches" (one run of the review timed `rgb_to_hls` as "same", within the
+margin). colorsys is the right first port for checking the loop (rust-anything used it
 too), and the wrong one for speed: a function worth porting for speed does much more work per
 call than it takes to cross the bridge.
 
@@ -87,4 +111,5 @@ call than it takes to cross the bridge.
 | **Tuples of mixed results.** bridge converted `Tuple[T, ...]` only of `Int`, `Float64`, `Bool`, `String`; a Mojo `Tuple` does not convert to a Python tuple, and `Python.tuple(...)` is an undeclared call. | Fixed: `Tuple[..., PythonObject, ...]` is a bridge type now, so a result that is sometimes the caller's int comes back as it was. |
 | **`std.math` has no `fmod`** in Mojo 1.2, and `Int(py=...)` truncates a float instead of refusing it. | Written around in the port (an exact `x - trunc(x)`, and `bit_length`). |
 | **`analyze` flags `/` as `int-division` everywhere**, also in code that only divides floats. | Known limit (docs/analyze.md: the scan reads code, not types). |
-| **Tiny functions do not gain.** | Reported by bench as designed; nothing to fix. |
+| **Tiny functions do not gain**, and only bench said so, at the end. | Issue #46: analyze now warns before porting (PR #47). |
+| **A Python exception raised inside the port's `PythonObject` code loses its class** (`PortError`). | Issue #48. |

@@ -70,9 +70,11 @@ def test_results_that_stay_ints() raises:
 
 
 def test_ints_beyond_float_precision_are_exact() raises:
-    var big = PythonObject(2) ** PythonObject(60)
+    # 2**53 + 1 has no Float64: a port computing on floats alone gets s = 1.0 here.
+    var big = PythonObject(2) ** PythonObject(53) + PythonObject(1)
     var hsv = rgb_to_hsv(1, big, 3)
     assert_equal(Float64(py=hsv[0]), 0.3333333333333333)
+    assert_equal(Float64(py=hsv[1]), 0.9999999999999999)
     assert_true(Bool(hsv[2] == big))
 
 

@@ -1,12 +1,12 @@
 {
-  "assertions": 25,
-  "extension_sha256": "4f9fef4b7c03267901f5a00099f4d85351791355ec9bc868986b3808879fef5b",
+  "assertions": 26,
+  "extension_sha256": "d6d80d27c3c28440af0980a98ae928b1f3654ea4bf81047ee821686ba68ebb2c",
   "known_diffs": 0,
   "recording": {
     "appended": 0,
     "appended_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "recorded": 1200,
-    "recorded_sha256": "33224bc466c590cfcee62cab115d0afb0c223854294207a402a9190d4cfda9a4"
+    "recorded": 1208,
+    "recorded_sha256": "d68102e11287d7f53efff753828cafa9c302fa77ab090a1117f72c74bf4a11f0"
   },
   "tests": 6
 }

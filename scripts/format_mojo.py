@@ -4,6 +4,7 @@ Bindings bridge generates (`_mojo_<module>.mojo` next to a `bridge.json`) are le
 check requires them byte for byte as bridge writes them, and gate formats only a port's own files.
 """
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -11,9 +12,21 @@ from pathlib import Path
 files = subprocess.run(
     ["git", "ls-files", "-z", "*.mojo"], check=True, capture_output=True, text=True
 ).stdout.split("\0")
-files = [
-    f for f in files
-    if f and not (Path(f).name.startswith("_mojo_") and (Path(f).parent / "bridge.json").exists())
-]
+
+
+
+def generated(path: Path) -> bool:
+    """Whether bridge wrote this file: `_mojo_<module>.mojo`, the module named in bridge.json."""
+    spec = path.parent / "bridge.json"
+    if not spec.exists():
+        return False
+    try:
+        module = json.loads(spec.read_text("utf-8"))["module"]
+    except (OSError, ValueError, KeyError):
+        return False
+    return path.name == f"_mojo_{module}.mojo"
+
+
+files = [f for f in files if f and not generated(Path(f))]
 if files:
     sys.exit(subprocess.run(["mojo", "format", "--quiet", *files]).returncode)

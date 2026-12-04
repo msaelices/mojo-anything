@@ -1,7 +1,7 @@
 {
   "compiler_warnings": [],
   "extension": "_mojo_colorsys.so",
-  "extension_sha256": "4f9fef4b7c03267901f5a00099f4d85351791355ec9bc868986b3808879fef5b",
+  "extension_sha256": "d6d80d27c3c28440af0980a98ae928b1f3654ea4bf81047ee821686ba68ebb2c",
   "mojo": "Mojo 1.2.0 (2016d0cd)",
   "python_calls": [],
   "sources": {
@@ -9,7 +9,7 @@
     "bridge.json": "58dd61e6188f0b943a3801e552c871edddd578c845626bf1a5de21f89e20dd65",
     "colorsys_port.py": "be2ea0a38658d8b74a1815464b8fb048256028d9a4c395d57736a5d304429714",
     "port.mojo": "780ce7b36cdcff90e7dce0d50d47f4b652e3321c15a5195a4556af785f9d741a",
-    "test_colorsys.mojo": "bd0bbc0e773db00de7863738a401aeeffc6b2beb0a666966c17921cf40613cac"
+    "test_colorsys.mojo": "ecdb4e7d2eb542d605d10a80e0a89b83128338dd0d6cb63033fbd88ac307dcc9"
   },
   "warnings": []
 }
