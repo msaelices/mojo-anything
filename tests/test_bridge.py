@@ -410,3 +410,21 @@ def test_a_helper_file_calling_a_declared_function_is_a_call(tmp_path):
 def test_a_declared_function_with_a_signature_over_several_lines_is_declared(tmp_path):
     port = "def f(\n    a: PythonObject,\n    b: Int,\n) raises -> Int:\n    var t: PythonObject = a.upper()\n    return Int(py=t) + b\n"
     assert _calls(tmp_path, port) == []
+
+
+def test_a_declared_function_reached_as_an_attribute_of_the_port_is_a_call(tmp_path):
+    helper = "import port\n\n\ndef h(n: Int) raises -> Int:\n    return port.f(n, 0)\n"
+    assert _calls(tmp_path, DECLARED, helper=helper) == ["helper.mojo:5: f"]
+
+
+def test_the_ports_own_tests_may_call_a_declared_function(tmp_path):
+    tests = "from port import f\n\n\ndef test_f() raises:\n    _ = f(PythonObject(1), 2)\n"
+    assert _calls(tmp_path, DECLARED, test_port=tests) == []
+    # The other ways into Python are still listed in tests.
+    assert _calls(tmp_path, DECLARED, test_port='from std.python import Python\n\n\ndef test_f() raises:\n    _ = Python.import_module("os")\n') == [
+        "test_port.mojo:1: from std.python import", "test_port.mojo:5: Python.import_module"]
+
+
+def test_an_overloaded_bridged_function_is_refused():
+    with pytest.raises(bridge.BridgeFailed, match="defines f more than once"):
+        bridge.parse_port(DECLARED + "def f(a: Int, b: Int) raises -> Int:\n    return a + b\n")

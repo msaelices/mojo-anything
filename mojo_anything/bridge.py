@@ -258,6 +258,10 @@ def parse_port(text: str) -> dict[str, dict]:
             convention, rest = (words[0], words[1]) if len(words) == 2 and words[0] in ("mut", "var", "imm", "read", "ref", "out") else ("", part)
             pname, _, ptype = rest.partition(":")
             params.append((pname.strip(), convention == "mut", ptype.split("=")[0].strip()))
+        if head.group(1) in found:
+            # Overloads: the bindings call one by its arguments' types, and which Python each
+            # declares would hang on that choice (#42).
+            raise BridgeFailed(f"{PORT_FILE} defines {head.group(1)} more than once: give each overload its own name")
         found[head.group(1)] = {"params": params, "returns": returns, "parametric": bool(head.group(2))}
     return found
 
@@ -536,9 +540,12 @@ def _python_objects(rel: str, code: str, declared: set[str], own: bool) -> list[
     (a call, a reference, a call split over lines), in port.mojo and in helper files alike."""
     lines = code.splitlines()
     hits = []
-    uses = [(name, re.compile(rf"(?<![\w.])(?<!def ){name}\b")) for name in sorted(declared)]
+    # After a dot too (`port.f` from a helper): a method of the same name is reported as well,
+    # which this check prefers to missing a call. The tests gate runs call what they test.
+    tests = Path(rel).name.startswith("test_")
+    uses = [] if tests else [(name, re.compile(rf"(?<!\w)(?<!def ){name}\b")) for name in sorted(declared)]
     for name, first, last, signature in _regions(code):
-        covered = own and name in declared
+        covered = (own and name in declared) or tests  # tests build the values they pass
         if covered and _declares(signature)[1]:
             hits.append(f"{rel}:{first}: PythonObject")  # in a default: the types declare only themselves
         for number in range(first, min(last, len(lines)) + 1):
