@@ -75,7 +75,7 @@ Planned; directories marked *(planned)* do not exist yet.
 | `tests/` | Tests for the tooling (pytest) |
 | `smoke/` | Toolchain smoke tests |
 | `scripts/` | Repo maintenance scripts (`format_mojo.py`) |
-| `demo/` *(planned)* | Real ports, kept with their recordings (first: CPython's `colorsys`) |
+| `demo/` | Real ports, kept with their recordings: CPython's `colorsys` (`demo/colorsys/README.md`) |
 | `docs/` | Agent setup, the recording format, `record`, `bridge`, `diff`, `fuzz`, `bench`, `gate`, `selftest`, the capability matrix, `analyze`, lessons from rust-anything; later guides |
 | `DECISIONS.md` | Decisions taken and why |
 | `AGENTS.md`, `REVIEW.md` | Guidance for coding agents, and how to review a pull request |

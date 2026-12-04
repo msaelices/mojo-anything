@@ -1124,6 +1124,25 @@
       ]
     },
     {
+      "id": "fp-contract",
+      "python": "`a * b + c` on floats",
+      "status": "trap",
+      "note": "`mojo build` and `mojo run` fuse it into one FMA by default (`--fp-mode contract=fast`): one rounding where Python rounds twice, so results differ in the last digit. bridge and gate build ports with `--fp-mode contract=off`; pass it to any other build or run of code that must match Python.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var r = Float64(atof(\"0.0\"))",
+            "    var g = Float64(atof(\"-0.5\"))",
+            "    var b = Float64(atof(\"2.5\"))",
+            "    print(0.30 * r + 0.59 * g + 0.11 * b)  # Python: -0.019999999999999962"
+          ],
+          "builds": true,
+          "stdout": "-0.019999999999999983"
+        }
+      ]
+    },
+    {
       "id": "round",
       "python": "`round`",
       "status": "trap",

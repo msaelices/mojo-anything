@@ -122,6 +122,8 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
   out-of-range index or slice bound crashes the process instead of raising or clamping; `assert`
   does not stop; `round` and `floor` return floats; `sort` is unstable unless
   `sort[stable=True]`; `for ... else` over `range` never runs its `else`.
+  `a * b + c` on floats is fused into one FMA (another last digit) unless built with
+  `--fp-mode contract=off`, which bridge and gate use; use it for your own `mojo run` too.
 - Raise Python's exception by name: `raise Error("ValueError: message")` becomes
   `ValueError("message")` in Python.
 - Port the logic, not the answers: never paste recorded results into the code (gate refuses
@@ -135,7 +137,7 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
 - Write tests for the port: `ports/<unit>/test_<unit>.mojo`, functions `def test_...()` using
   `assert_equal`, `assert_true`... from `std.testing`, ending with
   `def main() raises: TestSuite.discover_tests[__functions_in_module()]().run()`. Run them with
-  `pixi run --manifest-path <checkout>/pixi.toml mojo run ports/<unit>/test_<unit>.mojo`, or let
+  `pixi run --manifest-path <checkout>/pixi.toml mojo run --fp-mode contract=off -I ports/<unit> ports/<unit>/test_<unit>.mojo`, or let
   gate run them.
 - Format: `pixi run --manifest-path <checkout>/pixi.toml mojo format ports/<unit>`. gate refuses
   unformatted code and any compiler warning.

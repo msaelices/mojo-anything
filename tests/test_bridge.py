@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from mojo_anything import bridge
+from mojo_anything import bridge, mojo_types
 from mojo_anything.bridge import BridgeFailed
 from mojo_anything.bridge_runtime import PortCannotTake, PortError, exception_for
 
@@ -441,3 +441,27 @@ def test_port_code_that_reaches_a_test_file_is_listed(tmp_path):
 def test_a_quote_inside_a_backtick_name_hides_nothing(tmp_path):
     port = "def g(s: String) raises -> String:\n    var `q'` = String(py=PythonObject(s).upper())\n    return `q'` + \"!\"\n"
     assert _calls(tmp_path, port) == ["port.mojo:2: PythonObject"]
+
+
+def test_ports_build_without_fusing_float_operations(ported, monkeypatch):
+    """Python rounds a*b + c twice; mojo build fuses it into one FMA unless told not to."""
+    out = ported[0]
+    seen = []
+
+    def record(args, **kwargs):
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "stopped by the test")
+
+    monkeypatch.setattr(bridge.subprocess, "run", record)
+    with pytest.raises(bridge.BridgeFailed):
+        bridge.build(out)
+    assert seen and all(list(bridge.FP_MODE) == a[2:4] for a in seen if a[1] == "build"), seen
+
+
+def test_a_tuple_may_hold_python_objects():
+    """A result that is sometimes the caller's own value (an int or a float) comes back as it was."""
+    t = mojo_types.parse("Tuple[Float64, PythonObject]")
+    assert str(t) == "Tuple[Float64, PythonObject]"
+    assert mojo_types.to_python(t, "r") == "Python.tuple(PythonObject(r[0]), r[1])"
+    with pytest.raises(mojo_types.UnsupportedType):
+        mojo_types.parse("List[PythonObject]")

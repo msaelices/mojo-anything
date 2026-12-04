@@ -1,7 +1,9 @@
 """The Mojo types `bridge` converts at the boundary, and the code that converts them.
 
 A type is written as in Mojo: `Int`, `Float64`, `Bool`, `String`, `PythonObject`, `NoneType`
-(returns only), `List[T]`, `Optional[T]` and `Tuple[T, ...]` with `T` one of the first four.
+(returns only), `List[T]` and `Optional[T]` with `T` one of the first four, and `Tuple[T, ...]`
+with `T` one of the first four or `PythonObject` (a result that is sometimes the caller's own
+value, an int or a float, comes back as it was).
 Anything else is refused with the list of what is supported.
 
 Conversion is strict: a value is converted only when its Python type is exactly the one the
@@ -15,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 SCALARS = {"Int": int, "Float64": float, "Bool": bool, "String": str}
-SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), and List[T], Optional[T], Tuple[T, ...] of Int, Float64, Bool or String"
+SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[T] and Optional[T] of Int, Float64, Bool or String, and Tuple[T, ...] of those or PythonObject"
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
 
 
@@ -50,7 +52,7 @@ def parse(text: str) -> MojoType:
     args = tuple(parse(part) for part in split_top_level(inner))
     if name in ("List", "Optional") and len(args) == 1 and args[0].name in SCALARS:
         return MojoType(name, args)
-    if name == "Tuple" and args and all(a.name in SCALARS for a in args):
+    if name == "Tuple" and args and all(a.name in SCALARS or a.name == "PythonObject" for a in args):
         return MojoType(name, args)
     raise UnsupportedType(f"bridge cannot convert {text!r}; it converts {SUPPORTED}")
 

@@ -5,3 +5,4 @@ __mojocache__/
 *.dylib
 .pytest_cache/
 .hypothesis/
+.mojo-anything.lock
