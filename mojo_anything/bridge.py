@@ -206,6 +206,11 @@ def _code_only(text: str) -> str:
             j = n if j < 0 else j
             out.append(" " * (j - i))
             i = j
+        elif ch == "`":  # a backtick name is code: a quote inside it opens no string
+            j = text.find("`", i + 1)
+            j = n if j < 0 or "\n" in text[i:j] else j + 1
+            out.append(text[i:j])
+            i = j
         elif ch in "\"'":
             quote = text[i : i + 3] if text[i : i + 3] in ('"""', "'''") else ch
             j = i + len(quote)
@@ -227,8 +232,9 @@ def _code_only(text: str) -> str:
 _DEF = re.compile(r"def\s+(\w+)\s*(\[[^\]]*\])?\s*\(", re.DOTALL)
 
 
-def parse_port(text: str) -> dict[str, dict]:
-    """Top-level function signatures of port.mojo: name -> params [(name, mut, type)], returns."""
+def parse_port(text: str, bridged: set[str] | None = None) -> dict[str, dict]:
+    """Top-level function signatures of port.mojo: name -> params [(name, mut, type)], returns.
+    A function of `bridged` defined more than once is refused."""
     code = _code_only(text)
     found = {}
     for match in re.finditer(r"(?m)^def\s", code):
@@ -258,6 +264,10 @@ def parse_port(text: str) -> dict[str, dict]:
             convention, rest = (words[0], words[1]) if len(words) == 2 and words[0] in ("mut", "var", "imm", "read", "ref", "out") else ("", part)
             pname, _, ptype = rest.partition(":")
             params.append((pname.strip(), convention == "mut", ptype.split("=")[0].strip()))
+        if head.group(1) in found and head.group(1) in (bridged or ()):
+            # Overloads: the bindings call one by its arguments' types, and which Python each
+            # declares would hang on that choice (#42).
+            raise BridgeFailed(f"{PORT_FILE} defines {head.group(1)} more than once: give each overload its own name")
         found[head.group(1)] = {"params": params, "returns": returns, "parametric": bool(head.group(2))}
     return found
 
@@ -410,7 +420,7 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
     """The generated files' contents, from bridge.json and port.mojo; plus warnings."""
     spec = json.loads((out / BRIDGE_FILE).read_text("utf-8"))
     _check_spec(spec)
-    port = parse_port((out / PORT_FILE).read_text("utf-8"))
+    port = parse_port((out / PORT_FILE).read_text("utf-8"), set(spec["functions"]))
     typed, warnings = _check_signatures(spec, port)
     files = {
         f"{ext_name(spec['module'])}.mojo": bindings(spec["module"], typed),
@@ -459,9 +469,116 @@ def sources(out: Path, extension: str | None = None) -> dict[str, str]:
     return {str(p.relative_to(out)): _sha256(p) for p in files}
 
 
+# Imports from std.python: PYTHON_CALLS judges them (only `import PythonObject` is free), so
+# naming the type there is not a value of Python.
+PYTHON_IMPORT = re.compile(r"^\s*(?:from\s+std\.python\b|import\s+std\.python\b)")
+
+
+def _regions(code: str) -> list[tuple[str | None, int, int, str]]:
+    """The top-level blocks of Mojo code (comments and strings blanked): (function name or
+    None, first line, last line, parameter text) for each `def`, None for everything else. A
+    signature may span lines (`mojo format` puts a long one's `) -> T:` at column 0), so a
+    function's block starts looking for its end after the colon that ends its signature."""
+    starts = [0] + [i + 1 for i, ch in enumerate(code) if ch == "\n"]
+    line_of = lambda offset: code.count("\n", 0, offset) + 1  # noqa: E731
+    out, pos, n = [], 0, len(code)
+    other_from = 0  # start of a pending non-function block
+    while pos < n:
+        head = _DEF.match(code, pos) if (pos == 0 or code[pos - 1] == "\n") else None
+        if head is None:
+            # Next column-0 line.
+            nxt = code.find("\n", pos)
+            pos = n if nxt < 0 else nxt + 1
+            continue
+        if other_from < pos:
+            out.append((None, line_of(other_from), line_of(pos - 1), ""))
+        depth, i = 1, head.end()
+        while i < n and depth:
+            depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(code[i], 0)
+            i += 1
+        params = code[head.end() : i - 1]
+        depth = 0
+        while i < n and not (code[i] == ":" and depth == 0):
+            depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(code[i], 0)
+            i += 1
+        returns = code[code.find("->", head.end(), i) + 2 : i] if "->" in code[head.end() : i] else ""
+        # The body: to the next line that starts at column 0 with code.
+        end = i
+        while True:
+            nxt = code.find("\n", end)
+            if nxt < 0:
+                end = n
+                break
+            end = nxt + 1
+            if end < n and not code[end].isspace():
+                break
+        out.append((head.group(1), line_of(pos), line_of(max(pos, end - 1)), params + " -> " + returns))
+        pos = other_from = end
+    if other_from < n:
+        out.append((None, line_of(other_from), line_of(n - 1), ""))
+    return out
+
+
+def _declares(signature: str) -> tuple[bool, bool]:
+    """Whether a signature's parameter or result *types* name PythonObject, and whether some
+    other part of it (a default value) does."""
+    params, _, returns = signature.rpartition(" -> ")
+    in_types = "PythonObject" in returns
+    elsewhere = False
+    for part in mojo_types.split_top_level(" ".join(params.split())):
+        name_type, _, default = part.partition("=")
+        _, _, ptype = name_type.partition(":")
+        in_types |= bool(re.search(r"\bPythonObject\b", ptype))
+        elsewhere |= bool(re.search(r"\bPythonObject\b", default))
+    return in_types, elsewhere
+
+
+def _declared_functions(code: str, bridged: set[str]) -> set[str]:
+    """Bridged functions of port.mojo whose parameter or result types name PythonObject."""
+    return {name for name, _, _, signature in _regions(code) if name in bridged and _declares(signature)[0]}
+
+
+def _python_objects(rel: str, code: str, declared: set[str], own: bool) -> list[str]:
+    """Values of Python the port makes itself (#42). A PythonObject parameter or result type of
+    a bridged function declares the Python its body runs. Anything else is a call no type
+    declares: a PythonObject outside those types (built from a Mojo value, in a default, a
+    helper, at module level), and any use of a declared function's name from undeclared code
+    (a call, a reference, a call split over lines), in port.mojo and in helper files alike."""
+    lines = code.splitlines()
+    hits = []
+    # After a dot too (`port.f` from a helper): a method of the same name is reported as well,
+    # which this check prefers to missing a call. The tests gate runs call what they test.
+    tests = Path(rel).name.startswith("test_")
+    uses = [] if tests else [(name, re.compile(rf"(?<!\w)(?<!def ){name}\b")) for name in sorted(declared)]
+    for name, first, last, signature in _regions(code):
+        covered = (own and name in declared) or tests  # tests build the values they pass
+        if covered and _declares(signature)[1]:
+            hits.append(f"{rel}:{first}: PythonObject")  # in a default: the types declare only themselves
+        for number in range(first, min(last, len(lines)) + 1):
+            line = lines[number - 1]
+            if PYTHON_IMPORT.match(line):
+                continue
+            if not covered and re.search(r"\bPythonObject\b", line):
+                hits.append(f"{rel}:{number}: PythonObject")
+            if not covered:
+                hits += [f"{rel}:{number}: {callee}" for callee, use in uses if use.search(line)]
+    return hits
+
+
 def python_calls(out: Path, generated: set[str]) -> list[str]:
     """Places in the port's own Mojo code that call Python directly (`Python.import_module`,
-    `Python.evaluate`, ...): calls back into Python no type declares. `gate` refuses them."""
+    `Python.evaluate`, a `PythonObject` it builds, ...): calls back into Python no type
+    declares. `gate` refuses them."""
+    try:
+        bridged = set(json.loads((Path(out) / BRIDGE_FILE).read_text("utf-8")).get("functions", {}))
+    except (OSError, ValueError, AttributeError):
+        bridged = set()
+    try:
+        declared = _declared_functions(_code_only((Path(out) / PORT_FILE).read_text("utf-8")), bridged)
+    except OSError:
+        declared = set()
+    # The tests are spared the PythonObject rules, so the port's own code may not reach them.
+    test_modules = sorted({p.stem for p in Path(out).rglob("test_*.mojo")})
     hits = []
     for path in sorted(p for p in Path(out).rglob("*") if p.is_file()):
         rel = str(path.relative_to(out))
@@ -476,6 +593,10 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
         for number, line in enumerate(code.splitlines(), start=1):
             for match in PYTHON_CALLS.finditer(line.strip()):
                 hits.append(f"{rel}:{number}: {' '.join(match.group(0).split())}")
+        hits += _python_objects(rel, code, declared, own=rel == PORT_FILE)
+        if not Path(rel).name.startswith("test_"):
+            for number, line in enumerate(code.splitlines(), start=1):
+                hits += [f"{rel}:{number}: {m}" for m in test_modules if re.search(rf"(?<!\w){m}\b", line)]
     return hits
 
 

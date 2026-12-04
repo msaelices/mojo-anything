@@ -350,3 +350,94 @@ def test_cli_new_and_build(tmp_path):
         run = subprocess.run([sys.executable, "-m", "mojo_anything.bridge", *args], cwd=root, capture_output=True, text=True)
         assert run.returncode == 0, run.stderr
     assert json.loads((out / "bridge.json").read_text())["unit"] == "textkit.py"
+
+
+def test_a_python_object_the_port_builds_itself_is_a_call(tmp_path):
+    """#42: only a PythonObject parameter or result of a bridged function declares Python."""
+    (tmp_path / "bridge.json").write_text(json.dumps({"functions": {"f": {}, "g": {}, "h": {}}}))
+    (tmp_path / "port.mojo").write_text(
+        "from std.python import PythonObject\n"
+        "\n"
+        "comptime TABLE = PythonObject\n"  # module level
+        "\n"
+        "\n"
+        "def f(x: PythonObject) raises -> Int:\n"  # declared: its body may use Python
+        "    return Int(py=PythonObject(x).bit_length())\n"
+        "\n"
+        "\n"
+        "def g(x: Int) raises -> Int:\n"  # nothing crosses as PythonObject
+        "    return Int(py=PythonObject(x).bit_length())\n"
+        "\n"
+        "\n"
+        "def h(x: Int) raises -> Int:\n"  # reaches Python through a declared function
+        "    return f(x)\n"
+        "\n"
+        "\n"
+        "def helper(x: PythonObject) -> PythonObject:\n"  # not bridged: declares nothing
+        "    return x\n"
+    )
+    hits = bridge.python_calls(tmp_path, set())
+    assert hits == ["port.mojo:3: PythonObject", "port.mojo:11: PythonObject", "port.mojo:15: f",
+                    "port.mojo:18: PythonObject"], hits
+
+
+def _calls(tmp_path, port: str, bridged=("f", "g"), **helpers) -> list[str]:
+    (tmp_path / "bridge.json").write_text(json.dumps({"functions": {n: {} for n in bridged}}))
+    (tmp_path / "port.mojo").write_text(port)
+    for name, text in helpers.items():
+        (tmp_path / f"{name}.mojo").write_text(text)
+    return bridge.python_calls(tmp_path, set())
+
+
+DECLARED = "def f(a: PythonObject, b: Int) raises -> Int:\n    return Int(py=a) + b\n\n\n"
+
+
+def test_a_python_object_in_a_default_does_not_declare_the_function(tmp_path):
+    port = "def g(s: String = String(PythonObject())) raises -> String:\n    return String(py=PythonObject(s).upper())\n"
+    assert _calls(tmp_path, port) == ["port.mojo:1: PythonObject", "port.mojo:2: PythonObject"]
+
+
+def test_a_declared_function_reached_by_reference_or_a_split_call_is_a_call(tmp_path):
+    assert _calls(tmp_path, DECLARED + "def g(n: Int) raises -> Int:\n    var h = f\n    return h(n, 0)\n") == ["port.mojo:6: f"]
+    assert _calls(tmp_path, DECLARED + "def g(n: Int) raises -> Int:\n    return (f\n        (n, 0))\n") == ["port.mojo:6: f"]
+
+
+def test_a_helper_file_calling_a_declared_function_is_a_call(tmp_path):
+    helper = "from port import f\n\n\ndef h(n: Int) raises -> Int:\n    return f(n, 0)\n"
+    assert _calls(tmp_path, DECLARED, helper=helper) == ["helper.mojo:1: f", "helper.mojo:5: f"]
+
+
+def test_a_declared_function_with_a_signature_over_several_lines_is_declared(tmp_path):
+    port = "def f(\n    a: PythonObject,\n    b: Int,\n) raises -> Int:\n    var t: PythonObject = a.upper()\n    return Int(py=t) + b\n"
+    assert _calls(tmp_path, port) == []
+
+
+def test_a_declared_function_reached_as_an_attribute_of_the_port_is_a_call(tmp_path):
+    helper = "import port\n\n\ndef h(n: Int) raises -> Int:\n    return port.f(n, 0)\n"
+    assert _calls(tmp_path, DECLARED, helper=helper) == ["helper.mojo:5: f"]
+
+
+def test_the_ports_own_tests_may_call_a_declared_function(tmp_path):
+    tests = "from port import f\n\n\ndef test_f() raises:\n    _ = f(PythonObject(1), 2)\n"
+    assert _calls(tmp_path, DECLARED, test_port=tests) == []
+    # The other ways into Python are still listed in tests.
+    assert _calls(tmp_path, DECLARED, test_port='from std.python import Python\n\n\ndef test_f() raises:\n    _ = Python.import_module("os")\n') == [
+        "test_port.mojo:1: from std.python import", "test_port.mojo:5: Python.import_module"]
+
+
+def test_an_overloaded_bridged_function_is_refused():
+    overloaded = DECLARED + "def f(a: Int, b: Int) raises -> Int:\n    return a + b\n"
+    with pytest.raises(bridge.BridgeFailed, match="defines f more than once"):
+        bridge.parse_port(overloaded, {"f"})
+    assert "f" in bridge.parse_port(overloaded, {"g"})  # an overloaded helper is fine
+
+
+def test_port_code_that_reaches_a_test_file_is_listed(tmp_path):
+    tests = "def up(s: String) raises -> String:\n    return String(py=PythonObject(s).upper())\n"
+    port = "import std.math, test_up\n\n\ndef g(s: String) raises -> String:\n    return test_up.up(s)\n"
+    assert _calls(tmp_path, port, test_up=tests) == ["port.mojo:1: test_up", "port.mojo:5: test_up"]
+
+
+def test_a_quote_inside_a_backtick_name_hides_nothing(tmp_path):
+    port = "def g(s: String) raises -> String:\n    var `q'` = String(py=PythonObject(s).upper())\n    return `q'` + \"!\"\n"
+    assert _calls(tmp_path, port) == ["port.mojo:2: PythonObject"]

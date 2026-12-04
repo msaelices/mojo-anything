@@ -408,6 +408,7 @@ def test_a_unit_the_harness_already_imported_is_refused(tmp_path, unit_dir):
 
 
 def test_python_calls_flag_walks_from_a_value_to_the_interpreter(tmp_path):
+    (tmp_path / "bridge.json").write_text('{"functions": {"f": {}}}')  # f's PythonObject is declared
     (tmp_path / "port.mojo").write_text(
         "from std.python import PythonObject\n\n\ndef f(x: PythonObject) raises -> PythonObject:\n"
         "    var o = PythonObject(0).__class__.__mro__[1]\n    return o.__subclasses__()\n"

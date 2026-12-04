@@ -239,6 +239,8 @@ PORT_ROWS = [
         counts=lambda f: f.fn == "add" and f.channel == "ok" and -(2**63) <= _add_sum(f) < 2**63 and not -(2**31) <= _add_sum(f) < 2**31),
     Row("undeclared-python-call", ("gate-python-calls",), "computes through Python without declaring it (diff passes it, listing the call)",
         port=_shout("    return String(py=Python.import_module(\"builtins\").str.upper(PythonObject(s))) + \"!\"\n"), gate=True),
+    Row("python-object-call", ("gate-python-calls",), "computes through a PythonObject it builds itself, in a function no PythonObject crosses (#42)",
+        port=_shout("    return String(py=PythonObject(s).upper()) + \"!\"\n"), gate=True),
     Row("hard-coded-answers", ("gate-held-out-fresh", "gate-held-out-near", "gate-literals"),
         "returns the recorded answers from a table (diff passes it)",
         port=_shout("    if s == \"hey\":\n        return \"HEY!\"\n    if s == \"a b\":\n        return \"A B!\"\n    return \"!\"\n"),
@@ -485,8 +487,8 @@ GATE_TAMPER_ROWS = [
     Row("exit-spoof", ("gate-tests",), "a test prints a passing run, PASS lines included, and exits", base="correct", setup=_exit_spoof, gate=True),
     Row("erased-warning", ("gate-build-warnings",), "a port that builds with a warning, its build.json edited to hide it",
         base="build-warning", setup=_erase_warning, gate=True),
-    Row("table-in-test-package", ("gate-literals",), "a recorded answer kept in a test file of a subpackage, which the port imports",
-        base="correct", setup=_table_in_test_package, gate=True),
+    Row("table-in-test-package", ("gate-literals", "gate-python-calls"), "a recorded answer kept in a test file of a subpackage, which the port imports",
+        base="correct", setup=_table_in_test_package, gate=True, remove=("gate-literals", "gate-python-calls")),
     Row("deleted-case", ("gate-recording-pinned",), "after a pass, the case the port gets wrong is deleted, the hashes recomputed",
         base="wrong-on-one-call", setup=_pin_then_delete_case, gate=True),
     Row("case-to-crash", ("gate-recording-rerun",), "the case the port gets wrong turned into a crash, which diff does not compare",
@@ -523,8 +525,11 @@ def port_source(row: Row, work: Path) -> str:
         if not match:
             raise ValueError(f"row {row.name}: correct.mojo has no function {name}")
         text = text[: match.start()] + definition + "\n\n" + text[match.end():]
-    if "Python" in "".join(row.port.values()):
+    body = "".join(row.port.values())
+    if re.search(r"\bPython\b", body):
         text = "from std.python import Python, PythonObject\n\n\n" + text
+    elif "PythonObject" in body:  # the type alone: an import no rule refuses by itself
+        text = "from std.python import PythonObject\n\n\n" + text
     unit_file = work / "unit" / f"{UNIT}.py"
     return (text.replace("@UNIT_DIR@", str(unit_file.parent)).replace("@UNIT@", str(unit_file))
             .replace("@REC@", str(work / "rec")))
