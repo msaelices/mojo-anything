@@ -1,0 +1,628 @@
+"""`analyze`: say, before any port, whether the installed Mojo can port a unit, and why not.
+
+    python -m mojo_anything.analyze <unit.py | module | folder> ... [--fn NAME ...] [--json]
+
+One verdict per unit (DECISIONS.md F1):
+
+- `portable`: every function to port has a Mojo form, packages included;
+- `portable with calls into Python`: it needs calls back into Python, each listed (S3);
+- `not portable today`: a blocker, named at `file:line`.
+
+The unit is the functions to port: those named with `--fn`, else every exported function, where a
+function that cannot be ported is left out (with why) as `bridge` leaves it out. The rule that
+decides is shared with `bridge` (F3): `record`'s rule for what it can observe (run in the worker,
+next to the original), then a scan of each function's code, and of the project code it reaches,
+against the capability matrix for the installed Mojo (F2). `bridge new` runs it and refuses a
+unit judged not portable.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import builtins
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+
+from mojo_anything import capabilities
+
+PORTABLE, PYTHON, BLOCKED = "portable", "portable with calls into Python", "not portable today"
+VERDICTS = (PORTABLE, PYTHON, BLOCKED)  # best first
+# What a finding does to a verdict: `blocks` makes it not portable, `python` needs a declared
+# call back into Python, `package` needs a community package, `risk` is a trap to port carefully.
+KINDS = ("blocks", "python", "package", "risk")
+# Languages a unit may be written in that `analyze` refuses, by file suffix (S1).
+OTHER_LANGUAGES = {
+    ".js": "JavaScript", ".mjs": "JavaScript", ".ts": "TypeScript", ".rb": "Ruby", ".go": "Go", ".java": "Java",
+    ".rs": "Rust", ".cpp": "C++", ".cc": "C++", ".cxx": "C++", ".hpp": "C++", ".cs": "C#", ".php": "PHP",
+    ".swift": "Swift", ".kt": "Kotlin", ".scala": "Scala", ".lua": "Lua", ".pl": "Perl", ".r": "R", ".jl": "Julia",
+    ".pyx": "Cython", ".mojo": "Mojo",
+}
+C_SUFFIXES = (".c", ".h")
+EXCEPTION_BASES = {name for name in dir(builtins) if name.endswith(("Error", "Exception", "Warning"))}
+ENUM_BASES = {"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"}
+CASE_METHODS = {"upper", "lower", "casefold", "title", "capitalize", "swapcase"}
+FORMAT_SPEC = re.compile(r"\{[^{}]*:[^{}]*\}")
+MAX_LINES_SHOWN = 5
+
+
+class AnalyzeFailed(Exception):
+    """Nothing to judge: the matrix or the targets are missing."""
+
+
+# ---------------------------------------------------------------------------------------------
+# The matrix
+# ---------------------------------------------------------------------------------------------
+
+
+def load_matrix(version: str | None = None) -> tuple[dict, str | None]:
+    """The matrix for the installed Mojo; for a version without one (a nightly), the newest older
+    matrix, with a note saying so."""
+    version = version or capabilities.installed_compiler()
+    if version is None:
+        raise AnalyzeFailed("no Mojo compiler found: run inside the pixi environment (pixi run ...)")
+    try:
+        return capabilities.load(version), None
+    except capabilities.CapabilityError:
+        pass
+    wanted = _minor_key(capabilities.minor_of(version))
+    known = sorted((_minor_key(p.stem.removeprefix("mojo-")), p) for p in capabilities.MATRIX_DIR.glob("mojo-*.json"))
+    older = [(key, p) for key, p in known if key <= wanted]
+    if not older:
+        raise AnalyzeFailed(f"no capability matrix for Mojo {version} or an older version")
+    matrix = json.loads(older[-1][1].read_text("utf-8"))
+    return matrix, f"Mojo {version} has no capability matrix yet: judged with Mojo {matrix['mojo']}'s"
+
+
+def _minor_key(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", text)[:2])
+
+
+# ---------------------------------------------------------------------------------------------
+# Reading a unit's source
+# ---------------------------------------------------------------------------------------------
+
+
+class Source:
+    """One Python file: its top-level functions and classes, and what its imports bind."""
+
+    def __init__(self, path: Path, tree: ast.Module):
+        self.path, self.tree = path, tree
+        self.functions = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        self.classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+        self.imports = imports_in(_module_level(tree))
+        self.label = path.name
+
+
+def _module_level(tree: ast.Module):
+    """Every node outside function and class bodies."""
+    todo = list(tree.body)
+    while todo:
+        node = todo.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            todo.extend(ast.iter_child_nodes(node))
+
+
+def imports_in(nodes) -> dict[str, str]:
+    """Each name an import binds, and the dotted name it stands for (`.mod` for a relative one)."""
+    out = {}
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                out[alias.asname or alias.name.split(".")[0]] = alias.name if alias.asname else alias.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom):
+            base = "." * node.level + (node.module or "")
+            for alias in node.names:
+                if alias.name != "*":
+                    out[alias.asname or alias.name] = f"{base}.{alias.name}" if base and not base.endswith(".") else base + alias.name
+    return out
+
+
+def read_source(path: Path) -> Source:
+    """Parse a file; `Blocked` when it cannot be read or parsed (refused, never skipped)."""
+    try:
+        text = path.read_text("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise Blocked(path, 0, "unreadable", f"cannot be read: {e}") from None
+    try:
+        return Source(path, ast.parse(text, filename=str(path)))
+    except SyntaxError as e:
+        raise Blocked(path, e.lineno or 0, "syntax", f"does not parse: {e.msg}") from None
+
+
+class Blocked(Exception):
+    def __init__(self, path: Path, line: int, what: str, why: str):
+        super().__init__(why)
+        self.path, self.line, self.what, self.why = path, line, what, why
+
+
+def resolve_target(target: str) -> Path:
+    """The file of a unit given as a path or as an importable module name."""
+    path = Path(target)
+    if path.exists() or path.suffix:
+        return path
+    try:
+        spec = importlib.util.find_spec(target)
+    except (ImportError, ValueError):
+        spec = None
+    if spec is None or not spec.origin or not spec.origin.endswith(".py"):
+        raise AnalyzeFailed(f"{target} is neither a file nor an importable Python module with a source")
+    return Path(spec.origin)
+
+
+# ---------------------------------------------------------------------------------------------
+# Scanning a function against the matrix
+# ---------------------------------------------------------------------------------------------
+
+
+def _nodes(node: ast.AST):
+    """`node` and its descendants, without annotations (types are the boundary's business)."""
+    todo = [node]
+    while todo:
+        node = todo.pop()
+        yield node
+        for field, value in ast.iter_fields(node):
+            if field in ("annotation", "returns", "type_comment", "type_params"):
+                continue
+            if isinstance(value, ast.AST):
+                todo.append(value)
+            elif isinstance(value, list):
+                todo.extend(v for v in value if isinstance(v, ast.AST))
+
+
+def _constructs(node: ast.AST, string_params: set[str]) -> list[str]:
+    """The matrix's language ids a node is an instance of."""
+    found = []
+    if isinstance(node, (ast.Yield, ast.YieldFrom)):
+        found.append("generators")
+    elif isinstance(node, (ast.Await, ast.AsyncFor, ast.AsyncWith, ast.AsyncFunctionDef)):
+        found.append("async")
+    elif isinstance(node, ast.Lambda):
+        found.append("lambda")
+    elif isinstance(node, ast.GeneratorExp):
+        found.append("generator-expressions")
+    elif isinstance(node, ast.JoinedStr):
+        found.append("f-strings")
+        if any(isinstance(v, ast.FormattedValue) and v.format_spec is not None for v in node.values):
+            found.append("format-spec")
+    elif isinstance(node, ast.Global):
+        found.append("global-variables")
+    elif isinstance(node, ast.NamedExpr):
+        found.append("walrus")
+    elif isinstance(node, ast.Assert):
+        found.append("assert")
+    elif isinstance(node, ast.Delete):
+        found.append("del")
+    elif isinstance(node, ast.For) and node.orelse:
+        found.append("for-else")
+    elif isinstance(node, ast.ClassDef):
+        found.append("class")
+    elif isinstance(node, ast.List) and isinstance(node.ctx, ast.Load):
+        found.append("list-literal")
+    elif isinstance(node, (ast.Set, ast.SetComp)):
+        found.append("sets")
+    elif isinstance(node, ast.Constant) and isinstance(node.value, bytes):
+        found.append("bytes")
+    elif isinstance(node, ast.BinOp):
+        if isinstance(node.op, ast.Div):
+            found.append("int-division")
+        if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and not (isinstance(node.right, ast.Constant) and node.right.value):
+            found.append("zero-division")
+        if isinstance(node.op, ast.Pow) and not (isinstance(node.right, ast.Constant) and type(node.right.value) is int):
+            found.append("float-pow")
+    elif isinstance(node, ast.Compare):
+        operands = [node.left, *node.comparators]
+        if any(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops) and not any(isinstance(o, ast.Constant) and o.value is None for o in operands):
+            found.append("identity")
+    elif isinstance(node, ast.Subscript):
+        index = node.slice
+        if isinstance(index, ast.Slice):
+            found.append("slices")
+        elif isinstance(index, ast.UnaryOp) and isinstance(index.op, ast.USub):
+            found.append("negative-index")
+        if isinstance(node.value, ast.Name) and node.value.id in string_params:
+            found.append("str-index")
+    elif isinstance(node, ast.ExceptHandler) and node.type is not None:
+        caught = {n.id for n in ast.walk(node.type) if isinstance(n, ast.Name)}
+        found += [{"IndexError": "index-error", "KeyError": "dict-missing-key", "ZeroDivisionError": "zero-division"}[c]
+                  for c in sorted(caught & {"IndexError", "KeyError", "ZeroDivisionError"})]
+    elif isinstance(node, ast.Call):
+        func = node.func
+        if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
+            found.append("star-call")
+        if isinstance(func, ast.Name):
+            found += {"round": ["round"], "sorted": ["sort"], "set": ["sets"], "frozenset": ["sets"], "bytes": ["bytes"],
+                      "bytearray": ["bytes"], "open": ["files"], "repr": ["str-repr"]}.get(func.id, [])
+            if func.id == "len" and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in string_params:
+                found.append("str-len")
+        elif isinstance(func, ast.Attribute):
+            if func.attr == "sort":
+                found.append("sort")
+            elif func.attr in CASE_METHODS:
+                found.append("str-case")
+            elif func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str) and FORMAT_SPEC.search(func.value.value):
+                found.append("format-spec")
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and node.args.kwarg is not None:
+        found.append("kwargs")
+    return found
+
+
+class Scan:
+    """The findings for one function: its body and the project code it reaches."""
+
+    def __init__(self, analysis: Analysis, source: Source, name: str, string_params: set[str]):
+        self.analysis, self.findings, self.seen = analysis, [], set()
+        self.string_params = string_params
+        self.function = name
+        self.follow(source, source.functions[name], None)
+
+    def add(self, kind: str, what: str, why: str, source: Source, line: int, via: str | None) -> None:
+        self.findings.append({"kind": kind, "what": what, "why": why + (f" (through {via})" if via else ""),
+                              "path": source.label, "line": line, "function": self.function})
+
+    def construct(self, what: str, source: Source, line: int, via: str | None, detail: str = "") -> None:
+        entry = self.analysis.language.get(what)
+        if entry is None:
+            return
+        label = what + (f" ({detail})" if detail else "")
+        if what == "files":  # works in Mojo, but gate counts a port reading files as a call to declare
+            self.add("python", label, entry["note"], source, line, via)
+        elif entry["status"] == "trap":
+            self.add("risk", label, entry["note"], source, line, via)
+        elif entry["status"] == "unsupported":
+            kind = {"rewrite": "risk", "python": "python", "none": "blocks"}[entry["fallback"]]
+            self.add(kind, label, ("no Mojo form: " if kind != "risk" else "rewrite: ") + entry["note"], source, line, via)
+
+    def follow(self, source: Source, node: ast.AST, via: str | None) -> None:
+        key = (source.path, id(node))
+        if key in self.seen:
+            return
+        self.seen.add(key)
+        local = imports_in(n for n in _nodes(node) if isinstance(n, (ast.Import, ast.ImportFrom)))
+        names = {**source.imports, **local}
+        parents = {child: parent for parent in _nodes(node) for child in ast.iter_child_nodes(parent)}
+        for n in _nodes(node):
+            line = getattr(n, "lineno", getattr(node, "lineno", 0))
+            if n is node and isinstance(node, ast.ClassDef):
+                continue  # a class followed from its use: judged by uses_class
+            for what in _constructs(n, self.string_params if via is None else set()):
+                self.construct(what, source, line, via)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for deco in n.decorator_list:
+                    target = deco.func if isinstance(deco, ast.Call) else deco
+                    name = target.id if isinstance(target, ast.Name) else target.attr if isinstance(target, ast.Attribute) else ""
+                    if name == "property":
+                        self.construct("property", source, deco.lineno, via)
+                    elif name not in ("staticmethod", "classmethod"):
+                        self.construct("decorators", source, deco.lineno, via, f"@{name}" if name else "")
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                if n.id in names:
+                    dotted = names[n.id]
+                    up = n
+                    while isinstance(parents.get(up), ast.Attribute) and parents[up].value is up:
+                        up = parents[up]
+                        dotted += "." + up.attr
+                    self.module(dotted, source, line, via)
+                elif n.id in source.functions and source.functions[n.id] is not node:
+                    self.follow(source, source.functions[n.id], n.id)
+                elif n.id in source.classes:
+                    self.uses_class(source, n.id, line, via)
+
+    def uses_class(self, source: Source, name: str, line: int, via: str | None) -> None:
+        cls = source.classes[name]
+        if (source.path, id(cls)) in self.seen:
+            return
+        bases = [b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in cls.bases]
+        subclasses = [c.name for c in source.classes.values() if any(isinstance(b, ast.Name) and b.id == name for b in c.bases)]
+        if any(b in EXCEPTION_BASES for b in bases) or any(b in source.classes and _is_exception(source, b) for b in bases):
+            self.construct("custom-exceptions", source, cls.lineno, via, f"class {name}")
+        elif any(b in ENUM_BASES for b in bases):
+            self.construct("enums", source, cls.lineno, via, f"class {name}")
+        elif [b for b in bases if b not in ("object", "")] or subclasses:
+            hierarchy = f"class {name}({', '.join(bases)})" if bases else f"class {name}, subclassed by {', '.join(subclasses)}"
+            self.construct("inheritance", source, cls.lineno, via, hierarchy)
+        else:
+            self.construct("class", source, cls.lineno, via, f"class {name}")
+        self.follow(source, cls, via or name)
+        for base in bases:
+            if base in source.classes:
+                self.uses_class(source, base, cls.lineno, via or name)
+        for sub in subclasses:
+            self.uses_class(source, sub, cls.lineno, via or name)
+
+    def module(self, dotted: str, source: Source, line: int, via: str | None) -> None:
+        """A name from an import: the standard library against the matrix, project code followed,
+        anything else a call back into Python."""
+        top = dotted.lstrip(".").split(".")[0]
+        sibling = self.analysis.sibling(source, dotted)
+        if sibling is not None:
+            other, rest = sibling
+            if rest and rest[0] in other.functions:
+                self.follow(other, other.functions[rest[0]], ".".join([other.path.stem, rest[0]]))
+            elif rest and rest[0] in other.classes:
+                self.uses_class(other, rest[0], line, via or f"{other.path.stem}.{rest[0]}")
+            return
+        if dotted.startswith("."):
+            self.add("risk", dotted, "project code analyze could not find: check it by hand", source, line, via)
+            return
+        if top in ("__future__", "typing", "builtins"):
+            return
+        if top not in sys.stdlib_module_names:
+            self.add("python", top, f"`{top}` is not part of Python's standard library: the port calls it through Python", source, line, via)
+            return
+        entry = self.analysis.stdlib_entry(dotted)
+        if entry is None:
+            self.add("python", top, f"`{top}` is not in the capability matrix, so it is taken to have no Mojo form: the port calls it through Python", source, line, via)
+            return
+        name = entry["python"]
+        if entry["status"] == "partial":
+            self.add("risk", name, f"partly in Mojo ({', '.join(entry['mojo'])}): {entry['note']}", source, line, via)
+            return
+        packages = self.analysis.packages
+        ready = [c for c in entry["community"] if packages.get(c, {}).get("status") == "imports"]
+        if ready:
+            self.add("package", name, f"no Mojo stdlib module; community package {', '.join(ready)} imports with Mojo {self.analysis.compiler}", source, line, via)
+            return
+        why = "; ".join(f"{c} {packages[c]['status'] if c in packages else 'is not in the channel'}"
+                        + (f" ({packages[c]['why']})" if c in packages and packages[c].get("why") else "") for c in entry["community"])
+        self.add("python", name, "no Mojo stdlib module" + (f", and no community package imports: {why}" if why else " nor community package")
+                 + (f". {entry['note']}" if entry.get("note") else ""), source, line, via)
+
+
+def _is_exception(source: Source, name: str, depth: int = 0) -> bool:
+    cls = source.classes.get(name)
+    if cls is None or depth > 20:
+        return False
+    for b in cls.bases:
+        base = b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else ""
+        if base in EXCEPTION_BASES or _is_exception(source, base, depth + 1):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------------------------
+# A unit's verdict
+# ---------------------------------------------------------------------------------------------
+
+
+class Analysis:
+    def __init__(self, matrix: dict):
+        self.matrix = matrix
+        self.language = {e["id"]: e for e in matrix["language"]}
+        self.stdlib = {e["python"]: e for e in matrix["stdlib"]}
+        self.packages = {e["name"]: e for e in matrix["packages"].get("entries", [])}
+        self.compiler = matrix["packages"].get("compiler", matrix["compiler"])
+        self.sources: dict[Path, Source | None] = {}
+
+    def stdlib_entry(self, dotted: str) -> dict | None:
+        parts = dotted.split(".")
+        for n in range(len(parts), 0, -1):
+            entry = self.stdlib.get(".".join(parts[:n]))
+            if entry is not None:
+                return entry
+        return None
+
+    def sibling(self, source: Source, dotted: str) -> tuple[Source, list[str]] | None:
+        """The project file a dotted import name points into (a sibling module or package of the
+        unit), and the rest of the name."""
+        level = len(dotted) - len(dotted.lstrip("."))
+        parts = dotted.lstrip(".").split(".")
+        base = source.path.resolve().parent
+        for _ in range(max(level - 1, 0)):
+            base = base.parent
+        for n in range(len(parts), 0, -1):
+            for candidate in (base.joinpath(*parts[:n]).with_suffix(".py"), base.joinpath(*parts[:n], "__init__.py")):
+                if candidate.is_file() and candidate.resolve() != source.path.resolve():
+                    other = self.load(candidate)
+                    if other is not None:
+                        return other, parts[n:]
+        return None
+
+    def load(self, path: Path) -> Source | None:
+        path = path.resolve()
+        if path not in self.sources:
+            try:
+                self.sources[path] = read_source(path)
+            except Blocked:
+                self.sources[path] = None
+        return self.sources[path]
+
+
+def _verdict(findings: list[dict]) -> str:
+    kinds = {f["kind"] for f in findings}
+    return BLOCKED if "blocks" in kinds else PYTHON if "python" in kinds else PORTABLE
+
+
+def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dict, described: dict | None = None,
+                 load_timeout: float = 60.0) -> dict:
+    """The verdict for one unit. `described` is `bridge`'s description of it (from the worker),
+    when the caller already has one."""
+    report = {"unit": target, "verdict": BLOCKED, "functions": {}, "left_out": {}, "findings": []}
+
+    def refuse(path: Path, line: int, what: str, why: str) -> dict:
+        report["findings"].append({"kind": "blocks", "what": what, "why": why, "path": path.name, "line": line, "lines": [line], "function": None})
+        return report
+
+    path = resolve_target(target)
+    report["unit"] = str(path)
+    suffix = path.suffix.lower()
+    if suffix in C_SUFFIXES:
+        return refuse(path, 0, "language", "a C unit: its feasibility check is not written yet (issue #20); analyze judges Python units")
+    if suffix != ".py":
+        language = OTHER_LANGUAGES.get(suffix)
+        if language:
+            return refuse(path, 0, "language", f"a {language} unit: Mojo has no verified bridge to {language}, so only Python and C units are ported (DECISIONS.md S1)")
+        return refuse(path, 0, "language", "not a Python file (.py): only Python and C units are ported (DECISIONS.md S1)")
+    if not path.is_file():
+        raise AnalyzeFailed(f"{path} does not exist")
+    analysis = Analysis(matrix)
+    try:
+        source = read_source(path)
+    except Blocked as e:
+        return refuse(path, e.line, e.what, e.why)
+    analysis.sources[path.resolve()] = source
+
+    # What `record` can observe: the rule bridge applies, run next to the original.
+    if described is None:
+        from mojo_anything.bridge import BridgeFailed, describe_unit
+
+        try:
+            described = describe_unit(str(path), functions, load_timeout)
+        except BridgeFailed as e:
+            return refuse(path, 0, "import", f"cannot be imported, so nothing can be recorded: {e}")
+    unfit = {name: {"kind": "blocks", "what": "record", "why": f"record cannot observe it: it {why}", "path": path.name,
+                    "line": source.functions[name].lineno if name in source.functions else 0, "function": name}
+             for name, why in described["skipped"].items()}
+
+    per_function: dict[str, list[dict]] = {}
+    for name, fn in described["functions"].items():
+        node = source.functions.get(name)
+        if node is None:  # defined in the module some other way: nothing to scan
+            per_function[name] = [{"kind": "risk", "what": "source", "why": "its definition is not a `def` in the file: check it by hand",
+                                   "path": path.name, "line": 0, "function": name}]
+            continue
+        strings = {p["name"] for p in fn["params"] if p["mojo"] == "String"}
+        findings = Scan(analysis, source, name, strings).findings
+        findings += _boundary(name, fn, node, path.name)
+        per_function[name] = findings
+    for name, finding in unfit.items():
+        per_function[name] = [finding]
+
+    chosen = set(functions) if functions else set(per_function)
+    for name in sorted(per_function):
+        verdict = _verdict(per_function[name])
+        if not functions and verdict == BLOCKED:
+            first = next(f for f in per_function[name] if f["kind"] == "blocks")
+            report["left_out"][name] = f"{first['path']}:{first['line']}: {first['what']}: {first['why']}"
+            chosen.discard(name)
+        line = source.functions[name].lineno if name in source.functions else 0
+        report["functions"][name] = {"verdict": verdict, "line": line}
+    if chosen:
+        report["findings"] = _merge([f for name in sorted(chosen) for f in per_function[name]])
+        report["verdict"] = _verdict(report["findings"])
+    else:  # nothing portable: every blocker counts
+        report["findings"] = _merge([f for name in sorted(per_function) for f in per_function[name]])
+        report["left_out"] = {}
+        if not report["findings"]:
+            refuse(path, 0, "functions", "has no exported function to port")
+        report["verdict"] = BLOCKED
+    report["ported"] = sorted(chosen)
+    return report
+
+
+def _boundary(name: str, fn: dict, node: ast.FunctionDef, label: str) -> list[dict]:
+    """What crosses the boundary: a hinted type with no Mojo counterpart stays a PythonObject (a
+    call back into Python); a missing hint is the port's to choose; an `Int` may overflow."""
+    out = []
+    hinted = {a.arg: a.annotation for a in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs] if a.annotation is not None}
+    untyped = []
+    for p in fn["params"]:
+        if p["mojo"] == "PythonObject" and p["name"] in hinted:
+            out.append({"kind": "python", "what": f"parameter {p['name']}", "path": label, "line": node.lineno, "function": name,
+                        "why": f"its type ({ast.unparse(hinted[p['name']])}) has no Mojo form at the boundary: it crosses as a PythonObject"})
+        elif p["mojo"] == "PythonObject":
+            untyped.append(p["name"])
+    if untyped:
+        out.append({"kind": "risk", "what": "untyped " + ", ".join(untyped), "path": label, "line": node.lineno, "function": name,
+                    "why": "no type hint, and the body does not show one: the stub declares PythonObject until the port gives a Mojo type"})
+    if fn["returns"] == "PythonObject" and node.returns is not None:
+        out.append({"kind": "python", "what": "return", "path": label, "line": node.lineno, "function": name,
+                    "why": f"its type ({ast.unparse(node.returns)}) has no Mojo form at the boundary: it crosses as a PythonObject"})
+    if any("Int" in p["mojo"] for p in fn["params"]) or "Int" in fn["returns"]:
+        out.append({"kind": "risk", "what": "int-overflow", "path": label, "line": node.lineno, "function": name,
+                    "why": "an `Int` at the boundary is 64 bits; Python ints beyond that are refused by the bindings, and arithmetic inside wraps"})
+    return out
+
+
+def _merge(findings: list[dict]) -> list[dict]:
+    """One finding per (kind, what, why, function, file), with every line it occurs on."""
+    merged: dict[tuple, dict] = {}
+    for f in findings:
+        key = (f["kind"], f["what"], f["why"], f["function"], f["path"])
+        if key in merged:
+            if f["line"] not in merged[key]["lines"]:
+                merged[key]["lines"].append(f["line"])
+        else:
+            merged[key] = {**f, "lines": [f["line"]]}
+    out = list(merged.values())
+    for f in out:
+        f["lines"].sort()
+        f["line"] = f["lines"][0]
+    return sorted(out, key=lambda f: (KINDS.index(f["kind"]), f["path"], f["line"], f["what"]))
+
+
+def rank(reports: list[dict]) -> list[dict]:
+    """Best first ports first: by verdict, then fewest blockers, calls into Python and risks."""
+    def key(r):
+        count = {k: sum(1 for f in r["findings"] if f["kind"] == k) for k in KINDS}
+        return (VERDICTS.index(r["verdict"]), count["blocks"], count["python"], count["package"], count["risk"], r["unit"])
+    return sorted(reports, key=key)
+
+
+def expand(targets: list[str]) -> list[str]:
+    """Folders become the Python files in them (hidden folders, caches and environments skipped)."""
+    out = []
+    for target in targets:
+        path = Path(target)
+        if path.is_dir():
+            files = sorted(p for p in path.rglob("*.py")
+                           if not any(part.startswith(".") or part in ("__pycache__", "site-packages", "node_modules") for part in p.relative_to(path).parts[:-1]))
+            if not files:
+                raise AnalyzeFailed(f"{path} holds no Python file")
+            out += [str(p) for p in files]
+        else:
+            out.append(target)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------------------------
+
+
+def render(report: dict) -> str:
+    head = f"{report['unit']}: {report['verdict']}"
+    if report["verdict"] != BLOCKED:
+        head += f": {len(report['ported'])} function{'s' * (len(report['ported']) != 1)} ({', '.join(report['ported'])})"
+    lines = [head]
+    for f in report["findings"]:
+        where = f["path"] + (f":{f['line']}" if f["line"] else "") + (f" {f['function']}" if f["function"] else "")
+        also = f" (also lines {', '.join(map(str, f['lines'][1:MAX_LINES_SHOWN]))}{', ...' if len(f['lines']) > MAX_LINES_SHOWN else ''})" if len(f["lines"]) > 1 else ""
+        lines.append(f"  {f['kind']:8} {where}: {f['what']}: {f['why']}{also}")
+    for name, why in sorted(report["left_out"].items()):
+        lines.append(f"  left out {name}: {why}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m mojo_anything.analyze", description=__doc__.split("\n\n")[0])
+    parser.add_argument("targets", nargs="+", help="units: .py files, importable module names, or folders of them")
+    parser.add_argument("--fn", action="append", dest="functions", help="judge only this function (repeatable; one unit)")
+    parser.add_argument("--json", action="store_true", help="the reports as JSON, best first")
+    parser.add_argument("--version", help="judge for this Mojo version (default: the installed one)")
+    parser.add_argument("--load-timeout", type=float, default=60.0)
+    args = parser.parse_args(argv)
+    try:
+        matrix, note = load_matrix(args.version)
+        targets = expand(args.targets)
+        if args.functions and len(targets) != 1:
+            raise AnalyzeFailed("--fn names functions of one unit: give one file or module")
+        reports = rank([analyze_unit(t, args.functions, matrix=matrix, load_timeout=args.load_timeout) for t in targets])
+    except (AnalyzeFailed, capabilities.CapabilityError) as e:
+        print(f"analyze failed: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({"mojo": matrix["mojo"], "compiler": matrix["compiler"], "note": note, "units": reports}, indent=2))
+    else:
+        print(f"analyze: against the capability matrix for Mojo {matrix['mojo']}" + (f" ({note})" if note else ""))
+        for report in reports:
+            print(render(report))
+    return 1 if any(r["verdict"] == BLOCKED for r in reports) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

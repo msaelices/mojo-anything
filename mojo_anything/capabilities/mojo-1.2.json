@@ -15,6 +15,7 @@
       "python": "class",
       "status": "unsupported",
       "note": "`class` is refused; use `struct` (fields declared, methods take `self`), and traits for shared behavior.",
+      "fallback": "rewrite",
       "probes": [
         {
           "code": [
@@ -51,6 +52,7 @@
       "python": "class inheritance",
       "status": "unsupported",
       "note": "A struct conforms to traits only; share behavior through a trait and generic functions.",
+      "fallback": "none",
       "probes": [
         {
           "code": [
@@ -163,6 +165,7 @@
       "python": "generators (`yield`)",
       "status": "unsupported",
       "note": "`yield` is refused; write a struct that implements `Iterator` (`__next__` raising `StopIteration`), or build a `List`.",
+      "fallback": "none",
       "probes": [
         {
           "code": [
@@ -208,6 +211,7 @@
       "python": "`async def` / `await`",
       "status": "unsupported",
       "note": "Compiles and runs in the simplest case, but async is not a stable part of Mojo: no form to port to.",
+      "fallback": "none",
       "probes": [
         {
           "code": [
@@ -318,6 +322,7 @@
       "python": "generator expressions (`sum(x for x in xs)`)",
       "status": "unsupported",
       "note": "Refused; build the list with a comprehension, or loop.",
+      "fallback": "rewrite",
       "probes": [
         {
           "code": [
@@ -381,6 +386,7 @@
       "python": "format specs (`{:.2f}`, `{:>8}`)",
       "status": "unsupported",
       "note": "Refused in `.format` and in t-strings: format the number by hand (round, pad) before interpolating.",
+      "fallback": "rewrite",
       "probes": [
         {
           "code": [
@@ -479,6 +485,7 @@
       "python": "`f(*args)` into fixed parameters",
       "status": "unsupported",
       "note": "Unpacking works only into a variadic parameter; pass the items one by one.",
+      "fallback": "rewrite",
       "probes": [
         {
           "code": [
@@ -521,6 +528,7 @@
       "python": "module-level mutable variables",
       "status": "unsupported",
       "note": "Refused; pass state explicitly, or use `comptime` for a constant.",
+      "fallback": "none",
       "probes": [
         {
           "code": [
@@ -1229,6 +1237,7 @@
       "python": "user-defined decorators",
       "status": "unsupported",
       "note": "Apply the wrapper by hand.",
+      "fallback": "rewrite",
       "probes": [
         {
           "code": [
@@ -1255,6 +1264,7 @@
       "python": "`@property`",
       "status": "unsupported",
       "note": "Write a method.",
+      "fallback": "rewrite",
       "probes": [
         {
           "code": [
@@ -1621,6 +1631,7 @@
       "python": "`del`",
       "status": "unsupported",
       "note": "`del xs[i]` is refused; `xs.pop(i)`, `d.pop(k)`.",
+      "fallback": "rewrite",
       "probes": [
         {
           "code": [
@@ -1650,6 +1661,7 @@
       "python": "a variable changing type",
       "status": "unsupported",
       "note": "Every variable has one type; for a value of any type, a `PythonObject` (a declared call back into Python, DECISIONS.md S3).",
+      "fallback": "python",
       "probes": [
         {
           "code": [
