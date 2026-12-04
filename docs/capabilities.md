@@ -32,7 +32,8 @@ before porting.
 Every language and stdlib claim carries probes: small Mojo programs, each stating that it builds
 and prints a given output, that it crashes (killed by a signal, printing a given message: not an
 exit code the program chose), or that the compiler refuses it with a given error on a given line
-(so a slip elsewhere in the probe cannot pass for the refusal it claims).
+(one diagnostic, the error and its notes, must name that line and contain that text, so a slip
+elsewhere in the probe cannot pass for the refusal it claims).
 `check` builds and runs them all on the installed compiler (about two minutes) and names each
 that does not do what the matrix says; `--only ID` runs one entry's. The test suite runs them on
 Mojo 1.2.
@@ -56,13 +57,13 @@ compiler when:
   (cached in `~/.cache/mojo-anything/conda`, checked against the channel's sha256) and reads the
   compiler version in each file's header.
 
-A build that ships no precompiled Mojo, or pins no compiler version, is `unknown`, as is one that
-needs such a package. The report lists the packages that lag, with why, those that import only in
+A build that ships no precompiled Mojo, whose header cannot be read, or that pins no compiler
+version, is `unknown`, as is one that needs such a package. The report lists the packages that lag, with why, those that import only in
 an older version, and the unknown ones. On 2026-12-04, with Mojo 1.2.0: 32 of the channel's 90
 packages import, 55 lag (among them `emberjson`, `mojo-regex`, `mojo_datetime`, `crypto`,
 `lightbug_http`, `mojo-net`, `morrow`), 3 are unknown. With saved indexes
 (`--community-index`, `--modular-index`) nothing is downloaded, so what the pins admit stays
-unknown. The summary shows each `community` candidate of a missing module with its status.
+unknown, and `--write` refuses them. The summary shows each `community` candidate of a missing module with its status.
 
 ## A new Mojo version
 

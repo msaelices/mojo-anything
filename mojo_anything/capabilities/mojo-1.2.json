@@ -390,7 +390,7 @@
           ],
           "builds": false,
           "error": "Index :.2f not in kwargs",
-          "line": 1
+          "line": 3
         },
         {
           "code": [
@@ -656,7 +656,7 @@
           ],
           "builds": false,
           "error": "negative indexing is not supported",
-          "line": 1
+          "line": 3
         },
         {
           "code": [
@@ -866,7 +866,7 @@
       "id": "conversions",
       "python": "`int()`, `float()`, `str()` of numbers and strings",
       "status": "supported",
-      "note": "Parsing ints accepts spaces and `_` as Python's `int()` does; a bad string raises, with another message than Python's.",
+      "note": "Parsing ints accepts spaces, `_`, `+` and leading zeros as Python's `int()` does, but not values past 64 bits or non-ASCII digits (`Int(\"9223372036854775808\")` and `Int(\"١٢\")` raise); `Float64` refuses `_` (`\"1_0.5\"` raises). A bad string raises, with another message than Python's.",
       "probes": [
         {
           "code": [
@@ -887,6 +887,28 @@
           ],
           "builds": true,
           "stdout": "42 1000\nraised: String is not convertible to integer with base 10: 'abc'"
+        },
+        {
+          "code": [
+            "def tries(s: String) -> String:",
+            "    try:",
+            "        return String(Int(s))",
+            "    except:",
+            "        return \"raises\"",
+            "",
+            "",
+            "def triesf(s: String) -> String:",
+            "    try:",
+            "        return String(Float64(s))",
+            "    except:",
+            "        return \"raises\"",
+            "",
+            "",
+            "def main() raises:",
+            "    print(tries(\"9223372036854775808\"), tries(\"١٢\"), triesf(\"1_0.5\"))"
+          ],
+          "builds": true,
+          "stdout": "raises raises raises"
         }
       ]
     },
@@ -932,11 +954,8 @@
       "probes": [
         {
           "code": [
-            "from std.tempfile import gettempdir",
-            "",
-            "",
             "def main() raises:",
-            "    var path = gettempdir().value() + \"/mojo-anything-probe.txt\"",
+            "    var path = \"probe.txt\"  # in the scratch directory the probe runs in",
             "    with open(path, \"w\") as f:",
             "        f.write(\"hello\")",
             "    with open(path, \"r\") as f:",
@@ -1255,7 +1274,7 @@
           ],
           "builds": false,
           "error": "use of unknown declaration 'property'",
-          "line": 13
+          "line": 7
         }
       ]
     },

@@ -144,6 +144,17 @@ def schema_problems(matrix: dict) -> list[str]:
 # ---------------------------------------------------------------------------------------------
 
 
+def diagnostics(output: str) -> list[str]:
+    """Split compiler output into diagnostics: each `error:` line with the lines after it, up to
+    the next `error:`."""
+    blocks: list[list[str]] = []
+    for line in output.splitlines():
+        if "error:" in line or not blocks:
+            blocks.append([])
+        blocks[-1].append(line)
+    return ["\n".join(block) for block in blocks if any("error:" in line for line in block)]
+
+
 def run_probe(probe: dict, *, mojo: str = "mojo", timeout: float = PROBE_TIMEOUT) -> str | None:
     """Build (and run, if it builds) one probe; None when it does what it claims, else what
     happened instead."""
@@ -163,11 +174,13 @@ def run_probe(probe: dict, *, mojo: str = "mojo", timeout: float = PROBE_TIMEOUT
             if built:
                 return "it builds, but the matrix says it is refused"
             # The refusal must be the one claimed, on the line claimed: not any slip in the probe.
-            here = [line for line in output.splitlines() if f"probe.mojo:{probe['line']}:" in line and "error:" in line]
-            if not here:
+            # One diagnostic (an error and the notes after it) must name the line and the text.
+            where = f"probe.mojo:{probe['line']}:"
+            blocks = diagnostics(output)
+            if not any(where in block for block in blocks):
                 return f"refused, but not on line {probe['line']}: {errors[:300]}"
-            if probe["error"] not in output:
-                return f"refused, but not with {probe['error']!r}: {errors[:300]}"
+            if not any(where in block and probe["error"] in block for block in blocks):
+                return f"refused on line {probe['line']}, but not with {probe['error']!r}: {errors[:300]}"
             return None
         if not built:
             return f"refused: {errors[:300]}"
@@ -352,16 +365,19 @@ def built_with(record: dict, *, cache_dir: Path = CACHE_DIR, timeout: float = FE
                 version = precompiled_version(tar.extractfile(member).read(64))
                 versions.add(version or "unreadable")
 
-    if url.endswith(".conda"):
-        with zipfile.ZipFile(path) as archive:
-            for name in archive.namelist():
-                if name.startswith("pkg-") and name.endswith(".tar.zst"):
-                    with archive.open(name) as raw, zstandard.ZstdDecompressor().stream_reader(raw) as stream:
-                        with tarfile.open(fileobj=stream, mode="r|") as tar:
-                            scan(tar)
-    else:
-        with tarfile.open(fileobj=io.BytesIO(path.read_bytes()), mode="r:*") as tar:
-            scan(tar)
+    try:
+        if url.endswith(".conda"):
+            with zipfile.ZipFile(path) as archive:
+                for name in archive.namelist():
+                    if name.startswith("pkg-") and name.endswith(".tar.zst"):
+                        with archive.open(name) as raw, zstandard.ZstdDecompressor().stream_reader(raw) as stream:
+                            with tarfile.open(fileobj=stream, mode="r|") as tar:
+                                scan(tar)
+        else:
+            with tarfile.open(fileobj=io.BytesIO(path.read_bytes()), mode="r:*") as tar:
+                scan(tar)
+    except (zipfile.BadZipFile, tarfile.TarError, zstandard.ZstdError, OSError) as e:
+        raise CapabilityError(f"cannot read {path} (from {url}): {e}; delete it to download it again") from None
     return sorted(versions)
 
 
@@ -470,6 +486,8 @@ def resolve_packages(community: dict[str, list[dict]], modular: dict[str, list[d
                 verdict, why = "unknown", "its pins admit the compiler; the build was not inspected"
             elif not versions:
                 verdict, why = "unknown", "its pins admit the compiler, but it ships no precompiled Mojo to tell which compiler built it"
+            elif "unreadable" in versions:
+                verdict, why = "unknown", "its pins admit the compiler, but a precompiled file's header could not be read"
             elif versions != [compiler]:
                 verdict, why = "no", f"precompiled by Mojo {', '.join(versions)}, which Mojo {compiler} refuses to import"
         if not cyclic:
@@ -605,6 +623,8 @@ def main(argv: list[str] | None = None) -> int:
             community = read_index(args.community_index) if args.community_index else fetch_index(COMMUNITY_CHANNEL)
             modular = read_index(args.modular_index) if args.modular_index else fetch_index(MODULAR_CHANNEL)
             entries = resolve_packages(community, modular, target)
+            if args.write and (args.community_index or args.modular_index):
+                raise CapabilityError("--write needs the live channels: saved indexes cannot download the builds to inspect")
             if args.write:
                 write_packages(matrix_path(matrix["mojo"], args.matrix_dir), entries, target)
             print(json.dumps(entries, indent=2) if args.json else packages_report(entries, target))

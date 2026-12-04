@@ -97,12 +97,23 @@ def test_a_probe_that_does_not_do_what_it_claims_is_reported():
     assert "not with" in caps.run_probe({"code": refused, "builds": False, "error": "some other error", "line": 3})
     assert "not on line 2" in caps.run_probe({"code": refused, "builds": False, "error": "cannot implicitly convert", "line": 2})
     assert caps.run_probe({"code": refused, "builds": True, "stdout": ""}).startswith("refused")
+    # An unrelated slip on the claimed line does not stand in for the claimed error elsewhere.
+    two = ["struct P:", '    var y: Int', "", "    def __init__(out self):", '        self.y = "slip"', "", "    @property",
+           "    def double(self) -> Int:", "        return self.y * 2", "", "", "def main() raises:", "    print(P().y)"]
+    assert caps.run_probe({"code": two, "builds": False, "error": "use of unknown declaration 'property'", "line": 7}) is None
+    assert "but not with" in caps.run_probe({"code": two, "builds": False, "error": "use of unknown declaration 'property'", "line": 5})
     # A crash is a signal with its message; an exit code the program chose is not one.
     exits = ["from std.sys import exit", "", "", "def main() raises:", "    exit(255)"]
     assert "did not crash (exit 255)" in caps.run_probe({"code": exits, "builds": True, "crash": "out of bounds"})
     crash = ["def main() raises:", "    var xs: List[Int] = [1]", "    var i = 3", "    print(xs[i])"]
     assert caps.run_probe({"code": crash, "builds": True, "crash": "out of bounds"}) is None
     assert "without 'some message'" in caps.run_probe({"code": crash, "builds": True, "crash": "some message"})
+
+
+def test_compiler_output_splits_into_diagnostics():
+    out = "a.mojo:1:1: error: function instantiation failed\na.mojo:3:5: note: here\nconstraint failed: X\na.mojo:9:1: error: Y\n"
+    blocks = caps.diagnostics("warmup\n" + out)
+    assert len(blocks) == 2 and "a.mojo:3:5" in blocks[0] and "constraint failed: X" in blocks[0] and "Y" in blocks[1]
 
 
 @pytest.mark.parametrize(("spec", "version", "ok"), [
@@ -183,7 +194,7 @@ def test_the_compiler_that_built_a_package_is_read_from_its_files(tmp_path):
     assert caps.built_with({"_url": None}) is None
 
 
-def test_cli_reports_lagging_packages_and_writes_them(tmp_path, capsys):
+def test_cli_reports_lagging_packages_and_writes_them(tmp_path, capsys, monkeypatch):
     directory = tmp_path / "matrices"
     directory.mkdir()
     shutil.copy(MATRIX, directory / MATRIX.name)
@@ -191,11 +202,17 @@ def test_cli_reports_lagging_packages_and_writes_them(tmp_path, capsys):
     community.write_text(json.dumps(COMMUNITY))
     modular.write_text(json.dumps(MODULAR))
     args = ["--matrix-dir", str(directory), "--version", "1.2.0", "packages", "--community-index", str(community), "--modular-index", str(modular)]
-    assert caps.main(args + ["--write"]) == 0
+    assert caps.main(args) == 0
     out = capsys.readouterr().out
     # Saved indexes give no file to inspect: what the pins admit stays unknown, what they refuse lags.
     assert out.startswith("packages: 9 in the community channel; with Mojo 1.2.0, 0 import, 3 lag it, 6 unknown"), out
     assert "  old 0.2.0: needs mojo-compiler 1.1.0.*" in out and "the build was not inspected" in out
+    # Writing needs the live channels: saved indexes leave every admitted package unknown.
+    assert caps.main(args + ["--write"]) == 2
+    assert "--write needs the live channels" in capsys.readouterr().err
+    indexes = {caps.COMMUNITY_CHANNEL: community, caps.MODULAR_CHANNEL: modular}
+    monkeypatch.setattr(caps, "fetch_index", lambda channel: caps.read_index([indexes[channel]]))
+    assert caps.main(args[:5] + ["--write"]) == 0
     written = json.loads((directory / MATRIX.name).read_text())["packages"]
     assert {e["name"] for e in written["entries"]} == {"fresh", "old", "via-max", "via-modular", "needs-old", "needs-fresh", "older-ok", "bare", "nothing"}
     assert written["compiler"] == "1.2.0" and written["fetched"]
