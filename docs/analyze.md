@@ -10,7 +10,8 @@ pixi run python -m mojo_anything.analyze src/                       # every .py 
 pixi run python -m mojo_anything.analyze src/ --json                # the same, for agents
 ```
 
-Exit status: 0 when every unit can be ported, 1 when one cannot, 2 when nothing could be judged.
+Exit status: 0 when every unit can be ported, 1 when one cannot, 2 when a target could not be
+judged (a missing file; the other targets are still reported).
 
 ## Verdicts
 
@@ -45,8 +46,11 @@ The rule is shared with `bridge` (DECISIONS.md F3):
    clock and random, mutable defaults, module state that changes. A unit that cannot be imported
    is refused.
 3. **The capability matrix** for the installed Mojo ([capabilities.md](capabilities.md)). Each
-   function is scanned, with the project code it reaches: its helpers, the classes it uses and
-   functions of sibling modules. Constructs are weighed by their status: a `trap` is a risk; an
+   function is scanned, with the project code it reaches: its helpers, the classes it uses, the
+   module-level values it reads (`WORD = re.compile(...)` needs a regex), names from star imports,
+   and code of sibling modules. Standard-library modules are never scanned as project code, even
+   for a unit that lives among them: the matrix judges them. A function not defined by a `def`
+   analyze can read is not portable. Constructs are weighed by their status: a `trap` is a risk; an
    `unsupported` one by its `fallback` (`rewrite`: a risk; `python`: a call; `none`: a blocker,
    as inheritance, generators, async and module-level state are). A class that is an exception
    or an `Enum` is a trap, not a hierarchy. Each imported name is looked up: a `partial` stdlib
@@ -56,6 +60,8 @@ The rule is shared with `bridge` (DECISIONS.md F3):
    a `PythonObject`: a call. An `Int` there may overflow: a risk.
 
 For a Mojo without a matrix (a nightly), the newest older matrix is used and the report says so.
+
+A finding shared by several functions is listed once, with every function and line.
 
 ## Ranking
 

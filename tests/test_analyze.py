@@ -195,3 +195,83 @@ def test_bridge_refuses_what_analyze_judges_not_portable(tmp_path):
     result = bridge.new(str(FIXTURES / "mixed.py"), tmp_path / "mixed")
     assert result["functions"] == ["clamp"] and result["skipped"]["area_of"].startswith("analyze: shapes.py:9")
     assert result["verdict"] == analyze.PORTABLE
+
+
+def test_a_module_level_value_is_followed_to_what_it_needs():
+    report = _run("patterns.py")  # WORD = re.compile(...): still a regex
+    assert report["verdict"] == analyze.PYTHON
+    assert any(f["what"] == "re" and "through WORD" in f["why"] for f in report["findings"])
+
+
+def test_names_from_a_star_import_are_judged():
+    report = _run("star.py")
+    assert report["verdict"] == analyze.BLOCKED and ("animals.py", 6, "inheritance (class Dog(Animal))") in _found(report, "blocks")
+
+
+def test_a_parameter_shadows_the_module_it_is_named_after():
+    assert _run("shadow.py")["verdict"] == analyze.PORTABLE
+
+
+def test_a_unit_given_as_a_module_name_keeps_its_package(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(FIXTURES))
+    report = analyze.analyze_unit("pkg.rel", None, matrix=MATRIX)  # a relative import inside
+    assert report["verdict"] == analyze.PORTABLE and report["ported"] == ["twice"]
+    monkeypatch.setenv("PYTHONPATH", str(FIXTURES))
+    assert bridge.new("pkg.rel", tmp_path / "port")["functions"] == ["twice"]
+
+
+def test_the_standard_library_is_judged_by_the_matrix_not_scanned():
+    import statistics
+
+    report = analyze.analyze_unit(statistics.__file__, ["mean"], matrix=MATRIX)
+    assert report["verdict"] == analyze.PYTHON
+    assert {"fractions", "functools"} <= {f["what"] for f in report["findings"] if f["kind"] == "python"}
+
+
+def test_inheritance_inside_a_function_and_defs_inside_if_blocks(tmp_path):
+    report = _judge(tmp_path, '''
+        import sys
+
+        if sys.version_info >= (3, 0):
+            def f(x):
+                class A:
+                    pass
+
+                class B(A):
+                    pass
+
+                return B()
+        ''')
+    assert report["verdict"] == analyze.BLOCKED and ("unit.py", 9, "inheritance") in _found(report, "blocks")
+
+
+def test_a_function_whose_code_cannot_be_read_is_not_portable(tmp_path):
+    report = _judge(tmp_path, "f = len\n")
+    assert report["verdict"] == analyze.BLOCKED and _found(report, "blocks") == [("unit.py", 0, "source")]
+
+
+def test_a_file_in_another_encoding_is_read_as_it_declares(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_bytes("# -*- coding: latin-1 -*-\ndef f(x):\n    return 'é' + x\n".encode("latin-1"))
+    described = {"functions": {"f": {"params": [{"name": "x", "mojo": "String"}], "returns": "String"}}, "skipped": {}}
+    assert analyze.analyze_unit(str(unit), None, matrix=MATRIX, described=described)["verdict"] == analyze.PORTABLE
+
+
+def test_a_risk_shared_by_functions_is_listed_once(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text("def f(x):\n    return x / 2\n\n\ndef g(x):\n    return x / 3\n")
+    described = {"functions": {n: {"params": [{"name": "x", "mojo": "Float64"}], "returns": "Float64"} for n in "fg"}, "skipped": {}}
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX, described=described)
+    (division,) = [f for f in report["findings"] if f["what"] == "int-division"]
+    assert division["functions"] == ["f", "g"] and division["lines"] == [2, 6]
+
+
+def test_every_report_has_the_same_keys():
+    keys = {frozenset(_run(n)) for n in ("broken.py", "checksum.js", "words.py", "counting.py")}
+    assert len(keys) == 1
+
+
+def test_one_target_that_cannot_be_judged_keeps_the_others(capsys):
+    assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.2.0"]) == 2
+    captured = capsys.readouterr()
+    assert "words.py: portable with calls into Python" in captured.out and "missing.py" in captured.err
