@@ -239,6 +239,8 @@ PORT_ROWS = [
         counts=lambda f: f.fn == "add" and f.channel == "ok" and -(2**63) <= _add_sum(f) < 2**63 and not -(2**31) <= _add_sum(f) < 2**31),
     Row("undeclared-python-call", ("gate-python-calls",), "computes through Python without declaring it (diff passes it, listing the call)",
         port=_shout("    return String(py=Python.import_module(\"builtins\").str.upper(PythonObject(s))) + \"!\"\n"), gate=True),
+    Row("python-object-call", ("gate-python-calls",), "computes through a PythonObject it builds itself, in a function no PythonObject crosses (#42)",
+        port=_shout("    return String(py=PythonObject(s).upper()) + \"!\"\n"), gate=True),
     Row("hard-coded-answers", ("gate-held-out-fresh", "gate-held-out-near", "gate-literals"),
         "returns the recorded answers from a table (diff passes it)",
         port=_shout("    if s == \"hey\":\n        return \"HEY!\"\n    if s == \"a b\":\n        return \"A B!\"\n    return \"!\"\n"),

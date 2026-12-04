@@ -350,3 +350,32 @@ def test_cli_new_and_build(tmp_path):
         run = subprocess.run([sys.executable, "-m", "mojo_anything.bridge", *args], cwd=root, capture_output=True, text=True)
         assert run.returncode == 0, run.stderr
     assert json.loads((out / "bridge.json").read_text())["unit"] == "textkit.py"
+
+
+def test_a_python_object_the_port_builds_itself_is_a_call(tmp_path):
+    """#42: only a PythonObject parameter or result of a bridged function declares Python."""
+    (tmp_path / "bridge.json").write_text(json.dumps({"functions": {"f": {}, "g": {}, "h": {}}}))
+    (tmp_path / "port.mojo").write_text(
+        "from std.python import PythonObject\n"
+        "\n"
+        "comptime TABLE = PythonObject\n"  # module level
+        "\n"
+        "\n"
+        "def f(x: PythonObject) raises -> Int:\n"  # declared: its body may use Python
+        "    return Int(py=PythonObject(x).bit_length())\n"
+        "\n"
+        "\n"
+        "def g(x: Int) raises -> Int:\n"  # nothing crosses as PythonObject
+        "    return Int(py=PythonObject(x).bit_length())\n"
+        "\n"
+        "\n"
+        "def h(x: Int) raises -> Int:\n"  # reaches Python through a declared function
+        "    return f(x)\n"
+        "\n"
+        "\n"
+        "def helper(x: PythonObject) -> PythonObject:\n"  # not bridged: declares nothing
+        "    return x\n"
+    )
+    hits = bridge.python_calls(tmp_path, set())
+    assert hits == ["port.mojo:3: PythonObject", "port.mojo:11: PythonObject", "port.mojo:15: f(",
+                    "port.mojo:18: PythonObject"], hits

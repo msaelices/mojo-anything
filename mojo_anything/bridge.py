@@ -459,9 +459,68 @@ def sources(out: Path, extension: str | None = None) -> dict[str, str]:
     return {str(p.relative_to(out)): _sha256(p) for p in files}
 
 
+# The one import a port may make from std.python without declaring it: the type itself.
+PYTHON_OBJECT_IMPORT = re.compile(r"^\s*from\s+std\.python(?:\.\w+)*\s+import\s+PythonObject\s*$")
+
+
+def _top_level_regions(code: str) -> list[tuple[str | None, int, int, str]]:
+    """The top-level blocks of Mojo code (comments and strings blanked): (function name or
+    None, first line, last line, signature text) for each `def`, None for everything else."""
+    lines = code.splitlines()
+    regions, current, start = [], None, 1
+    for number, line in enumerate(lines, start=1):
+        if line and not line[0].isspace() and line.strip():
+            head = re.match(r"def\s+(\w+)", line)
+            if head or current is not None:
+                regions.append((current, start, number - 1))
+                current, start = (head.group(1) if head else None), number
+    regions.append((current, start, len(lines)))
+    out = []
+    for name, first, last in regions:
+        text = "\n".join(lines[first - 1 : last])
+        signature = ""
+        if name is not None:  # up to the colon that ends the signature
+            depth, i = 0, 0
+            while i < len(text) and not (text[i] == ":" and depth == 0):
+                depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(text[i], 0)
+                i += 1
+            signature = text[:i]
+        out.append((name, first, last, signature))
+    return out
+
+
+def _python_objects(rel: str, code: str, bridged: set[str]) -> list[str]:
+    """Values of Python the port makes itself. A `PythonObject` parameter or result of a bridged
+    function declares the Python its body runs; a `PythonObject` anywhere else (built from a
+    Mojo value, in a helper, at module level), and a call from undeclared code to a declared
+    function, is a call into Python no type declares (#42)."""
+    regions = _top_level_regions(code)
+    declared = {name for name, _, _, signature in regions if name in bridged and re.search(r"\bPythonObject\b", signature)}
+    lines = code.splitlines()
+    hits = []
+    for name, first, last, _ in regions:
+        if name in declared:
+            continue
+        for number in range(first, last + 1):
+            line = lines[number - 1]
+            if PYTHON_OBJECT_IMPORT.match(line):
+                continue
+            if re.search(r"\bPythonObject\b", line):
+                hits.append(f"{rel}:{number}: PythonObject")
+            for callee in declared:
+                if re.search(rf"(?<![\w.]){callee}\s*\(", line):
+                    hits.append(f"{rel}:{number}: {callee}(")
+    return hits
+
+
 def python_calls(out: Path, generated: set[str]) -> list[str]:
     """Places in the port's own Mojo code that call Python directly (`Python.import_module`,
-    `Python.evaluate`, ...): calls back into Python no type declares. `gate` refuses them."""
+    `Python.evaluate`, a `PythonObject` it builds, ...): calls back into Python no type
+    declares. `gate` refuses them."""
+    try:
+        bridged = set(json.loads((Path(out) / BRIDGE_FILE).read_text("utf-8")).get("functions", {}))
+    except (OSError, ValueError, AttributeError):
+        bridged = set()
     hits = []
     for path in sorted(p for p in Path(out).rglob("*") if p.is_file()):
         rel = str(path.relative_to(out))
@@ -476,6 +535,7 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
         for number, line in enumerate(code.splitlines(), start=1):
             for match in PYTHON_CALLS.finditer(line.strip()):
                 hits.append(f"{rel}:{number}: {' '.join(match.group(0).split())}")
+        hits += _python_objects(rel, code, bridged if rel == PORT_FILE else set())
     return hits
 
 

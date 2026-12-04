@@ -54,8 +54,9 @@ fails them. Their seed is random unless `--seed` is given, and always on the fir
 ## Declaring calls into Python
 
 DECISIONS.md S3: a port may call back into Python for what Mojo lacks, if each call is declared
-and measured (`bench`). A `PythonObject` parameter or return is declared by its type. Any other
-direct use (`Python.import_module`, `std.python` imports, ...) needs a line in
+and measured (`bench`). A `PythonObject` parameter or return of a bridged function is declared by
+its type, for that function's body. Any other direct use (`Python.import_module`, `std.python`
+imports, a `PythonObject` built anywhere else: `{"call": "PythonObject"}`, ...) needs a line in
 `python-calls.jsonl`, next to `port.mojo`:
 
 ```json
