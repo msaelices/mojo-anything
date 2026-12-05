@@ -9,21 +9,23 @@ measured speedup.
 
 ## Results
 
-[TheAlgorithms' Levenshtein distance](demo/levenshtein/README.md), ported with mojo-anything and
-called from Python:
+Two real ports from [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python), made with
+mojo-anything and called from Python:
 
-| Words compared | Python | Mojo port | Speedup |
-| --- | ---: | ---: | ---: |
-| 30 × 30 characters | 113 µs | 1.79 µs | **63x** |
-| 100 × 100 | 1.23 ms | 3.52 µs | **351x** |
-| 400 × 400 | 22.9 ms | 17.6 µs | **1300x** |
-| Its recorded calls, on average | 387 µs | 1.83 µs | **212x** |
+| Code | Input | Python | Mojo port | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| [Levenshtein distance](demo/levenshtein/README.md) | two words of 30 characters | 113 µs | 1.79 µs | **63x** |
+| | two words of 100 characters | 1.23 ms | 3.52 µs | **351x** |
+| | two words of 400 characters | 22.9 ms | 17.6 µs | **1300x** |
+| [Adler-32 checksum](demo/adler32/README.md) | 1 KB of text | 207 µs | 2.40 µs | **86x** |
+| | 1 MB of text | 205 ms | 1.34 ms | **152x** |
+| | 64 K characters of Japanese | 17.5 ms | 427 µs | **41x** |
 
-It matches the original on every one of its 448 recorded calls and on thousands of new ones, with
-no tolerance.
+Each matches its original on every recorded call and on thousands of new ones, with no
+tolerance.
 
-The more work a call does, the bigger the gain. Very short calls gain little: 6-letter words run
-5x faster, because the time is spent getting into and out of Mojo.
+The more work a call does, the bigger the gain. Very short calls gain little (6-letter words,
+5x; 16 characters of text, 3.7x), because the time goes to getting into and out of Mojo.
 
 ## Quick start
 
@@ -59,7 +61,8 @@ kernel isolation Linux gives it, and only if you agree.
 - **A straight answer first.** Before any code is written, you learn whether the code can be ported
   today and whether it will get faster. If the answer is no, the port stops there.
 - **Faster still, on request.** Once the port is correct, the agent can switch to a faster
-  algorithm or use SIMD, re-checking after each change. That took Levenshtein from 27x to 212x.
+  algorithm or use SIMD, re-checking after each change. That took Levenshtein from 27x to 212x,
+and Adler-32 on 1 MB from 20x to 152x.
 
 ## What to port
 

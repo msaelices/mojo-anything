@@ -62,7 +62,9 @@ suffix both words share.
 
 Constants and sizes known at compile time go in `comptime`, so the compiler folds them. A loop
 over numbers can run several lanes at a time with `SIMD`; `simd_width_of[DType.int64]()` gives
-this CPU's native width.
+this CPU's native width. The Adler-32 port (`demo/adler32`) does both: sums across lanes, one
+modulo per chunk instead of one per value, and one function generic over the element type
+(`[dt: DType]`) for a `String`'s ASCII bytes and for decoded code points; 20x became 152x.
 
 ```mojo
 from std.sys import simd_width_of
