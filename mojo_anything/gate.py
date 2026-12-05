@@ -530,7 +530,18 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
                 continue
             output = run.stdout + run.stderr
             if run.stdout.strip().splitlines()[-1:] != [nonce]:
-                total["failures"].append(f"{path.name}: the test run did not finish (a test exited, or the run failed): {output.strip()[-200:]}")
+                summaries = SUMMARY.findall(output)
+                failing = [line.strip() for line in output.splitlines() if line.strip().upper().startswith("FAIL")]
+                if len(summaries) == 1 and int(summaries[0][2]) and failing:
+                    # TestSuite ends the run with an error when a test fails, before gate's marker:
+                    # report its counts and the failing tests. Still a failure either way.
+                    tests, passed, failed, skipped = map(int, summaries[0])
+                    total["passed"] += passed
+                    total["failed"] += failed
+                    total["skipped"] += skipped
+                    total["failures"].append(f"{path.name}: {failed} of {tests} failed: " + "; ".join(failing))
+                else:
+                    total["failures"].append(f"{path.name}: the test run did not finish (a test exited, or the run failed): {output.strip()[-200:]}")
                 continue
             summaries = SUMMARY.findall(output)
             if len(summaries) != 1:

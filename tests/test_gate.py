@@ -170,3 +170,19 @@ def test_every_module_of_an_import_statement_is_read_for_test_files(tmp_path):
     code = "import std.math, test_up\nfrom std import (\n    test_down,\n)\nimport std.os, \\\n    test_side\n"
     found = [(m.group(0), code.count("\n", 0, m.start()) + 1) for m in gate_module.IMPORT_STATEMENT.finditer(code)]
     assert [line for _, line in found] == [1, 2, 5] and "test_down" in found[1][0] and "test_side" in found[2][0]
+
+
+def test_a_failing_test_is_counted_and_named(tmp_path):
+    """TestSuite ends the run with an error when a test fails, before gate's end marker: gate
+    reports the suite's counts and the failing test, not "0 passed, the run did not finish"."""
+    port = tmp_path / "port"
+    port.mkdir()
+    (port / "test_two.mojo").write_text(
+        "from std.testing import TestSuite, assert_equal\n\n\n"
+        "def test_good() raises:\n    assert_equal(1, 1)\n\n\n"
+        "def test_bad() raises:\n    assert_equal(1, 2)\n\n\n"
+        "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
+    got = gate.run_tests(port)
+    assert (got["tests"], got["passed"], got["failed"]) == (2, 1, 1)
+    (failure,) = got["failures"]
+    assert failure.startswith("test_two.mojo: 1 of 2 failed: FAIL") and "test_bad" in failure, failure
