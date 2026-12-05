@@ -11,7 +11,9 @@ One change at a time, starting from a passing gate:
 
 1. Make one change to `port.mojo` (or the helpers it imports).
 2. `bridge build`, then the port's tests, `diff`, `fuzz`, `gate`.
-3. `bench`. Keep the change only if gate passes **and** bench is faster beyond its margin;
+3. `bench`, on a quiet machine. bench compares the port with the original, not with its last
+   version, so compare its speedup before and after the change: keep the change only if gate
+   passes **and** the new speedup beats the old one by more than both runs' margins together;
    otherwise undo it. A change that speeds up one function and slows down another is the
    user's call.
 4. Commit the change with the new `gate.json`, then go on to the next one.
@@ -53,6 +55,9 @@ suffix both words share.
   fast path when every byte is ASCII (one byte, one code point).
 - The smallest type that holds the values (`UInt32` for code points, `UInt8` for bytes): more
   of them fit in a cache line and a SIMD register.
+- Watch memory: a faster method may trade it for time (a table per distinct value, per
+  block). Bound it, falling back to the original's method past a limit, as the Levenshtein
+  port does; gate does not measure memory.
 - Reserve capacity (`List[T](capacity=n)`), and swap two buffers instead of building a new one
   per iteration.
 
@@ -95,7 +100,8 @@ def main():
 
 **Lanes reorder the arithmetic.** Ints (that do not overflow 64 bits) and lane-by-lane float
 operations give the same results. A float **reduction** across lanes does not: the sum is taken
-in another order, so the last digits change, and gate refuses it. Here the original adds one by
+in another order, so the last digits change: not allowed, though gate sees it only when its
+inputs show the difference. Here the original adds one by
 one and gets `1.0`; two lanes get `2.0`:
 
 ```mojo

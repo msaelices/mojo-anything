@@ -17,7 +17,7 @@ O(n·m) dynamic programming over two strings.
 ## The verdict
 
 ```
-gate: PASS [held-out seed 670775856]
+gate: PASS [held-out seed 2225676739]
 ```
 
 (The first port, with the table, passed with `--recording-changed` because its review added the
@@ -51,7 +51,9 @@ It was ported twice, following the skill's loop and then its optimization step
    cell, so 64 cells fit in two machine words of bits, and one column costs a few word
    operations instead of 64 cell updates: O(⌈m/64⌉·n) instead of O(m·n). The match table has
    one row per distinct code point of the shorter word, found through an array below 256 and a
-   dictionary above. The prefix and suffix both words share are skipped first. A new test
+   dictionary above; when that table would pass 2 MiB (long words with thousands of distinct code
+points), the port falls back to the original's table, so memory stays O(m) there as before.
+The prefix and suffix both words share are skipped first. A new test
    compares it with the original's table on generated words of 0 to 129 code points, around
    the 64-cell edges, with ASCII and non-ASCII letters. gate passed again, with no flag;
    over 200x faster.
@@ -61,8 +63,6 @@ It was ported twice, following the skill's loop and then its optimization step
 `bench`, bridge included, one pinned CPU, over the recorded calls of each function (short
 generated words and the longer ones of `inputs.jsonl`):
 
-| Function | Original | Port | Speedup |
-| --- | ---: | ---: | ---: |
 | Function | Original | Table port | Bit-parallel port | Speedup now |
 | --- | ---: | ---: | ---: | ---: |
 | `levenshtein_distance` | 387 µs | 14.8 µs (27.3x) | 1.83 µs | **212x** |

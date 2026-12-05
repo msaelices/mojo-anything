@@ -206,8 +206,9 @@ is the cost (then port the caller instead). Read [optimize.md](optimize.md), nex
 one change at a time (a faster algorithm that gives the same result for every input, Mojo types
 instead of `PythonObject`, compact data converted once, `comptime` and `SIMD` in the hot loop),
 each followed by the port's tests, diff, fuzz, gate and bench. Keep a change only when gate
-passes and bench is faster; commit it with its `gate.json`. A float sum split across SIMD lanes
-changes the last digits: gate refuses it.
+passes and bench's speedup beats the one before it by more than both margins; commit it with
+its `gate.json`. A float sum split across SIMD lanes changes the last digits: not allowed, even
+where gate's inputs do not show it.
 
 ## 9. report
 

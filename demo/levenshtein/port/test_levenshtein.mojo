@@ -34,18 +34,18 @@ def test_code_points_not_bytes() raises:
 
 def _table(a: List[UInt32], b: List[UInt32]) -> Int:
     """The original's method: the whole table, one row at a time."""
-    var previous = List[Int]()
+    var previous = List[Int](capacity=len(b) + 1)
     for j in range(len(b) + 1):
         previous.append(j)
+    var current = List[Int](length=len(b) + 1, fill=0)
     for i in range(len(a)):
-        var current = List[Int]()
-        current.append(i + 1)
+        current[0] = i + 1
         for j in range(len(b)):
             var cost = 0 if a[i] == b[j] else 1
-            current.append(
-                min(previous[j + 1] + 1, current[j] + 1, previous[j] + cost)
+            current[j + 1] = min(
+                previous[j + 1] + 1, current[j] + 1, previous[j] + cost
             )
-        previous = current^
+        swap(previous, current)
     return previous[len(b)]
 
 
@@ -53,7 +53,8 @@ def _word(length: Int, alphabet: Int) -> List[UInt32]:
     var out = List[UInt32]()
     for _ in range(length):
         var k = Int(random_ui64(0, UInt64(alphabet - 1)))
-        # Half the letters are ASCII, the rest are beyond 255 (the dictionary rows).
+        # Even k: from "a" up, ASCII, or 128 to 135 past 32 letters (the array rows);
+        # odd k: beyond 255 (the dictionary rows).
         out.append(UInt32(97 + k) if k % 2 == 0 else UInt32(0x1F600 + k))
     return out^
 
@@ -77,6 +78,18 @@ def test_the_bit_parallel_distance_agrees_with_the_table() raises:
                 assert_equal(
                     levenshtein_distance(_text(a), _text(b)), _table(a, b)
                 )
+
+
+def test_many_distinct_code_points_take_the_table() raises:
+    # 4200 distinct code points in both (11 is coprime to 4200): past the shared first one,
+    # the match table would take 4200 rows of 66 words, over its limit, so the original's
+    # method runs; it must give the same distance.
+    var a = List[UInt32]()
+    var b = List[UInt32]()
+    for i in range(4200):
+        a.append(UInt32(0x4E00 + i))
+        b.append(UInt32(0x4E00 + (i * 11) % 4200))
+    assert_equal(levenshtein_distance(_text(a), _text(b)), _table(a, b))
 
 
 def main() raises:

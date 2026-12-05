@@ -4,8 +4,11 @@
 # first. The original fills an O(n·m) table; the distance it computes is the same whatever the
 # method, so the port computes it with Myers' bit-parallel algorithm (Myers 1999, in the block
 # form for words longer than 64 code points): one machine word holds 64 cells of a column, so the
-# work is O(⌈m/64⌉·n). Both functions of the original compute the same distance (one appends to
-# its row, the other writes in place), so they share it.
+# work is O(⌈m/64⌉·n). Its match table holds a word of bits per block for each distinct code
+# point of the shorter word; when that would pass _PEQ_LIMIT words (long words of thousands of
+# distinct code points), the original's table, on two rows, runs instead, so memory stays
+# bounded. Both functions of the original compute the same distance (one appends to its row,
+# the other writes in place), so they share it.
 
 
 def _codepoints(s: String) -> List[UInt32]:
@@ -26,6 +29,27 @@ def _codepoints(s: String) -> List[UInt32]:
 
 
 comptime _HIGH: UInt64 = 1 << 63
+# The most words of bits the match table may take: 2 MiB.
+comptime _PEQ_LIMIT = 1 << 18
+
+
+def _table(pattern: List[UInt32], text: List[UInt32]) -> Int:
+    """The original's method: the table, one row at a time, two rows swapped."""
+    var m = len(pattern)
+    var previous = List[Int](capacity=m + 1)
+    for j in range(m + 1):
+        previous.append(j)
+    var current = List[Int](length=m + 1, fill=0)
+    for i in range(len(text)):
+        var c = text[i]
+        current[0] = i + 1
+        for j in range(m):
+            var cost = 1 if c != pattern[j] else 0
+            current[j + 1] = min(
+                previous[j + 1] + 1, current[j] + 1, previous[j] + cost
+            )
+        swap(previous, current)
+    return previous[m]
 
 
 def _myers(pattern: List[UInt32], text: List[UInt32]) -> Int:
@@ -61,6 +85,8 @@ def _myers(pattern: List[UInt32], text: List[UInt32]) -> Int:
                 large[cp] = row
                 rows += 1
         row_of.append(row)
+    if rows * words > _PEQ_LIMIT:
+        return _table(pattern, text)
     var peq = List[UInt64](length=rows * words, fill=0)
     for i in range(m):
         peq[row_of[i] * words + i // 64] |= UInt64(1) << UInt64(i % 64)
