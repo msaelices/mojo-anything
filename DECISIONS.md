@@ -12,6 +12,7 @@ Lessons behind several of them: [docs/lessons-from-rust-anything.md](docs/lesson
 | S3 | Ported Mojo code **may call back into Python** for what Mojo lacks, but each call is **declared** and its cost **measured** by `bench`. `gate` fails on an undeclared one. | Without it many useful units could not be ported; without declaring and measuring, a "port" could quietly be Python running under Mojo. |
 | S4 | For C there is **no fallback** to the original language inside the port: every dependency must exist in Mojo or be called through `external_call`. | Calling the original C from its own port makes the comparison meaningless. |
 | S5 | First real port: CPython's **`colorsys`**. | Pure, numeric, no dependencies, and rust-anything's Python check used it, so results are comparable. |
+| S6 | **Classes without inheritance will be ported as structs** bound to Python as types, each call on an instance recorded with the instance's state before and after (design: `docs/classes.md`, #64). Inheritance stays a blocker. | Mojo has structs and binds them to Python (`PythonTypeBuilder`), but no subclassing; recording state before and after keeps each case independent and catches a method that should mutate `self` and does not. |
 
 ## Feasibility
 

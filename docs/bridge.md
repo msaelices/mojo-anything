@@ -146,5 +146,6 @@ take a different number of parameters, or use a type it cannot convert.
 - `mojo.importer` is not used: build with `bridge build`.
 - Mojo's `print` writes to file descriptor 1, not Python's `sys.stdout`; `diff` (#8) has to capture
   it there.
-- No classes or methods, no `*args` or `**kwargs` (refused, as in `record`).
+- No classes or methods yet (design: [classes.md](classes.md), #64), no `*args` or `**kwargs`
+  (refused, as in `record`).
 - Nested containers (`list[list[int]]`) and dicts stay `PythonObject`.
