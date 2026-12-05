@@ -8,7 +8,7 @@ O(n·m) dynamic programming over two strings.
 | Folder | What |
 | --- | --- |
 | `original/` | the original (see `NOTICE.md`) |
-| `port/` | `port.mojo`, `test_levenshtein.mojo` (the original's doctests plus code-point cases), and what bridge generates |
+| `port/` | `port.mojo`, `test_levenshtein.mojo` (the original's doctests, code-point cases, and the bit-parallel method against the original's table), and what bridge generates |
 | `recording/` | 448 recorded cases and `gate.json` |
 | `inputs.jsonl` | 24 pairs per function added to the generated ones: classic and empty words, words of 8 to 400 characters, some with accents, CJK, emoji and a combining accent, and code points that share their low 16 bits (`\U0001F600` against `\uF600`) |
 
@@ -17,16 +17,16 @@ O(n·m) dynamic programming over two strings.
 ## The verdict
 
 ```
-gate: PASS [held-out seed 3119310599; --recording-changed: the recording is not checked against the last pass's]
+gate: PASS [held-out seed 670775856]
 ```
 
-(`--recording-changed` because the review added the 16-bit pairs and the unit was recorded again;
-the next run, against this baseline, needs no flag.)
+(The first port, with the table, passed with `--recording-changed` because its review added the
+16-bit pairs; the optimized one below passed against that baseline with no flag.)
 
 **No loosening**: every one of the 448 recorded cases matches, with no tolerance, no known
 differences and no calls into Python (recorded with `--messages`, though every recorded call
 returns a value, so there is no message to compare). The held-out inputs and `fuzz` with 1000
-inputs per function found no difference.
+inputs per function found no difference, before and after the optimization.
 
 **Its domain** is `str` arguments, as the original's hints declare. The original also works on
 any sequence (lists, tuples, `bytes`); the port refuses those at the boundary (`PortCannotTake`),
@@ -35,11 +35,26 @@ which diff counts as a difference, never a match.
 ## The port
 
 Python walks and measures a `str` by code point, Mojo a `String` by byte. So both words become
-lists of code points first, and the dynamic programming runs on two rows of `Int`, swapped
-instead of rebuilt. Both functions of the original compute the same distance (one appends to
-its row, the other writes it in place), so the port shares one implementation. The tests check
-the cases where bytes would give another answer: `"café"`/`"cafe"` is 1, an emoji against
-another is 1, a combining accent is an insertion of its own.
+lists of code points first (straight from the bytes when every byte is ASCII). Both functions of
+the original compute the same distance (one appends to its row, the other writes it in place),
+so the port shares one implementation. The tests check the cases where bytes would give another
+answer: `"café"`/`"cafe"` is 1, an emoji against another is 1, a combining accent is an
+insertion of its own.
+
+It was ported twice, following the skill's loop and then its optimization step
+(`skills/mojo-anything/optimize.md`):
+
+1. **The original's method**: the dynamic programming table, on two rows of `Int` swapped
+   instead of rebuilt. gate passed; 27x faster.
+2. **Another algorithm, the same distance**: Myers' bit-parallel algorithm (Myers 1999, in its
+   block form past 64 code points). A column of the table changes by -1, 0 or +1 from cell to
+   cell, so 64 cells fit in two machine words of bits, and one column costs a few word
+   operations instead of 64 cell updates: O(⌈m/64⌉·n) instead of O(m·n). The match table has
+   one row per distinct code point of the shorter word, found through an array below 256 and a
+   dictionary above. The prefix and suffix both words share are skipped first. A new test
+   compares it with the original's table on generated words of 0 to 129 code points, around
+   the 64-cell edges, with ASCII and non-ASCII letters. gate passed again, with no flag;
+   over 200x faster.
 
 ## Bench
 
@@ -48,23 +63,25 @@ generated words and the longer ones of `inputs.jsonl`):
 
 | Function | Original | Port | Speedup |
 | --- | ---: | ---: | ---: |
-| `levenshtein_distance` | 401 µs | 14.8 µs | **27.3x** |
-| `levenshtein_distance_optimized` | 420 µs | 14.7 µs | **28.8x** |
+| Function | Original | Table port | Bit-parallel port | Speedup now |
+| --- | ---: | ---: | ---: | ---: |
+| `levenshtein_distance` | 387 µs | 14.8 µs (27.3x) | 1.83 µs | **212x** |
+| `levenshtein_distance_optimized` | 403 µs | 14.7 µs (28.8x) | 1.83 µs | **220x** |
 
-The mix matters: the review measured 18.1x over the 200 generated calls alone (66.5 µs against
-3.67 µs) and 29.2x over the hand-written ones (3.5 ms against 120 µs), which hold most of the
-original's time. By word length (timeit through the shim, so bridge included):
+By word length (timeit through the shim, so bridge included, one pinned CPU):
 
-| Words | Original | Port | Speedup |
-| --- | ---: | ---: | ---: |
-| 6 × 7 (`kitten`/`sitting`) | 6.8 µs | 1.18 µs | 5.8x |
-| 30 × 30 | 112 µs | 5.4 µs | 20.8x |
-| 100 × 100 | 1.23 ms | 46.6 µs | 26.4x |
-| 400 × 400 | 23.0 ms | 0.71 ms | 32.3x |
-| 60 × 60, accents, CJK and emoji | 521 µs | 18.4 µs | 28.4x |
+| Words | Original | Table port | Bit-parallel port | Speedup now |
+| --- | ---: | ---: | ---: | ---: |
+| 6 × 7 (`kitten`/`sitting`) | 6.6 µs | 1.18 µs (5.8x) | 1.23 µs | 5.4x |
+| 30 × 30 | 113 µs | 5.4 µs (20.8x) | 1.79 µs | 63x |
+| 100 × 100 | 1.23 ms | 46.6 µs (26.4x) | 3.52 µs | 351x |
+| 400 × 400 | 22.9 ms | 0.71 ms (32.3x) | 17.6 µs | 1300x |
+| 60 × 60, accents, CJK and emoji | 552 µs | 18.4 µs (28.4x) | 3.39 µs | 163x |
 
-The bridge costs about a microsecond a call here (two strings in, an `Int` out); the work grows
-with the product of the lengths, so the gain grows with it. This is the shape of unit worth
+The bridge costs about a microsecond a call here (two strings in, an `Int` out), which is all of
+the port's time on the shortest words: no algorithm helps there. The table's work grows with the
+product of the lengths and the bit-parallel one's with the product divided by 64, so the gain
+grows with the words. This is the shape of unit worth
 porting, against colorsys (#16), whose calls did less work than one crossing of the bridge.
 
 ## What the tooling did
