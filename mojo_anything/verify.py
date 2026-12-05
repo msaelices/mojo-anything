@@ -38,8 +38,11 @@ class Verified:
 
 def _changed(fact: str, was, now) -> str:
     """`tz was 'CET/CEST', is 'UTC'`; for a locale, only the categories that differ."""
-    if fact == "locale" and isinstance(was, str) and isinstance(now, str):
-        before, after = dict(p.split("=", 1) for p in was.split(";") if "=" in p), dict(p.split("=", 1) for p in now.split(";") if "=" in p)
+    if fact == "locale" and isinstance(was, str) and isinstance(now, str) and ("=" in was or "=" in now):
+        def parts(text: str, keys) -> dict:  # a single name ("C") holds for every category
+            return dict(p.split("=", 1) for p in text.split(";") if "=" in p) if "=" in text else dict.fromkeys(keys, text)
+        names = [p.split("=", 1)[0] for p in f"{was};{now}".split(";") if "=" in p]
+        before, after = parts(was, names), parts(now, names)
         keys = [k for k in dict.fromkeys([*before, *after]) if before.get(k) != after.get(k)]
         if keys:
             was = ";".join(f"{k}={before.get(k)}" for k in keys)
@@ -47,9 +50,28 @@ def _changed(fact: str, was, now) -> str:
     return f"{fact} was {was!r}, is {now!r}"
 
 
+# Reruns already done in this process, by target and recording: gate verifies the recording in
+# diff, fuzz and its near check, and reruns it itself; one pass is enough.
+_RERUNS: dict[tuple, tuple[list[str], int]] = {}
+
+
 def rerun_mismatches(rec: Recording, target: str, load_timeout: float) -> tuple[list[str], int]:
     """Run the original again, in a fresh process, on every recorded call: the calls whose outcome
-    differs from the recorded one, and how many were compared."""
+    differs from the recorded one, and how many were compared. Done once per process for the same
+    target, recording and fingerprint."""
+    import hashlib
+
+    from mojo_anything.cases import case_line
+
+    key = (str(Path(target).resolve()), json.dumps(rec.fingerprint, sort_keys=True),
+           hashlib.sha256("".join(case_line(c) for c in rec.cases).encode()).hexdigest())
+    if key not in _RERUNS:
+        _RERUNS[key] = _rerun(rec, target, load_timeout)
+    mismatched, compared = _RERUNS[key]
+    return list(mismatched), compared
+
+
+def _rerun(rec: Recording, target: str, load_timeout: float) -> tuple[list[str], int]:
     from mojo_anything.cases import case_line
     from mojo_anything.diff import _call_text
     from mojo_anything.record import DEFAULT_TIMEOUT, Original, _comparable

@@ -37,3 +37,20 @@ def test_a_locale_change_names_only_the_categories_that_differ():
     now = "LC_CTYPE=C.UTF-8;LC_NUMERIC=C;LC_TIME=C"
     assert verify._changed("locale", was, now) == "locale was 'LC_CTYPE=en_US.UTF-8', is 'LC_CTYPE=C.UTF-8'"
     assert "tz" not in verify.ENV_FACTS and "python" in verify.ENV_FACTS  # a Python change still needs a new recording
+
+
+def test_a_single_locale_name_is_compared_category_by_category():
+    was = "LC_CTYPE=en_US.UTF-8;LC_NUMERIC=C"
+    assert verify._changed("locale", was, "C") == "locale was 'LC_CTYPE=en_US.UTF-8', is 'LC_CTYPE=C'"
+    assert verify._changed("locale", "C/UTF-8/C", "C/C/C") == "locale was 'C/UTF-8/C', is 'C/C/C'"  # macOS form: as is
+
+
+def test_the_rerun_is_done_once_per_process(tmp_path, monkeypatch):
+    unit = _record_in("Asia/Tokyo", "def add(a: int, b: int) -> int:\n    return a + b\n", tmp_path, monkeypatch)
+    monkeypatch.setenv("TZ", "UTC")
+    runs = []
+    real = verify._rerun
+    monkeypatch.setattr(verify, "_rerun", lambda *a: runs.append(1) or real(*a))
+    verify.verify(tmp_path / "rec", str(unit))
+    verify.verify(tmp_path / "rec", str(unit))
+    assert len(runs) == 1
