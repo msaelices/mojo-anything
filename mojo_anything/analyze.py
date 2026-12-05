@@ -18,6 +18,8 @@ unit judged not portable.
 
 from __future__ import annotations
 
+from mojo_anything import command
+
 import argparse
 import ast
 import builtins
@@ -894,7 +896,7 @@ def render(report: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m mojo_anything.analyze", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(prog=command("analyze"), description=__doc__.split("\n\n")[0])
     parser.add_argument("targets", nargs="+", help="units: .py files, importable module names, or folders of them")
     parser.add_argument("--fn", action="append", dest="functions", help="judge only this function (repeatable; one unit)")
     parser.add_argument("--json", action="store_true", help="the reports as JSON, best first")

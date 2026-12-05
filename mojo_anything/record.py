@@ -8,6 +8,8 @@ at test resources.
 
 from __future__ import annotations
 
+from mojo_anything import command
+
 import argparse
 import contextlib
 import getpass
@@ -500,7 +502,7 @@ def record(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m mojo_anything.record", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(prog=command("record"), description=__doc__.split("\n\n")[0])
     parser.add_argument("target", help="the unit: a .py file or an importable module name")
     parser.add_argument("--out", type=Path, required=True, help="directory for cases.jsonl and recording.json")
     parser.add_argument("--fn", action="append", dest="functions", help="record only this function (repeatable)")

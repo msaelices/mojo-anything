@@ -24,6 +24,8 @@ selftest fails when the control fails or any row is `FAIL` or `unexpected`.
 
 from __future__ import annotations
 
+from mojo_anything import command
+
 import argparse
 import contextlib
 import hashlib
@@ -730,7 +732,7 @@ def failed(outcomes: list[Outcome]) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m mojo_anything.selftest", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(prog=command("selftest"), description=__doc__.split("\n\n")[0])
     parser.add_argument("--keep", type=Path, help="work in this folder and keep it; ports already built there from the same source are reused")
     parser.add_argument("--row", action="append", help="run only this row (repeatable); the control always runs")
     parser.add_argument("--without-checks", action="store_true", help="also run each row with its checks removed, where it must pass")

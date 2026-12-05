@@ -27,6 +27,7 @@ IFS=: read -r -a inherited <<< "${PYTHONPATH:-}"
 for entry in "${inherited[@]+"${inherited[@]}"}"; do
     [[ "$entry" == /* ]] && pythonpath="$pythonpath:$entry"
 done
-PYTHONSAFEPATH=1 PYTHONPATH="$pythonpath" exec pixi run --frozen \
+# The tools name their commands as the user typed this script (MOJO_ANYTHING_CLI).
+MOJO_ANYTHING_CLI="$0" PYTHONSAFEPATH=1 PYTHONPATH="$pythonpath" exec pixi run --frozen \
     --manifest-path "$root/pixi.toml" --environment "${MOJO_ANYTHING_ENV:-default}" \
     python -P -m "mojo_anything.$tool" "$@"

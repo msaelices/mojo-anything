@@ -12,6 +12,8 @@ samples; the margin comes from how much they vary, and the verdict is `faster`, 
 
 from __future__ import annotations
 
+from mojo_anything import command
+
 import argparse
 import json
 import os
@@ -372,7 +374,7 @@ def bench(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m mojo_anything.bench", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(prog=command("bench"), description=__doc__.split("\n\n")[0])
     parser.add_argument("recording", type=Path, help="the recording's folder")
     parser.add_argument("port", type=Path, help="the built port folder (bridge build)")
     parser.add_argument("--target", required=True, help="the original: the .py file or module the recording was made from")

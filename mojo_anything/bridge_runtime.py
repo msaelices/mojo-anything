@@ -37,7 +37,7 @@ def load_extension(shim_file: str, filename: str):
     happens to match the module name)."""
     path = Path(shim_file).resolve().parent / filename
     if not path.is_file():
-        raise ImportError(f"{filename} is not built: run `python -m mojo_anything.bridge build {path.parent}`")
+        raise ImportError(f"{filename} is not built: run `mojo-anything bridge build {path.parent}`")
     name = filename.split(".")[0]
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
