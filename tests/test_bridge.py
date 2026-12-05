@@ -469,3 +469,58 @@ def test_a_tuple_may_hold_python_objects():
 
 def test_match_and_case_are_renamed_in_the_port():
     assert bridge.mojo_name("match") == "match_" and bridge.mojo_name("case") == "case_"
+
+
+# ---------------------------------------------------------------------------------------------
+# Classes (docs/classes.md, #64)
+# ---------------------------------------------------------------------------------------------
+
+STACK = FIXTURES / "classes" / "stack.py"
+
+
+def test_a_class_gets_a_struct_stub_with_its_fields_and_the_from_state_initializer(tmp_path):
+    bridge.new(str(STACK), tmp_path, functions=["Counter"])
+    port = (tmp_path / "port.mojo").read_text()
+    assert "struct FromState(" in port and "struct Counter(Copyable, Movable, Writable):" in port
+    assert "    var name: String\n    var count: Int\n" in port
+    assert "def __init__(out self, *, from_state: FromState, var name: String, var count: Int):" in port
+    assert "def add(mut self, n: Int) raises:  # returns the instance itself" in port
+    spec = json.loads((tmp_path / "bridge.json").read_text())
+    assert spec["classes"]["Counter"]["fields"] == [["name", "String"], ["count", "Int"]]
+
+
+def test_refresh_refuses_a_struct_whose_fields_or_initializer_do_not_match(tmp_path):
+    bridge.new(str(STACK), tmp_path, functions=["Counter"])
+    port = tmp_path / "port.mojo"
+    text = port.read_text()
+    port.write_text(text.replace("    var name: String\n    var count: Int\n", "    var count: Int\n    var name: String\n"))
+    with pytest.raises(bridge.BridgeFailed, match="keep the same names, in the same order"):
+        bridge.refresh(tmp_path)
+    port.write_text(text.replace("        self.count = count^\n", "        self.count = 0\n"))
+    with pytest.raises(bridge.BridgeFailed, match="from-state initializer must be exactly"):
+        bridge.refresh(tmp_path)
+
+
+def test_a_ported_class_works_through_the_shim(tmp_path):
+    bridge.new(str(STACK), tmp_path, functions=["Stack"])
+    shutil.copy(FIXTURES / "classes" / "stack_port.mojo", tmp_path / "port.mojo")
+    bridge.build(tmp_path)
+    shim = _load(tmp_path / "stack_port.py")
+    s = shim.Stack()
+    s.push(3)
+    s.push(4)
+    assert (s.pop(), len(s), s.items, s._state()) == (4, 1, (3,), {"items": [3]})
+    assert shim.Stack._from_state({"items": [7, 8]}).peek() == 8
+    with pytest.raises(IndexError):
+        shim.Stack().pop()
+    with pytest.raises(AttributeError):
+        s.items.append(9)  # a read-only view: a change fails instead of changing a copy
+
+
+def _load(path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(path.stem + "_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module

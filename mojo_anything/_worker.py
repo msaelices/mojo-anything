@@ -381,7 +381,14 @@ def handle(state: State, target: str, request) -> object:
             if reason:
                 skipped_classes[name] = reason
             else:
-                classes[name] = {}
+                classes[name] = obj
+        structs = {obj: name for name, obj in classes.items()}
+        for name, obj in list(classes.items()):
+            try:
+                classes[name] = describe.describe_class(obj, module, structs)
+            except generate.Unrecordable as e:
+                del classes[name]
+                skipped_classes[name] = str(e)
         for name in sorted(set(only or []) - set(functions) - set(skipped) - set(classes) - set(skipped_classes)):
             skipped[name] = "is not an exported function of the unit"
         return {"module": module.__name__, "functions": functions, "skipped": skipped, "classes": classes, "skipped_classes": skipped_classes}

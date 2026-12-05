@@ -94,3 +94,29 @@ def call(function, *args):
         return function(*args)
     except Exception as e:  # noqa: BLE001
         raise exception_for(str(e)) from None
+
+
+def unwrap(value: Any) -> Any:
+    """A shim instance as the Mojo value it wraps (docs/classes.md); lists and tuples inside too."""
+    obj = getattr(type(value), "__slots__", ())
+    if "_mojo_anything_obj" in obj:
+        return value._mojo_anything_obj
+    if isinstance(value, list):
+        return [unwrap(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(unwrap(v) for v in value)
+    return value
+
+
+def frozen(value: Any) -> Any:
+    """A field read through the shim: a read-only view of a container, so a caller's change fails
+    loudly instead of changing a copy (docs/classes.md, Aliasing)."""
+    import types
+
+    if isinstance(value, list):
+        return tuple(value)
+    if isinstance(value, set):
+        return frozenset(value)
+    if isinstance(value, dict):
+        return types.MappingProxyType(value)
+    return value

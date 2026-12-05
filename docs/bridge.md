@@ -146,6 +146,26 @@ take a different number of parameters, or use a type it cannot convert.
 - `mojo.importer` is not used: build with `bridge build`.
 - Mojo's `print` writes to file descriptor 1, not Python's `sys.stdout`; `diff` (#8) has to capture
   it there.
-- No classes or methods yet (design: [classes.md](classes.md), #64), no `*args` or `**kwargs`
-  (refused, as in `record`).
+- No `*args` or `**kwargs` (refused, as in `record`). Classes: see below (#64).
 - Nested containers (`list[list[int]]`) and dicts stay `PythonObject`.
+
+## Classes (#64, [classes.md](classes.md))
+
+A class analyze judges portable becomes a **struct** in `port.mojo`, the agent's to write:
+- `bridge new` writes its stub: the fields in `__init__`'s order, typed from the hints
+  (`PythonObject` where none says: give it a Mojo type, gate refuses a `PythonObject` field), the
+  constructor, each public and special method (`mut self`), a `write_to`, and once per file the
+  `FromState` marker struct.
+- One initializer is bridge's: `__init__(out self, *, from_state: FromState, var <fields>)`,
+  which builds an instance from a recorded state. `refresh` checks it is exactly what the current
+  fields need, and says the text otherwise.
+- A method the original returns `self` from is declared without a result: the bindings hand back
+  the same Python object.
+- A parameter or result typed with a struct of the unit is an instance (downcast in, `alloc` out).
+
+The bindings register each struct as a Python type with its constructor, each method (special
+ones under a plain name, so the type's own slots do not answer for them), `_state()` and
+`_from_state(state)`. The shim's class keeps the original's name and signatures, wraps the Mojo
+value, defines exactly the special methods the original defines (`__hash__ = None` after an
+`__eq__` without `__hash__`), and exposes each field as a property whose getter returns a
+read-only view (a tuple for a list) and whose setter rebuilds the instance from its state.

@@ -49,9 +49,11 @@ def mutated_params(fn) -> list[str]:
     return sorted(found)
 
 
-def describe(fn, module) -> dict:
+def describe(fn, module, classes: dict[type, str] | None = None) -> dict:
     """The function's signature and the Mojo types its stub starts with. Raises
-    `generate.Unrecordable` with the reason when it cannot be bridged."""
+    `generate.Unrecordable` with the reason when it cannot be bridged. `classes`: the unit's
+    ported classes and their struct names, for parameters and results that are instances."""
+    classes = classes or {}
     generate.check_recordable(fn, module)
     sig = inspect.signature(fn)
     if len(sig.parameters) > MAX_PARAMS:
@@ -61,11 +63,12 @@ def describe(fn, module) -> dict:
     except Exception:  # noqa: BLE001 - unresolvable hints: treated as missing
         hints = {}
     params = []
-    for p, shaped in zip(sig.parameters.values(), generate.params_of(fn)):
+    instances = {name: classes[h] for name, h in hints.items() if h in classes}
+    for p, shaped in zip(sig.parameters.values(), generate.params_of(fn, frozenset(instances))):
         entry = {
             "name": p.name,
             "kind": {p.POSITIONAL_ONLY: "positional_only", p.KEYWORD_ONLY: "keyword"}.get(p.kind, "positional"),
-            "mojo": mojo_types.from_shape(shaped.shape),
+            "mojo": instances.get(p.name) or mojo_types.from_shape(shaped.shape),
             "default": None,
         }
         if p.default is not inspect.Parameter.empty:
@@ -75,7 +78,10 @@ def describe(fn, module) -> dict:
         params.append(entry)
     returns = hints.get("return", inspect.Parameter.empty)
     try:
-        returns_mojo = mojo_types.from_shape(generate.shape_of(returns), is_return=True) if returns is not inspect.Parameter.empty else "PythonObject"
+        if returns in classes:
+            returns_mojo = classes[returns]
+        else:
+            returns_mojo = mojo_types.from_shape(generate.shape_of(returns), is_return=True) if returns is not inspect.Parameter.empty else "PythonObject"
     except generate.Unrecordable:
         returns_mojo = "PythonObject"
     doc = (inspect.getdoc(fn) or "").strip().splitlines()
@@ -86,3 +92,71 @@ def describe(fn, module) -> dict:
         "doc": doc[0] if doc else "",
         "signature": f"{fn.__name__}{sig}",
     }
+
+
+def describe_class(cls, module, classes: dict[type, str]) -> dict:
+    """A class to port as a struct (docs/classes.md): its constructor's and methods' signatures
+    (without `self`), the methods that return the instance itself, and its fields with the Mojo
+    types `__init__`'s hints give them (PythonObject where none does: the port must choose)."""
+    unbound = object.__new__(cls)
+    init = vars(cls).get("__init__")
+    out = {"init": describe(unbound.__init__, module, classes) if init is not None else
+           {"params": [], "returns": "NoneType", "mutates": [], "doc": "", "signature": f"{cls.__name__}()"},
+           "methods": {}, "fields": {}, "returns_self": [], "doc": (inspect.getdoc(cls) or "").strip().splitlines()[:1]}
+    out["doc"] = out["doc"][0] if out["doc"] else ""
+    for name, member in vars(cls).items():
+        if inspect.isfunction(member) and name != "__init__" and (not name.startswith("_") or (name.startswith("__") and name.endswith("__"))):
+            out["methods"][name] = describe(getattr(unbound, name), module, classes)
+            if _returns_self(member):
+                out["returns_self"].append(name)
+                out["methods"][name]["returns"] = "Self"
+    if init is not None:
+        try:
+            hints = typing.get_type_hints(init)
+        except Exception:  # noqa: BLE001
+            hints = {}
+        tree = ast.parse(textwrap.dedent(inspect.getsource(init)))
+        fn = tree.body[0]
+        selfname = fn.args.args[0].arg if fn.args.args else "self"
+        for stmt in fn.body:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and getattr(stmt, "value", None) is not None:
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                for t in targets:
+                    if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == selfname and t.attr not in out["fields"]:
+                        out["fields"][_mangle(t.attr, cls.__name__)] = _field_type(stmt, hints)
+    out["fields"] = [[name, t] for name, t in out["fields"].items()]  # a list: bridge.json sorts keys, and the order matters
+    return out
+
+
+def _mangle(name: str, cls: str) -> str:
+    return f"_{cls.lstrip('_')}{name}" if name.startswith("__") and not name.endswith("__") and cls.strip("_") else name
+
+
+def _field_type(stmt, hints: dict) -> str:
+    """The Mojo type of a field: from its annotation, or the hint of the parameter it is set from."""
+    hint = None
+    if isinstance(stmt, ast.AnnAssign):
+        try:
+            hint = eval(compile(ast.Expression(stmt.annotation), "<hint>", "eval"), {}, {"list": list, "dict": dict, "int": int, "float": float, "str": str, "bool": bool})
+        except Exception:  # noqa: BLE001
+            hint = None
+    elif isinstance(stmt.value, ast.Name) and stmt.value.id in hints:
+        hint = hints[stmt.value.id]
+    if hint is None:
+        return "PythonObject"
+    try:
+        return mojo_types.from_shape(generate.shape_of(hint))
+    except generate.Unrecordable:
+        return "PythonObject"
+
+
+def _returns_self(fn) -> bool:
+    """Every return of the method gives back `self` itself (and there is one)."""
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    except (OSError, TypeError, SyntaxError):
+        return False
+    node = tree.body[0]
+    selfname = node.args.args[0].arg if node.args.args else "self"
+    returns = [n for n in ast.walk(node) if isinstance(n, ast.Return)]
+    return bool(returns) and all(isinstance(r.value, ast.Name) and r.value.id == selfname for r in returns)
