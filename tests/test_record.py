@@ -515,3 +515,19 @@ def test_the_cli_takes_pytest_options_and_stores_portable_paths(tmp_path):
     rec = read_recording(out)
     assert {c.fn for c in rec.cases} == {"slugify"}
     assert rec.unit["from_tests"]["command"] == [str(suite), "-k", "test_slugify"]
+
+
+def test_generated_strings_hold_code_points_that_share_their_low_16_bits():
+    """A port that keeps 16 bits of each code point must differ on some generated call of a
+    two-string function: some call puts, in its two arguments, two code points with the same low
+    16 bits (#54; the old alphabet never did)."""
+    from mojo_anything.generate import calls_for
+
+    def f(a: str, b: str) -> int:
+        return 0
+
+    for seed in range(5):
+        calls = calls_for(f, 200, seed)
+        assert any({ord(c) & 0xFFFF for c in a} & {ord(c) & 0xFFFF for c in b} and set(a) != set(b)
+                   and any(ord(x) != ord(y) and ord(x) & 0xFFFF == ord(y) & 0xFFFF for x in a for y in b)
+                   for (a, b), _ in calls), seed

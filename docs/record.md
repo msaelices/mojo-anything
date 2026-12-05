@@ -33,7 +33,9 @@ pixi run python -m mojo_anything.record path/to/unit.py --out recordings/unit --
 From type hints when present (`int`, `float`, `str`, `bool`, `bytes`, `None`, unions, `list`,
 `tuple`, `set`, `dict`, `Literal`). Edge values first: 0, ±1, 32- and 64-bit boundaries and beyond;
 ±0.0, halves, thirds, smallest and largest floats, NaN, infinities; empty, non-ASCII, combining,
-Turkish, Arabic-Indic digit and emoji strings. Then seeded random draws. A third of the calls omit
+Turkish, Arabic-Indic digit and emoji strings, and code points from every Unicode plane, among them
+pairs that share their low 16 bits (`A` and U+10041). Then seeded random draws, strings included,
+whose characters also come from every plane. A third of the calls omit
 parameters with defaults, to exercise them. One in eight gives same-typed parameters equal values
 (as copies), to reach `a == b` branches and grey colors.
 

@@ -42,8 +42,8 @@ fuzz.
 **Its domain** is `str` without lone surrogates. The original also takes those
 (`adler32('\ud800')` is 3623999489), but a Mojo `String` cannot hold them, so the port refuses
 them at the boundary (`PortCannotTake`): a difference, never a match. A `PythonObject` parameter
-could take them, at the cost of a declared call into Python. fuzz never draws such strings, so
-only a recorded case would show it (#54).
+could take them, at the cost of a declared call into Python. Neither record nor fuzz draws such
+strings (a Mojo `String` cannot hold them), so only a hand-written recorded case would show it.
 
 ## The port, in two steps
 
