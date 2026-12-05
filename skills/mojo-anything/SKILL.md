@@ -36,8 +36,8 @@ analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench 
    kernel (Linux Landlock). Elsewhere (macOS) they fail unless run with `--no-isolation`, which
    loosens every verdict and is the user's decision: ask once, before starting, and pass it to
    all four.
-4. **Mojo knowledge.** What you remember of Mojo is outdated (`fn`, `inout`, `owned`, `read`, `alias`,
-   `@value` no longer compile). Load the `mojo-syntax` and `mojo-python-interop` skills from
+4. **Mojo knowledge.** What you remember of Mojo is outdated (`fn`, `inout`, `owned`, `read`,
+   `alias`, `@value` no longer compile). Load the `mojo-syntax` and `mojo-python-interop` skills from
    [modular/skills](https://github.com/modular/skills) before writing Mojo. If they are not
    installed, tell the user how (`/plugin marketplace add modular/skills` then
    `/plugin install mojo-skills@modular`, or `npx skills add modular/skills --skill mojo-syntax
