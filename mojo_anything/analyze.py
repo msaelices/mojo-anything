@@ -255,8 +255,32 @@ def _nodes(node: ast.AST):
                 todo.extend(v for v in value if isinstance(v, ast.AST))
 
 
-def _constructs(node: ast.AST, string_params: set[str]) -> list[str]:
-    """The matrix's language ids a node is an instance of."""
+# Arguments of `sum` that are ints whatever the function's inputs: no float-sum risk.
+INT_VALUED = {"range", "len", "ord", "int"}
+
+
+def _int_valued(node: ast.AST) -> bool:
+    if isinstance(node, (ast.GeneratorExp, ast.ListComp)):
+        node = node.elt
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in INT_VALUED
+
+
+def _float_sum(node: ast.Call, names: dict[str, str]) -> bool:
+    """A call to the built-in `sum` (on what may be floats) or to `math.fsum`, by any name."""
+    func = node.func
+    if isinstance(func, ast.Name):
+        target = names.get(func.id, "builtins." + func.id)
+    elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        target = names.get(func.value.id, func.value.id) + "." + func.attr
+    else:
+        return False
+    if target == "math.fsum":
+        return True
+    return target == "builtins.sum" and not (node.args and _int_valued(node.args[0]))
+
+
+def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | None = None) -> list[str]:
+    """The matrix's language ids a node is an instance of (`names`: what the imports bind)."""
     found = []
     if isinstance(node, (ast.Yield, ast.YieldFrom)):
         found.append("generators")
@@ -321,17 +345,16 @@ def _constructs(node: ast.AST, string_params: set[str]) -> list[str]:
         func = node.func
         if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
             found.append("star-call")
+        if _float_sum(node, names or {}):
+            found.append("float-sum")
         if isinstance(func, ast.Name):
             found += {"round": ["round"], "sorted": ["sort"], "set": ["sets"], "frozenset": ["sets"], "bytes": ["bytes"],
-                      "bytearray": ["bytes"], "open": ["files"], "repr": ["str-repr"], "sum": ["float-sum"],
-                      "fsum": ["float-sum"]}.get(func.id, [])
+                      "bytearray": ["bytes"], "open": ["files"], "repr": ["str-repr"]}.get(func.id, [])
             if func.id == "len" and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in string_params:
                 found.append("str-len")
         elif isinstance(func, ast.Attribute):
             if func.attr == "sort":
                 found.append("sort")
-            elif func.attr == "fsum":
-                found.append("float-sum")
             elif func.attr in CASE_METHODS:
                 found.append("str-case")
             elif func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str) and FORMAT_SPEC.search(func.value.value):
@@ -399,7 +422,7 @@ class Scan:
                 continue  # a class followed from its use: judged by uses_class
             if id(n) in judged:
                 continue
-            for what in _constructs(n, self.string_params if via is None else set()):
+            for what in _constructs(n, self.string_params if via is None else set(), names):
                 self.construct(what, source, line, via)
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for deco in n.decorator_list:
