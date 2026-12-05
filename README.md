@@ -67,9 +67,19 @@ Good candidates do real work in each call, like the string algorithm above, nume
 dynamic programming. A function that does a few arithmetic operations per call gets slower,
 not faster, so port the loop that calls it.
 
-Mojo is young. Classes stay in Python, generators cannot be ported yet, and regular expressions,
-JSON or dates have to call back into Python. You are told up front what can be ported and what
-stays.
+You are told up front what can be ported and what stays in Python:
+
+- **Mojo's limits today.** No inheritance (structs share behavior through traits) and no
+  generators (`yield`): a class hierarchy or a generator stays in Python.
+- **The tool's limit today.** Only functions are ported: classes stay in Python for now, though a
+  plain class could become a Mojo struct
+  ([#64](https://github.com/msaelices/mojo-anything/issues/64)).
+- **Packages.** Mojo's standard library has no regular expressions, JSON or dates. Community
+  packages cover them (`mojo-regex`, `emberjson`, `mojo_datetime`, ...), and the tool keeps a
+  catalog of the [modular-community](https://repo.prefix.dev/modular-community) channel, checked
+  against the compiler, saying which import with it (`capabilities packages` checks again). At
+  the last check (2026-12-04) none of these imported with Mojo 1.2, so such calls go back into
+  Python.
 
 ## Status
 
