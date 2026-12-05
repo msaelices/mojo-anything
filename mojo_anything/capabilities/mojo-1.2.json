@@ -1237,6 +1237,102 @@
       ]
     },
     {
+      "id": "mojo-keywords",
+      "python": "a variable, parameter, function, class or field named `match`, `case`, `ref`, `var`, `struct`, `trait`, `comptime`, `fn` or `Self`; a parameter named `out`, `mut`, `deinit`, `imm` or `read`",
+      "status": "trap",
+      "note": "Valid in Python (`match` and `case` are soft keywords), refused in Mojo, with messages that vary (\"unexpected token in expression\", \"expected argument name\", \"cannot be used as a function name\", \"'fn' has been removed\"). Rename it in the port (`match_`); bridge renames the port's functions and parameters itself, and the bindings keep the original's names for callers.",
+      "probes": [
+        {
+          "code": [
+            "def main():",
+            "    var match = 1",
+            "    print(match)"
+          ],
+          "builds": false,
+          "error": "unexpected token in expression",
+          "line": 2
+        },
+        {
+          "code": [
+            "def f(match: Int) -> Int:",
+            "    return match",
+            "",
+            "",
+            "def main():",
+            "    print(f(1))"
+          ],
+          "builds": false,
+          "error": "expected argument name",
+          "line": 1
+        },
+        {
+          "code": [
+            "def main():",
+            "    var match_ = 1",
+            "    print(match_)"
+          ],
+          "builds": true,
+          "stdout": "1"
+        },
+        {
+          "code": [
+            "def match() -> Int:",
+            "    return 1",
+            "",
+            "",
+            "def main():",
+            "    print(match())"
+          ],
+          "builds": false,
+          "error": "cannot be used as a function name",
+          "line": 1
+        },
+        {
+          "code": [
+            "def main():",
+            "    var fn = 1",
+            "    print(fn)"
+          ],
+          "builds": false,
+          "error": "'fn' has been removed",
+          "line": 2
+        },
+        {
+          "code": [
+            "def main():",
+            "    var Self = 1",
+            "    print(Self)"
+          ],
+          "builds": false,
+          "error": "'Self' type may only be used inside a struct",
+          "line": 2
+        },
+        {
+          "code": [
+            "def main():",
+            "    var comptime = 1",
+            "    print(comptime)"
+          ],
+          "builds": false,
+          "error": "expected '(' after 'comptime'",
+          "line": 2
+        },
+        {
+          "code": [
+            "def f(out: Int) -> Int:",
+            "    return out",
+            "",
+            "",
+            "def main():",
+            "    print(f(1))"
+          ],
+          "builds": false,
+          "error": "expected argument name",
+          "line": 1
+        }
+      ]
+    },
+    {
       "id": "walrus",
       "python": "`:=`",
       "status": "trap",

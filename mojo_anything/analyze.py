@@ -257,6 +257,30 @@ def _nodes(node: ast.AST):
                 todo.extend(v for v in value if isinstance(v, ast.AST))
 
 
+# Valid Python names that Mojo 1.2 refuses wherever a name is bound (`match` and `case` are soft
+# keywords in Python), and those it refuses as a parameter name only: the port renames them.
+MOJO_KEYWORDS = {"match", "case", "ref", "var", "struct", "trait", "comptime", "fn", "Self"}
+MOJO_PARAM_KEYWORDS = {"out", "mut", "deinit", "imm", "read"}
+
+
+def _keyword_name(node: ast.AST) -> str | None:
+    """The Mojo keyword a node binds as a name (a variable, parameter, function, class, field,
+    exception or import alias, match capture), if any."""
+    if isinstance(node, ast.arg):
+        return node.arg if node.arg in MOJO_KEYWORDS | MOJO_PARAM_KEYWORDS else None
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+        name = node.id
+    elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and isinstance(node.value, ast.Name) and node.value.id == "self":
+        name = node.attr  # a field, should the class become a struct
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+        name = node.name
+    elif isinstance(node, ast.alias):
+        name = node.asname
+    else:
+        return None
+    return name if name in MOJO_KEYWORDS else None
+
+
 # Arguments of `sum` that are ints whatever the function's inputs: no float-sum risk.
 INT_VALUED = {"range", "len", "ord", "int"}
 
@@ -426,6 +450,8 @@ class Scan:
                 continue
             for what in _constructs(n, self.string_params if via is None else set(), names):
                 self.construct(what, source, line, via)
+            if keyword_name := _keyword_name(n):
+                self.construct("mojo-keywords", source, line, via, keyword_name)
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for deco in n.decorator_list:
                     target = deco.func if isinstance(deco, ast.Call) else deco
