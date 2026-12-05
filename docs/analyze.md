@@ -67,15 +67,36 @@ The rule is shared with `bridge` (DECISIONS.md F3):
 
 5. **Classes** (in progress: #64, docs/classes.md). Each public class, or each one `--fn` names,
    is judged as a whole by `classes.plan_class`, then each method's body is scanned as a
-   function's. It is blocked by inheritance (a base, or a subclass in the unit), a class
-   decorator, a metaclass, `__slots__`, a decorated method, a special method outside the design's
-   table, a field `__init__` assigns only on some paths, an attribute assigned or deleted outside
-   `__init__`, `__init__` calling a method or letting `self` escape, the class machinery
-   (`__dict__`, `type(self)`, `setattr`), the default `repr` or `hash`, a `__hash__` built on
-   `hash()`, identity tests on `self`, and **aliasing**: a field that is mutable (or not known
-   immutable) and that `__init__` takes from the caller as is, a method returns, passes to a call
-   that may keep it, or stores elsewhere. Returning an element of a mutable field is a risk. The
-   report lists each class's `fields` (in `__init__`'s order) and `methods`, and `ported_classes`.
+   function's. What gate cannot check is refused here, by what is allowed rather than by a list
+   of what is not:
+   - **Structure**: no inheritance (a base, or a subclass in the unit), class decorator,
+     metaclass, `__slots__`, special name as a class attribute, decorated method, special method
+     outside the design's table, `*args`, mutable default, or function or class defined in a
+     method.
+   - **Fields**: assigned by `__init__` on every path; none added or deleted elsewhere, by the
+     class or by code of the unit holding an instance; `__init__` neither calls a method nor lets
+     `self` escape. Private names are keyed as Python stores them (`_Bag__n`).
+   - **Each field's kind**: a *scalar* (immutable values), a *container* the class builds itself
+     (a literal, `list(...)`, `sorted(...)`, `.copy()`), or *untyped* (a parameter kept as given).
+     A value of any other kind (the caller's list, `xs or []`, `[xs]`, another field) blocks.
+     record will check, in every recorded state, that scalars and untyped fields hold immutable
+     values and containers immutable elements (stage 4).
+   - **Where a container may appear**: only as the receiver of a method that does not hand it out
+     (`append`, `pop`, `get`, not `keys()`), an index's base, an argument of a built-in that keeps
+     nothing (`len`, `sorted`, not `map` or `zip`), a loop's iterable or an eager comprehension's,
+     in a comparison, or as an argument of the class's own method that uses it the same way.
+     Anywhere else (returned, stored, in a display, a lambda, a generator, `:=`, unpacking) it
+     blocks. A plainly mutable element stored in it blocks too.
+   - **Where `self` may appear**: as a receiver, a method's whole result, `isinstance`'s argument
+     or in a comparison (not `is`); never passed, stored or printed.
+   - **State the fields do not capture**: module-level values that are not immutable constants,
+     read by a method or a function it calls; `global`; class attributes assigned anywhere.
+   - **Python's defaults**: the default `repr` and `hash`, a `__hash__` built on `hash()`, the
+     class machinery (`__dict__`, `type(self)`, `setattr`).
+
+   Not checked here, and seen by gate instead: an `__eq__` or `__bool__` returning something other
+   than a bool (the recorded result differs from the port's). The report lists each class's
+   `fields` (in `__init__`'s order), their `kinds` and `methods`, and `ported_classes`.
 
 For a Mojo without a matrix (a nightly), the newest older matrix is used and the report says so.
 

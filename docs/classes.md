@@ -29,14 +29,17 @@ ported), each reason at `file:line`. It is accepted when:
   instance (in a method, or from elsewhere in the unit), none is deleted, and `__init__` neither
   calls methods of `self` nor lets `self` escape (stores it, passes it on, returns it). A private
   name is keyed by its mangled form (`self.__x` is `_Counter__x`) in the state and the shim.
-- **Fields that cannot be aliased**: each field holds an immutable value (`None`, `bool`, `int`,
-  `float`, `str`, `bytes`, a `tuple` or `frozenset` of these), or a mutable container (`list`,
-  `dict`, `set`) that **never escapes**: built inside the class (`self.items = []`,
-  `self.items = list(items)`; never `self.items = items`), and never returned, yielded, passed to
-  a call other than its own methods and built-ins that do not keep it, or stored elsewhere. Then
-  no caller can hold a reference into the instance, which is what the port cannot reproduce (see
-  Aliasing). A field holding an instance of a class, its own included, is refused (a struct
-  cannot contain itself: Mojo 1.2 refuses `Optional[Node]` in `Node`).
+- **Fields that cannot be aliased**: each field is a *scalar* (immutable values), a *container*
+  the class builds itself (a literal, `list(...)`, `sorted(...)`, `.copy()`; never
+  `self.items = items`), or *untyped* (a parameter kept as given). A container appears only where
+  it cannot be shared: the receiver of a method that does not hand it out, an index's base, an
+  argument of a built-in that keeps nothing, a loop's iterable, a comparison, or an argument of
+  the class's own method that uses it the same way; never returned, stored, captured or put in
+  another value. record checks, in every recorded state, that scalars and untyped fields hold
+  immutable values and containers immutable elements, so no caller can hold a reference into the
+  instance, which is what the port cannot reproduce (see Aliasing). A field holding an instance
+  of a class, its own included, is refused (a struct cannot contain itself: Mojo 1.2 refuses
+  `Optional[Node]` in `Node`).
 - **Class attributes** are immutable values, never assigned or mutated (they become `comptime`
   constants), as F4 asks of module state.
 - **Methods** are instance methods whose bodies are portable, as for functions.

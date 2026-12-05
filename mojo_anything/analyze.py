@@ -705,7 +705,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
         except BridgeFailed as e:
             return refuse(path, 0, "import", f"cannot be imported, so nothing can be recorded: {e}")
     unfit = {name: {"kind": "blocks", "what": "record", "path": path.name,
-                    "why": "no such exported function in the unit" if why == "is not an exported function of the unit" else f"record cannot observe it: it {why}",
+                    "why": "no such exported function or class in the unit" if why == "is not an exported function of the unit" else f"record cannot observe it: it {why}",
                     "line": source.functions[name].lineno if name in source.functions else 0, "function": name}
              for name, why in described["skipped"].items()}
 
@@ -731,7 +731,8 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
             first = next(f for f in per_class[name] if f["kind"] == "blocks")
             report["left_out"][name] = f"{first['path']}:{first['line']}: {first['what']}: {first['why']}"
             chosen_classes.discard(name)
-        report["classes"][name] = {"verdict": verdict, "line": plans[name].line, "fields": plans[name].fields, "methods": plans[name].methods}
+        report["classes"][name] = {"verdict": verdict, "line": plans[name].line, "fields": plans[name].fields,
+                                   "kinds": plans[name].kinds, "methods": plans[name].methods}
 
     chosen = set(functions) if functions else (set() if class_names else set(per_function))
     for name in sorted(per_function):
@@ -777,13 +778,15 @@ def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[s
     per_class, plans = {}, {}
     for name in names:
         cls = source.classes[name]
-        plan = plans[name] = plan_class(cls, source.classes)
+        plan = plans[name] = plan_class(cls, source.classes, source.tree, source.assigned, source.functions)
         findings = [{"kind": "blocks", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.blocks]
         findings += [{"kind": "risk", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.risks]
         if not plan.blocks:
             for stmt in cls.body:
                 if isinstance(stmt, ast.FunctionDef):
-                    findings += Scan(analysis, source, f"{name}.{stmt.name}", set(), [stmt]).findings
+                    # The class itself is judged above: not again as a class a method uses.
+                    findings += [f for f in Scan(analysis, source, f"{name}.{stmt.name}", set(), [stmt]).findings
+                                 if f["what"] != f"class (class {name})" and not f["why"].endswith(f"(through {name})")]
         per_class[name] = findings
     return per_class, plans
 
@@ -952,10 +955,11 @@ def expand(targets: list[str]) -> list[str]:
 def render(report: dict) -> str:
     head = f"{report['unit']}: {report['verdict']}"
     if report["verdict"] != BLOCKED:
-        head += f": {len(report['ported'])} function{'s' * (len(report['ported']) != 1)} ({', '.join(report['ported'])})"
         classes = report.get("ported_classes", [])
+        parts = [f"{len(report['ported'])} function{'s' * (len(report['ported']) != 1)} ({', '.join(report['ported'])})"] if report["ported"] or not classes else []
         if classes:
-            head += f", {len(classes)} class{'es' * (len(classes) != 1)} ({', '.join(classes)})"
+            parts.append(f"{len(classes)} class{'es' * (len(classes) != 1)} ({', '.join(classes)})")
+        head += ": " + ", ".join(parts)
     lines = [head]
     for f in report["findings"]:
         where = f["path"] + (f":{f['line']}" if f["line"] else "") + (f" {', '.join(f['functions'])}" if f["functions"] else "")
