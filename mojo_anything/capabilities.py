@@ -23,6 +23,8 @@ fixing what `check` reports.
 
 from __future__ import annotations
 
+from mojo_anything import command
+
 import argparse
 import json
 import os
@@ -599,7 +601,7 @@ def summary(matrix: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m mojo_anything.capabilities", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(prog=command("capabilities"), description=__doc__.split("\n\n")[0])
     parser.add_argument("--matrix-dir", type=Path, default=MATRIX_DIR, help=argparse.SUPPRESS)
     parser.add_argument("--version", help="the Mojo version whose matrix to use (default: the installed compiler)")
     sub = parser.add_subparsers(dest="command")

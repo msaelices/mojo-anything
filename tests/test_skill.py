@@ -85,3 +85,24 @@ def test_every_command_the_skill_gives_parses(monkeypatch):
         tool, args = words[0], [w.replace("<unit>", "unit") for w in words[1:]]
         with pytest.raises(_Parsed):
             importlib.import_module(f"mojo_anything.{tool}").main(args)
+
+
+def test_tools_name_their_commands_as_the_user_runs_them(monkeypatch):
+    from mojo_anything import command
+
+    monkeypatch.delenv("MOJO_ANYTHING_CLI", raising=False)
+    assert command("bridge") == "python -m mojo_anything.bridge"
+    monkeypatch.setenv("MOJO_ANYTHING_CLI", "../ma/bin/mojo-anything")
+    assert command("bridge") == "../ma/bin/mojo-anything bridge"
+    monkeypatch.setenv("MOJO_ANYTHING_CLI", "my tools/bin/mojo-anything")
+    assert command("gate") == "'my tools/bin/mojo-anything' gate"
+
+
+def test_generated_files_name_the_wrapper_whoever_generated_them():
+    """bridge check compares the shim with what bridge generates: its text must not depend on how
+    bridge was started, or a folder built through the wrapper would fail a check run as a module."""
+    from mojo_anything import bridge
+
+    spec = {"module": "m", "functions": {}}
+    assert "mojo-anything bridge refresh" in bridge.shim(spec, {})
+    assert "python -m" not in bridge.shim(spec, {}) + bridge.port_template("m", {})
