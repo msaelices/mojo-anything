@@ -52,11 +52,12 @@ from pathlib import Path
 from typing import Any
 
 from mojo_anything import bridge, diff, fuzz
-from mojo_anything.cases import (CASES_FILE, SIDECAR_FILE, Case, UnencodableValue, _atomic_write, _call_key, case_line, decode_value,
+from mojo_anything.cases import (CASES_FILE, SIDECAR_FILE, Case, UnencodableValue, _atomic_write, _call_key, decode_value,
                                  encode_value, read_recording)
 from mojo_anything.diff import KNOWN_DIFFS_FILE, Port, _accepted_by, compare, denied_paths, preflight, run_on_port
 from mojo_anything.lock import LOCK_FILE
-from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed, _comparable
+from mojo_anything.verify import rerun_mismatches
+from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed
 
 BASELINE_FILE = "gate.json"
 DECLARED_FILE = "python-calls.jsonl"
@@ -82,6 +83,7 @@ class Check:
 class Result:
     checks: list[Check] = field(default_factory=list)
     loosened: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # said on the first line, not loosenings
     seed: int = 0
     baseline: dict | None = None  # the last pass's, if any
     updated: bool = False  # this pass wrote a new baseline
@@ -96,7 +98,7 @@ class Result:
 
     def first_line(self) -> str:
         line = "gate: PASS" if self.passed else f"gate: FAIL ({', '.join(self.failed)})"
-        notes = list(self.loosened)
+        notes = list(self.loosened) + list(self.notes)
         if self.baseline is None:
             notes.append(f"no {BASELINE_FILE} yet: nothing to ratchet against" + ("; this pass sets it" if self.passed else ""))
         return line + f" [{'; '.join(notes)}]"
@@ -699,6 +701,7 @@ def gate(
     if verdict is None:
         return result  # nothing else can be trusted: the recording or the build is not what it claims
     rec = read_recording(recording_dir)
+    result.notes += verdict.notes
     if rec.settings.get("float_tolerance") is not None:
         result.loosened.append(f"floats within a relative {rec.settings['float_tolerance']:g}")
     if not rec.settings.get("compare_messages"):
@@ -727,27 +730,11 @@ def gate(
 
     # recording-rerun: the original still does what the recording says, every case.
     def rerun():
-        per_call = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
         if rec.unit.get("language", "python") == "python" and any(c.crash is not None for c in rec.cases):
             crashes = sum(1 for c in rec.cases if c.crash is not None)
             return Check("recording-rerun", False, f"{crashes} recorded crashes in the recording of a Python unit, which cannot crash",
                          "record the unit again; never edit a recording by hand")
-        original = Original(target, per_call, load_timeout)
-        mismatched, compared = [], 0
-        try:
-            for case in rec.cases:
-                expected = json.loads(case_line(case))
-                status, line = original.request(("call", case.fn, expected["args"], expected["kwargs"]))
-                compared += 1
-                if case.timeout:
-                    if status != "timeout":
-                        mismatched.append(f"{diff._call_text(case)} (recorded as a timeout)")
-                    continue
-                if status != "ok" or _comparable(line, rec.settings["compare_messages"]) != _comparable(
-                        {k: v for k, v in expected.items() if k != "src"}, rec.settings["compare_messages"]):
-                    mismatched.append(diff._call_text(case))
-        finally:
-            original.close()
+        mismatched, compared = rerun_mismatches(rec, target, load_timeout)
         if mismatched:
             return Check("recording-rerun", False, f"{len(mismatched)} of {compared} recorded calls: the original does something else now: "
                          + "; ".join(mismatched[:5]), "record the unit again; never edit a recording by hand")

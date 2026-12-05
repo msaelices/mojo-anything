@@ -386,6 +386,7 @@ class Result:
     timeout: float | None = None  # per call, when diff ran with another than the recording's
     run: dict = field(default_factory=dict)  # what this verdict is of: a nonce and hashes
     isolated: bool = True
+    notes: list[str] = field(default_factory=list)  # from verify: not loosenings, said on the first line
 
     @property
     def passed(self) -> bool:
@@ -413,6 +414,8 @@ class Result:
             line += " (" + "; ".join(loosened) + ")"
         if self.undefined:
             line += f"; {self.undefined} recorded crashes of the original not counted"
+        if self.notes:
+            line += "; " + "; ".join(self.notes)
         return line
 
     def to_json(self) -> dict:
@@ -509,6 +512,7 @@ def diff(
     verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout)
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
     rec = verified.recording
+    notes = list(verified.notes)
 
     known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
     if known_diffs is not None and not known_diffs.is_file():
@@ -519,7 +523,7 @@ def diff(
     result = Result(total=len(rec.cases), settings=dict(rec.settings), known_name=known_path.name,
                     python_calls=list(build_info.get("python_calls") or []),
                     timeout=timeout if timeout is not None and timeout != recorded_timeout else None,
-                    isolated=isolation,
+                    isolated=isolation, notes=notes,
                     run={"nonce": nonce if nonce is not None else uuid.uuid4().hex, "cases_sha256": sidecar["cases"]["sha256"], "appended_sha256": sidecar["appended"]["sha256"],
                          "extension_sha256": build_info["extension_sha256"]})
     result.known = read_known_diffs(known_path, {c.fn for c in rec.cases})
