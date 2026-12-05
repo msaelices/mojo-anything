@@ -25,7 +25,9 @@ analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench 
    x86-64 or macOS on Apple silicon; the first run installs Mojo 1.2 in the checkout. Below,
    `MA` is the script's path. Run it from the user's project (paths are read from there). Give
    units as `.py` paths; a module name works only for an installed module. The checkout's
-   `docs/*.md` (`record.md`, `cases-schema.md` for value formats, `gate.md`) explain every tool.
+   `docs/*.md` (`record.md`, `cases-schema.md` for value formats, `gate.md`) explain every tool;
+   their examples run from the checkout (`pixi run python -m mojo_anything.<tool> ...`): from the
+   user's project, run `$MA <tool>` with the same arguments.
 2. **The original runs in the checkout's environment** (Python 3.13), not the user's. If its
    imports are missing there, analyze says `cannot be imported`: an environment problem, not a
    Mojo limit. Tell the user, who can add the packages to the checkout

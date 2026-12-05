@@ -27,7 +27,13 @@ IFS=: read -r -a inherited <<< "${PYTHONPATH:-}"
 for entry in "${inherited[@]+"${inherited[@]}"}"; do
     [[ "$entry" == /* ]] && pythonpath="$pythonpath:$entry"
 done
-# The tools name their commands as the user typed this script (MOJO_ANYTHING_CLI).
-MOJO_ANYTHING_CLI="$0" PYTHONSAFEPATH=1 PYTHONPATH="$pythonpath" exec pixi run --frozen \
+# The tools name their commands the way the user can run this script again (MOJO_ANYTHING_CLI):
+# `mojo-anything` when that is this script on PATH, else the path it was started by.
+cli="$0"
+on_path="$(command -v mojo-anything 2>/dev/null || true)"
+if [[ -n "$on_path" && "$(readlink -f "$on_path")" == "$(readlink -f "$0")" ]]; then
+    cli="mojo-anything"
+fi
+MOJO_ANYTHING_CLI="$cli" PYTHONSAFEPATH=1 PYTHONPATH="$pythonpath" exec pixi run --frozen \
     --manifest-path "$root/pixi.toml" --environment "${MOJO_ANYTHING_ENV:-default}" \
     python -P -m "mojo_anything.$tool" "$@"

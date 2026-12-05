@@ -94,6 +94,8 @@ def test_tools_name_their_commands_as_the_user_runs_them(monkeypatch):
     assert command("bridge") == "python -m mojo_anything.bridge"
     monkeypatch.setenv("MOJO_ANYTHING_CLI", "../ma/bin/mojo-anything")
     assert command("bridge") == "../ma/bin/mojo-anything bridge"
+    monkeypatch.setenv("MOJO_ANYTHING_CLI", "my tools/bin/mojo-anything")
+    assert command("gate") == "'my tools/bin/mojo-anything' gate"
 
 
 def test_generated_files_name_the_wrapper_whoever_generated_them():
