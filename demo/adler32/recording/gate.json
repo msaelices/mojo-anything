@@ -1,0 +1,12 @@
+{
+  "assertions": 7,
+  "extension_sha256": "a5560ce0048dcf44c70d1ba9461a99c70a5da495eec0f56228c4a29269f43f65",
+  "known_diffs": 0,
+  "recording": {
+    "appended": 0,
+    "appended_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "recorded": 231,
+    "recorded_sha256": "7d526973811c76e57e5fea12778017ae32af53da03690a1d29e4f26c26d30c48"
+  },
+  "tests": 5
+}

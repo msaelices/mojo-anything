@@ -1,0 +1,22 @@
+{
+  "functions": {
+    "adler32": {
+      "doc": "Function implements adler-32 hash.",
+      "mutates": [],
+      "params": [
+        {
+          "default": null,
+          "kind": "positional",
+          "mojo": "String",
+          "name": "plain_text"
+        }
+      ],
+      "returns": "Int",
+      "signature": "adler32(plain_text: str) -> int"
+    }
+  },
+  "module": "adler32",
+  "schema": "mojo-anything/bridge@1",
+  "skipped": {},
+  "unit": "adler32.py"
+}

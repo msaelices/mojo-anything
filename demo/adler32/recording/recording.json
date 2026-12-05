@@ -1,0 +1,39 @@
+{
+  "schema": "mojo-anything/recording@1",
+  "unit": {
+    "language": "python",
+    "module": "adler32",
+    "target": "adler32.py",
+    "functions": [
+      "adler32"
+    ],
+    "skipped": {},
+    "generator": {
+      "cases_per_function": 200,
+      "seed": 0
+    },
+    "timeout": 5.0
+  },
+  "fingerprint": {
+    "files": {
+      "adler32.py": "5598e1237fd8a22c08126cdd0213fe4d7ea78bd49b8fa82d5192ad6cf198969c"
+    },
+    "python": "3.13.18",
+    "implementation": "CPython",
+    "platform": "linux-x86_64",
+    "tz": "CET/CEST",
+    "locale": "LC_CTYPE=en_US.UTF-8;LC_NUMERIC=C;LC_TIME=C;LC_COLLATE=C;LC_MONETARY=C;LC_MESSAGES=C;LC_PAPER=C;LC_NAME=C;LC_ADDRESS=C;LC_TELEPHONE=C;LC_MEASUREMENT=C;LC_IDENTIFICATION=C"
+  },
+  "settings": {
+    "compare_messages": true,
+    "float_tolerance": null
+  },
+  "cases": {
+    "count": 231,
+    "sha256": "7d526973811c76e57e5fea12778017ae32af53da03690a1d29e4f26c26d30c48"
+  },
+  "appended": {
+    "count": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}
