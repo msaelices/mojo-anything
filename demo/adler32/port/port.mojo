@@ -58,8 +58,10 @@ def _sums[dt: DType](xs: Span[Scalar[dt], _]) -> Int:
 
 
 def _decoded_sums(bytes: Span[Byte, _]) -> Int:
-    """The sums over the code points of valid UTF-8 (a String always is), decoded one chunk at
-    a time into a buffer: the lead byte gives the length, and the bytes it promises are there.
+    """The sums over the code points of valid UTF-8, decoded one chunk at a time into a buffer:
+    the lead byte gives the length, and the bytes it promises are there. A String from Python
+    always is valid UTF-8; one built with `unsafe_from_utf8` from bad bytes could be read past
+    its end.
     """
     var a: UInt64 = 1
     var b: UInt64 = 0

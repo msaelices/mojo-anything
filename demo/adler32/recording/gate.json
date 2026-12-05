@@ -5,8 +5,8 @@
   "recording": {
     "appended": 0,
     "appended_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "recorded": 229,
-    "recorded_sha256": "b0b028bc53cc2d264f5ad7ef65f61c0a3ec8d33442f89923f2b8188f1ff6ba62"
+    "recorded": 231,
+    "recorded_sha256": "7d526973811c76e57e5fea12778017ae32af53da03690a1d29e4f26c26d30c48"
   },
   "tests": 5
 }

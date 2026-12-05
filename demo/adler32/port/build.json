@@ -8,7 +8,7 @@
     "_mojo_adler32.mojo": "657a54d012e0413be1b5fd05d2bb25d577fe75492dd8ff204332319095a0e31f",
     "adler32_port.py": "4202f8d4f46e7e4a40bda9edfbbd7370ed73f73b154ff7913ea3b0dd169cbd94",
     "bridge.json": "1f672e5bead2f172d290e43e586ce58d68d34046ea30f5632a1ca96c78d4c0cc",
-    "port.mojo": "6fc126de592e8091a154701a5c5ce44eba7fe83f143d737fd7ce2cab828893ac",
+    "port.mojo": "199ac2ffaea24c8d0d78dd5f8b138034d35fa4573b15782dfed79e290afb2307",
     "test_adler32.mojo": "2a20894ad287d69bddf1ac26e37c92667b1eb0ffb0cde05f5170479be65361f4"
   },
   "warnings": []

@@ -17,8 +17,8 @@ mojo-anything and called from Python:
 | [Levenshtein distance](demo/levenshtein/README.md) | two words of 30 characters | 113 µs | 1.79 µs | **63x** |
 | | two words of 100 characters | 1.23 ms | 3.52 µs | **351x** |
 | | two words of 400 characters | 22.9 ms | 17.6 µs | **1300x** |
-| [Adler-32 checksum](demo/adler32/README.md) | 1 KB of text | 207 µs | 2.40 µs | **86x** |
-| | 1 MB of text | 205 ms | 1.34 ms | **152x** |
+| [Adler-32 checksum](demo/adler32/README.md) | 1000 characters of text | 207 µs | 2.40 µs | **86x** |
+| | 1,000,000 characters of text | 205 ms | 1.34 ms | **152x** |
 | | 64 K characters of Japanese | 17.5 ms | 427 µs | **41x** |
 
 Each matches its original on every recorded call and on thousands of new ones, with no
@@ -62,7 +62,7 @@ kernel isolation Linux gives it, and only if you agree.
   today and whether it will get faster. If the answer is no, the port stops there.
 - **Faster still, on request.** Once the port is correct, the agent can switch to a faster
   algorithm or use SIMD, re-checking after each change. That took Levenshtein from 27x to 212x,
-and Adler-32 on 1 MB from 20x to 152x.
+  and Adler-32 on long text from 20x to 152x.
 
 ## What to port
 
