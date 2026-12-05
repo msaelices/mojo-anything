@@ -88,6 +88,29 @@ way.
   each field a property that reads and writes it (so `obj.x = 5` from callers still works), and
   exactly the special methods the original defines.
 
+## Ownership and copies
+
+A port is fast when it copies only what it must. Heap-owning values (`String`, `List`, structs
+holding them) are where copies cost, so the generated code and the skill follow these rules:
+
+- **A struct with heap-owning fields is `Copyable` and `Movable`, never `ImplicitlyCopyable`.**
+  Every copy is then an explicit `.copy()` the compiler makes you write (an implicit one is a
+  compile error: "cannot be implicitly copied"), so the copies a port makes are visible and
+  counted. `ImplicitlyCopyable` only for structs of trivial fields (`Int`, `Float64`, `Bool`).
+- **Arguments by convention, not by copy.** A method that reads `self` or an argument takes it
+  borrowed (`imm`, the default); one that changes it takes `mut`; one that keeps it (stores it in
+  a field) takes `var`, and the caller hands it over with the transfer sigil `^` when it no longer
+  needs it (`self.items = items^`). A method returning a field without copying it returns a
+  reference (`-> ref[self.items] List[Int]`; the origin names the field).
+- **The bindings work on the value in place.** A bound method gets a `Pointer` to the struct
+  inside its Python object, so calling it copies nothing; only arguments and results cross the
+  bridge, converted.
+- **What crosses the bridge is converted, so it is copied.** A `str` becomes a `String`, a list
+  a `List`, and the way back too. `_state()` and the shim's property getters therefore return
+  copies: that is where Python's aliasing (`obj.items.append(x)` changing the instance) and the
+  port part ways (Limits, below), and where a hot loop should not read fields one by one through
+  the shim.
+
 ## Limits, said up front
 
 - **Identity and type checks.** Callers that test `isinstance(x, OriginalClass)` or compare with
@@ -106,4 +129,4 @@ way.
 5. bridge: struct stubs, type bindings, shim class.
 6. diff, fuzz, gate: instances from state, `self_after`.
 7. selftest rows (a port that does not mutate `self`, one that adds `__le__` the original lacks)
-   and a demo with a real class.
+   and a demo with a real class, with its copies counted.
