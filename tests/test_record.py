@@ -573,7 +573,7 @@ def test_a_class_whose_state_is_not_in_its_fields_is_refused(tmp_path):
 
         Tally.seen = {}
         """)
-    with pytest.raises(RecordFailed, match="Tally.add does something else on an instance rebuilt from its fields"):
+    with pytest.raises(RecordFailed, match="Tally.add changes a class attribute or a module global"):
         record(unit, tmp_path / "rec", functions=["Tally"], count=20)
 
 
@@ -588,3 +588,102 @@ def test_a_field_holding_a_list_of_lists_is_refused(tmp_path):
         """)
     with pytest.raises(RecordFailed, match="field rows of a Grid held a list"):
         record(unit, tmp_path / "rec", functions=["Grid"], count=20)
+
+
+def test_state_kept_in_a_file_is_caught_by_the_call_on_a_rebuilt_instance(tmp_path):
+    unit = _unit(tmp_path, """\
+        from pathlib import Path
+
+        LOG = Path(__file__).parent / "log.txt"
+
+
+        class Log:
+            def __init__(self):
+                self.n = 0
+                LOG.write_text("")
+
+            def put(self, x: int) -> None:
+                self.n += 1
+                with open(LOG, "a") as f:
+                    f.write("x\\n")
+
+            def total(self) -> int:
+                return len(LOG.read_text().splitlines())
+        """)
+    with pytest.raises(RecordFailed, match="Log"):
+        record(unit, tmp_path / "rec", functions=["Log"], count=40)
+
+
+def test_parameters_hinted_with_classes_of_the_unit_get_real_instances(tmp_path):
+    unit = _unit(tmp_path, """\
+        class A:
+            def __init__(self, x: int):
+                self.x = x
+
+
+        class B:
+            def __init__(self, y: int):
+                self.y = y
+
+            def dot(self, other: "B") -> int:
+                return self.y * other.y
+
+            def with_a(self, a: A) -> int:
+                return self.y + a.x
+        """)
+    out = tmp_path / "rec"
+    record(unit, out, functions=["A", "B"], count=40)
+    rec = read_recording(out)
+    dots = [c for c in rec.cases if c.fn == "B.dot"]
+    assert dots and all(c.has_ok for c in dots)  # never None in place of an instance
+    assert any(c.fn == "B.with_a" and c.has_ok for c in rec.cases)
+
+
+def test_a_partner_that_cannot_be_built_leaves_the_step_out(tmp_path):
+    unit = _unit(tmp_path, """\
+        class P:
+            def __init__(self, x: int):
+                if x < 0:
+                    raise ValueError("negative")
+                self.x = x
+
+            def __add__(self, other):
+                return P(self.x + other.x)
+        """)
+    out = tmp_path / "rec"
+    record(unit, out, functions=["P"], count=40)
+    adds = [c for c in read_recording(out).cases if c.fn == "P.__add__"]
+    assert adds and not any(c.err for c in adds)
+
+
+def test_an_instance_handed_out_inside_another_value_is_refused(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Node:
+            def __init__(self, v: int):
+                self.v = v
+
+            def pair(self) -> list:
+                return [self, self.v]
+        """)
+    with pytest.raises(RecordFailed, match="hands its instance out inside another value"):
+        record(unit, tmp_path / "rec", functions=["Node"], count=40)
+
+
+def test_a_file_a_method_reads_is_fingerprinted(tmp_path):
+    (tmp_path / "data.txt").write_text("hello")
+    unit = _unit(tmp_path, """\
+        from pathlib import Path
+
+        HERE = Path(__file__).parent
+
+
+        class Reader:
+            def __init__(self):
+                self.n = 0
+
+            def read(self) -> str:
+                return (HERE / "data.txt").read_text()
+        """)
+    out = tmp_path / "rec"
+    record(unit, out, functions=["Reader"], count=20)
+    assert "data.txt" in read_recording(out).fingerprint["files"]

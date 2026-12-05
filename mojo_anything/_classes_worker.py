@@ -3,8 +3,9 @@
 A class is recorded by sequences of calls: a constructor, then methods chosen at random, each a
 case with the instance's state (its fields) before and after. Every state record sees is checked:
 a field holds a deeply immutable value, or exactly a list, dict or set of them, so no caller can
-hold a reference into the instance. Each method call is made again on an instance rebuilt from
-the recorded state, and must do the same: the fields are the whole state.
+hold a reference into the instance. A call that changes the class's attributes or the module's
+globals is refused. record makes each method call again, in another process, on an instance
+rebuilt from the recorded state (`rerun`): it must do the same, so the fields are the whole state.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import contextlib
 import inspect
 import io
 import random
+import sys
 from typing import Any, get_type_hints
 
 from mojo_anything import generate
@@ -79,16 +81,23 @@ class Classes:
         names = list(vars(obj))
         if self.fields.get(cls) is None:
             self.fields[cls] = names
-        if names != self.fields[cls]:
-            raise NotRecordable(f"a {cls.__name__} has fields {names}, another had {self.fields[cls]}: every instance has the same fields")
+        if set(names) != set(self.fields[cls]):
+            raise NotRecordable(f"a {cls.__name__} has fields {sorted(names)}, another had {sorted(self.fields[cls])}: every instance has the same fields")
         for name in names:
             check_field(cls, name, vars(obj)[name])
-        return _fresh(vars(obj))  # a snapshot: the instance's own containers change later
+        # A snapshot, in the class's first order: the instance's own containers change later.
+        return _fresh({name: vars(obj)[name] for name in self.fields[cls]})
 
     def to_value(self, value: Any, me: Any = None, top: bool = True) -> Any:
-        """A recordable value: instances of recorded classes as `Obj`, `self` itself as `SELF`."""
-        if me is not None and value is me and top:
-            return SELF
+        """A recordable value: instances of recorded classes as `Obj`, `self` itself as `SELF` (only
+        as a whole result). An instance inside another value, or one of its field's containers
+        handed out, is refused: a port would hand out a copy."""
+        if me is not None and value is me:
+            if top:
+                return SELF
+            raise NotRecordable("a method hands its instance out inside another value")
+        if me is not None and type(value) in (list, dict, set) and any(value is v for v in vars(me).values()):
+            raise NotRecordable("a method hands out one of its fields' containers itself")
         if type(value) in self.fields:
             return Obj.of(self.qualname(type(value)), self.state(value))
         if isinstance(value, list):
@@ -97,8 +106,6 @@ class Classes:
             return tuple(self.to_value(v, me, False) for v in value)
         if isinstance(value, dict):
             return {self.to_value(k, me, False): self.to_value(v, me, False) for k, v in value.items()}
-        if any(value is m for m in ([me] if me is not None else [])):
-            raise NotRecordable("an instance hands itself out inside another value")
         return value
 
     def from_value(self, value: Any) -> Any:
@@ -151,8 +158,14 @@ def plan(cls: type, count: int, seed: int) -> dict:
     unbound = object.__new__(cls)
     ctor = generate.calls_for(unbound.__init__, max(count, 1), seed) if "__init__" in vars(cls) else [([], {})] * max(count, 1)
     methods = methods_of(cls)
-    per_method = {m: generate.calls_for(getattr(unbound, m), max(count, 1), seed + k + 1) for k, m in enumerate(methods)}
     instance_params = {m: _instance_params(cls, m) for m in methods}
+    per_method = {m: generate.calls_for(getattr(unbound, m), max(count, 1), seed + k + 1, frozenset(n for _, n, _ in instance_params[m]))
+                  for k, m in enumerate(methods)}
+    partners: dict[type, list] = {cls: ctor}
+    for params in instance_params.values():
+        for _, _, other in params:
+            if other not in partners:
+                partners[other] = generate.calls_for(object.__new__(other).__init__, max(count, 1), seed) if "__init__" in vars(other) else [([], {})]
     sequences = []
     for i in range(max(1, count // 4)):
         steps = []
@@ -160,9 +173,9 @@ def plan(cls: type, count: int, seed: int) -> dict:
             m = rng.choice(methods)
             args, kwargs = rng.choice(per_method[m])
             args = list(args)
-            for index, name in instance_params[m]:
-                partner = rng.choice(ctor)
-                value = {"$new": [[encode_value(a) for a in partner[0]], {k: encode_value(v) for k, v in partner[1].items()}]}
+            for index, name, other in instance_params[m]:
+                partner = rng.choice(partners[other])
+                value = {"$new": [other.__name__, [encode_value(a) for a in partner[0]], {k: encode_value(v) for k, v in partner[1].items()}]}
                 if index < len(args):
                     args[index] = value
                 elif name in kwargs:
@@ -174,17 +187,23 @@ def plan(cls: type, count: int, seed: int) -> dict:
     return {"sequences": sequences}
 
 
-def _instance_params(cls: type, method: str) -> list[tuple[int, str]]:
+def _instance_params(cls: type, method: str) -> list[tuple[int, str, type]]:
+    """Parameters that take an instance of a class of the unit: (index, name, class)."""
     fn = vars(cls)[method]
     params = list(inspect.signature(fn).parameters.values())[1:]
     try:
         hints = get_type_hints(fn)
     except Exception:
         hints = {}
+    module_classes = {c for c in vars(sys.modules[cls.__module__]).values() if inspect.isclass(c) and c.__module__ == cls.__module__}
     out = []
     for index, p in enumerate(params):
-        if hints.get(p.name) is cls or (method in BINARY and index == 0 and p.name == "other"):
-            out.append((index, p.name))
+        hint = hints.get(p.name)
+        named = [c for c in [hint, *getattr(hint, "__args__", ())] if c in module_classes]
+        if named:
+            out.append((index, p.name, named[0]))
+        elif method in BINARY and index == 0 and p.name == "other":
+            out.append((index, p.name, cls))
     return out
 
 
@@ -201,38 +220,68 @@ def run(module, classes: Classes, seq: dict) -> list[dict]:
         return lines
     for method, args, kwargs in seq["steps"]:
         before = classes.state(obj)
-        line, _ = _call(classes, cls, obj, method, args, kwargs, before)
-        again, _ = _call(classes, cls, classes.rebuild(cls, _fresh(before)), method, args, kwargs, before)
-        if _comparable(again) != _comparable(line):
-            raise NotRecordable(f"{cls.__name__}.{method} does something else on an instance rebuilt from its fields: "
-                                "its behavior depends on state the fields do not hold")
+        try:
+            line, _ = _call(classes, cls, obj, method, args, kwargs, before)
+        except _NoPartner:
+            continue  # an instance argument the plan could not build: the step is left out
         lines.append(line)
     return lines
+
+
+def rerun(module, classes: Classes, cls_name: str, method: str, state_enc: dict, args: list, kwargs: dict) -> dict:
+    """One method call on an instance rebuilt from a recorded state (in a process of its own, so
+    its effects cannot reach the recorded run)."""
+    cls = getattr(module, cls_name)
+    classes.register(cls)
+    state = {k: decode_value(v) for k, v in state_enc.items()}
+    line, _ = _call(classes, cls, classes.rebuild(cls, state), method, args, kwargs, state)
+    return line
+
+
+class _NoPartner(Exception):
+    """A constructor call meant to build an instance argument raised."""
+
+
+def world(cls: type, module) -> str:
+    """The class's attributes and the module's globals that are data, as text: a call that changes
+    them keeps state the fields do not hold."""
+    out = []
+    for where, names in (("class attribute", vars(cls)), ("module global", vars(module))):
+        for name, value in names.items():
+            if name.startswith("__") or inspect.isroutine(value) or inspect.isclass(value) or inspect.ismodule(value) \
+                    or isinstance(value, (staticmethod, classmethod, property)):
+                continue
+            try:
+                text = repr(encode_value(value))
+            except UnencodableValue:
+                text = f"<{type(value).__qualname__} {id(value)}>"
+            out.append(f"{where} {name}={text}")
+    return "\n".join(out)
 
 
 def _fresh(state: dict) -> dict:
     return {k: decode_value(encode_value(v)) for k, v in state.items()}
 
 
-def _comparable(line: dict) -> str:
-    import json
-    return json.dumps({k: v for k, v in line.items() if k != "err"} | ({"err": line["err"]["type"]} if "err" in line else {}), sort_keys=True)
-
-
 def _decode_args(classes: Classes, cls: type, args_enc: list, kwargs_enc: dict) -> tuple[list, dict]:
     def one(v):
         if isinstance(v, dict) and "$new" in v:
-            a, k = v["$new"]
+            name, a, k = v["$new"]
+            other = getattr(sys.modules[cls.__module__], name)
+            classes.register(other)
             try:
-                return cls(*[decode_value(x) for x in a], **{n: decode_value(x) for n, x in k.items()})
-            except Exception:  # noqa: BLE001 - a partner that cannot be built: pass a plain value instead
-                return None
+                return other(*[decode_value(x) for x in a], **{n: decode_value(x) for n, x in k.items()})
+            except Exception:  # noqa: BLE001 - never pass something the plan did not mean
+                raise _NoPartner from None
         return classes.from_value(decode_value(v))
     return [one(a) for a in args_enc], {k: one(v) for k, v in kwargs_enc.items()}
 
 
-def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kwargs_enc: dict, before: dict | None = None) -> tuple[dict, Any]:
+def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kwargs_enc: dict, before: dict | None = None,
+          opened=None) -> tuple[dict, Any]:
     args, kwargs = _decode_args(classes, cls, args_enc, kwargs_enc)
+    module = sys.modules[cls.__module__]
+    world_before = world(cls, module)
     out = io.StringIO()
     fn = f"{cls.__name__}.{method}"
     try:
@@ -244,14 +293,20 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     if before is not None:
         line["self"] = {k: encode_value(v) for k, v in before.items()}
     built = None
+    opened = opened or _OPENED
+    opened.paths, opened.imports = set(), set()
     try:
         with contextlib.redirect_stdout(out):
-            if obj is None:
-                built = cls(*args, **kwargs)
-                result = None
-            else:
-                result = getattr(obj, method)(*args, **kwargs)
-    except Exception as e:  # noqa: BLE001 - an exception is behavior
+            opened.active = True
+            try:
+                if obj is None:
+                    built = cls(*args, **kwargs)
+                    result = None
+                else:
+                    result = getattr(obj, method)(*args, **kwargs)
+            finally:
+                opened.active = False
+    except BaseException as e:  # noqa: BLE001 - SystemExit and KeyboardInterrupt are behavior too, as for functions
         line["err"] = {"type": exception_type_name(e), "message": str(e)}
     else:
         try:
@@ -268,4 +323,15 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
         line["self_after"] = {k: encode_value(v) for k, v in classes.state(obj).items()}
     elif "err" not in line:  # a constructor that returned
         line["self_after"] = {k: encode_value(v) for k, v in classes.state(built).items()}
+    if world(cls, module) != world_before:
+        raise NotRecordable(f"{fn} changes a class attribute or a module global: state the fields do not hold")
+    line["_opened"] = sorted(opened.paths)
+    line["_absent"] = sorted(name for name in opened.imports if name not in sys.modules)
     return line, built
+
+
+class _NoOpened:
+    active, paths, imports = False, set(), set()
+
+
+_OPENED = _NoOpened()  # replaced by the worker's audit-hook tracker (_worker.Opened)

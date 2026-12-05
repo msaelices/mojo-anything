@@ -302,51 +302,117 @@ def _fingerprint_of(original: Original) -> dict:
     return answer
 
 
-def _record_classes(planned: dict, first: Original, second: Original, seed: int, compare_messages: bool, report: Report) -> tuple[list[Case], dict]:
-    """Run each class's sequences twice, in two processes and opposite orders (the second makes
-    each sequence twice), and keep the classes whose every sequence is recorded the same way."""
-    cases: list[Case] = []
+def _record_classes(planned: dict, first: Original, second: Original, target: str, load_timeout: float, timeout: float,
+                    seed: int, compare_messages: bool, report: Report) -> tuple[list[Case], dict, list[str]]:
+    """Record each class (docs/classes.md): its sequences run twice, in two processes and opposite
+    orders (the second makes each sequence twice), and each method call again, in a third
+    process, on an instance rebuilt from its recorded state. A class is kept when every run
+    agrees, every state keeps the rules on fields, and the same call on the same state always has
+    the same outcome. Returns the cases, `unit.classes` and the files the calls opened."""
+    from mojo_anything.cases import _call_key, _outcome_key
+
+    kept: dict[str, list[Case]] = {}
     unit: dict[str, dict] = {}
-    for name, info in planned.items():
-        sequences = info["sequences"]
-        order = list(range(len(sequences)))
-        random.Random(seed).shuffle(order)
-        runs: dict[int, list] = {}
-        refused = None
-        for original, indexes in ((first, list(range(len(sequences)))), (second, [i for i in order for _ in (0, 1)])):
-            for i in indexes:
-                status, answer = original.request(("run_seq", sequences[i]))
-                if status != "ok":
-                    refused = f"could not be run: {status}: {answer}"
+    opened: list[str] = []
+    names = list(planned)
+    rerunner = Original(target, timeout, load_timeout)
+    try:
+        for original in (first, second, rerunner):
+            original.request(("register_classes", names), load_timeout)
+        for name in names:
+            sequences = planned[name]["sequences"]
+            order = list(range(len(sequences)))
+            random.Random(seed).shuffle(order)
+            runs: dict[int, list] = {}
+            refused = None
+            for original, indexes in ((first, list(range(len(sequences)))), (second, [i for i in order for _ in (0, 1)])):
+                for i in indexes:
+                    calls = 1 + len(sequences[i]["steps"])  # --timeout is per call
+                    status, answer = original.request(("run_seq", sequences[i]), timeout * calls)
+                    if status != "ok":
+                        refused = (f"a sequence of {calls} calls did not finish within {timeout}s per call: raise --timeout"
+                                   if status == "timeout" else f"could not be run: {status}: {answer}")
+                    elif "refused" in answer:
+                        refused = answer["refused"]
+                    if refused:
+                        break
+                    runs.setdefault(i, []).append(answer)
+                if refused:
                     break
-                if "refused" in answer:
-                    refused = answer["refused"]
-                    break
-                runs.setdefault(i, []).append(answer)
+            if not refused and any(len({json.dumps([_comparable(line, compare_messages) for line in a["lines"]]) for a in runs[i]}) > 1 for i in runs):
+                refused = ("gives different results when the same calls run again or after other calls: "
+                           "it reads the clock, random, the environment or state outside its fields")
+            if not refused:
+                refused = _rerun_rebuilt(rerunner, name, runs, compare_messages, timeout)
             if refused:
-                break
-        if refused:
-            report.skipped[name] = refused
-            continue
-        if any(len({json.dumps([_comparable(line, compare_messages) for line in answer["lines"]]) for answer in runs[i]}) > 1 for i in runs):
-            report.skipped[name] = ("gives different results when the same calls run again or after other calls: "
-                                    "it reads the clock, random, the environment or state outside its fields")
-            continue
-        fields = next((a["fields"][name] for answers in runs.values() for a in answers if name in a["fields"]), None)
-        qualname = next(a["qualnames"][name] for answers in runs.values() for a in answers)
-        mine = []
-        try:
-            for i in sorted(runs):
-                mine += [Case.from_json({**line, "src": "generated"}) for line in runs[i][0]["lines"]]
-        except RecordingError as e:
-            report.skipped[name] = f"a call could not be recorded: {e}"
-            continue
-        if fields is None:  # no instance was ever built
-            report.skipped[name] = "no generated call built an instance: every constructor call raised"
-            continue
-        cases += mine
-        unit[name] = {"qualname": qualname, "fields": fields}
-    return cases, unit
+                report.skipped[name] = refused
+                continue
+            fields = next((a["fields"][name] for answers in runs.values() for a in answers if name in a["fields"]), None)
+            if fields is None:
+                report.skipped[name] = "no generated call built an instance: every constructor call raised"
+                continue
+            mine, seen = [], {}
+            try:
+                for i in sorted(runs):
+                    for line in runs[i][0]["lines"]:
+                        opened += line.get("_opened", []) + ["?" + n for n in line.get("_absent", [])]
+                        data = {k: v for k, v in line.items() if not k.startswith("_")} | {"src": "generated"}
+                        case = Case.from_json(data)
+                        key, outcome = _call_key(case), _outcome_key(data, compare_messages)
+                        if seen.setdefault(key, outcome) != outcome:
+                            raise RecordingError(f"{case.fn} gives two outcomes for the same call on the same state: "
+                                                 "its behavior depends on state the fields do not hold")
+                        mine.append(case)
+            except RecordingError as e:
+                report.skipped[name] = str(e)
+                continue
+            kept[name] = mine
+            unit[name] = {"qualname": next(a["qualnames"][name] for answers in runs.values() for a in answers), "fields": fields}
+    finally:
+        rerunner.close()
+    # A class whose cases hold instances of a class left out cannot be recorded either.
+    changed = True
+    while changed:
+        changed = False
+        qualnames = {info["qualname"] for info in unit.values()}
+        for name in list(kept):
+            if any(_holds_other(case, qualnames) for case in kept[name]):
+                report.skipped[name] = "its calls take or return instances of a class that could not be recorded"
+                del kept[name], unit[name]
+                changed = True
+    return [c for cases in kept.values() for c in cases], unit, opened
+
+
+def _rerun_rebuilt(rerunner: Original, name: str, runs: dict, compare_messages: bool, timeout: float) -> str | None:
+    for i in sorted(runs):
+        for line in runs[i][0]["lines"]:
+            if "self" not in line:
+                continue  # a constructor: nothing to rebuild
+            method = line["fn"].partition(".")[2]
+            status, answer = rerunner.request(("rerun_step", name, method, line["self"], line["args"], line["kwargs"]), timeout)
+            if status != "ok":
+                return f"{line['fn']} could not be run again on a rebuilt instance: {status}: {answer}"
+            if "refused" in answer:
+                return answer["refused"]
+            again = {k: v for k, v in answer["line"].items() if not k.startswith("_")}
+            if _comparable(again, compare_messages) != _comparable({k: v for k, v in line.items() if not k.startswith("_")}, compare_messages):
+                return (f"{line['fn']} does something else on an instance rebuilt from its fields: "
+                        "its behavior depends on state the fields do not hold")
+    return None
+
+
+def _holds_other(case: Case, qualnames: set[str]) -> bool:
+    from mojo_anything.cases import Obj
+
+    def walk(v):
+        if isinstance(v, Obj):
+            return v.qualname not in qualnames or any(walk(x) for _, x in v.fields)
+        if isinstance(v, (list, tuple, set, frozenset)):
+            return any(walk(x) for x in v)
+        if isinstance(v, dict):
+            return any(walk(k) or walk(x) for k, x in v.items())
+        return False
+    return any(walk(v) for v in [*case.args, *case.kwargs.values(), *case.args_after, *case.kwargs_after.values(), case.ok])
 
 
 def record(
@@ -514,8 +580,20 @@ def record(
                 raise RecordFailed(f"recorded {len(cases)} of {expected} calls; nothing was written")
 
             _require_named(functions if require_named else None, report.skipped)
-            class_cases, classes_unit = _record_classes(class_plan["classes"], first, second, seed, compare_messages, report)
+            class_cases, classes_unit, class_opened = _record_classes(class_plan["classes"], first, second, target, load_timeout, timeout,
+                                                                      seed, compare_messages, report)
+            for path in class_opened:  # as for functions: data next to the unit is fingerprinted, the rest refused
+                if path.startswith("?"):
+                    fingerprint["files"][path] = _worker.ABSENT
+                    continue
+                p = Path(path)
+                if unit_root is not None and p.is_relative_to(unit_root) and p.is_file():
+                    fingerprint["files"][str(p.relative_to(unit_root))] = hashlib.sha256(p.read_bytes()).hexdigest()
+                elif not any(p.is_relative_to(d) for d in python_dirs):
+                    raise RecordFailed(f"a class's method reads a file outside the unit's folder ({p.name}): it depends on the machine; nothing was written")
+            fingerprint["files"] = dict(sorted(fingerprint["files"].items()))
             cases.extend(class_cases)
+            _require_named(functions if require_named else None, report.skipped)
             for case in class_cases:
                 report.per_fn[case.fn][case.outcome()] += 1
             if not cases:
@@ -535,7 +613,7 @@ def record(
                 total = sum(counts.values())
                 if counts["err"] * 2 > total and "." in fn:
                     report.warnings.append(f"{fn} raised in {counts['err']} of {total} cases, on the states the generated sequences reached "
-                                           "(an empty container, say): add type hints, or more calls per sequence")
+                                           "(an empty container, say): type hints on its methods help the sequences reach other states")
                 elif counts["err"] * 2 > total:
                     report.warnings.append(f"{fn} raised in {counts['err']} of {total} cases: the generated inputs may have the wrong types; add type hints or real inputs with --inputs")
                 if counts["timeout"]:

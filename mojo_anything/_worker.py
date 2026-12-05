@@ -322,10 +322,20 @@ def handle(state: State, target: str, request) -> object:
             except (cw.NotRecordable, generate.Unrecordable) as e:
                 skipped[name] = str(e)
         return {"module": module.__name__, "classes": planned, "skipped": skipped}
+    if kind in ("run_seq", "rerun_step", "register_classes") and state.classes is None:
+        state.classes = cw.Classes(state.module)
+    if kind == "register_classes":
+        for name in request[1]:
+            state.classes.register(getattr(state.module, name))
+        return None
+    if kind == "rerun_step":
+        _, cls_name, method, state_enc, args, kwargs = request
+        try:
+            return {"line": cw.rerun(state.module, state.classes, cls_name, method, state_enc, args, kwargs)}
+        except cw.NotRecordable as e:
+            return {"refused": str(e)}
     if kind == "run_seq":
         _, seq = request
-        if state.classes is None:
-            state.classes = cw.Classes(state.module)
         try:
             lines = cw.run(state.module, state.classes, seq)
         except cw.NotRecordable as e:
@@ -414,6 +424,9 @@ class Opened:
             path = os.fsdecode(args[0])
             if not path.endswith((".py", ".pyc")):
                 cls.paths.add(os.path.realpath(path))
+
+
+cw._OPENED = Opened  # class calls track files and imports as function calls do
 
 
 def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
