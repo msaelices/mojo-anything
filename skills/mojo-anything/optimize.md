@@ -60,20 +60,30 @@ suffix both words share.
 
 ### 4. Ownership: copy only what you must
 
-Python passes references and never copies on its own; a Mojo port can copy a `String` or a
-`List` without anyone noticing, and a copy of heap memory per call or per iteration can cost more
-than the work. Say how each value is passed:
+Python passes references and never copies on its own. A Mojo port copies when a value is
+assigned or passed to `var`, and a copy of heap memory per call or per iteration can cost more
+than the work. Mojo 1.2 refuses an implicit copy of a `List` (or of a struct holding one): "cannot
+be implicitly copied". A `String` is `ImplicitlyCopyable`, so its copies are silent, and so are a
+struct's if it is declared `ImplicitlyCopyable`. Say how each value is passed:
 
 - **Borrow by default.** An argument is `imm` (read-only, no copy) unless declared otherwise.
 - **`mut` to change the caller's value in place**, without copying it in and out.
 - **`var` to take ownership**, and hand the value over with the transfer sigil `^` when the
-  caller no longer needs it (`consume(b^)`): it moves, it is not copied. Without `^`, the caller
-  must write `.copy()`.
+  caller no longer needs it (`consume(b^)`): it moves, it is not copied, and using it afterwards
+  is a compile error. Without `^`, a `List` needs `.copy()`; a `String` is copied silently.
+- **A local you return or no longer use moves: `return l^`**, never `.copy()`, even when the
+  error message says "cannot be implicitly copied". `.copy()` only when both values must live on.
 - **`ref` to return a reference** to a field instead of a copy of it; the origin names the field
   (`-> ref[buf.data] List[Int]`, not `ref[buf]`).
-- **A struct that owns heap memory is `Copyable` and `Movable`, not `ImplicitlyCopyable`.** Then
-  every copy is an explicit `.copy()` (an implicit one is a compile error: "cannot be implicitly
-  copied"), so you can count them. `ImplicitlyCopyable` is for structs of trivial fields only.
+- **A struct that owns heap memory is `Copyable`, not `ImplicitlyCopyable`.** Every copy is then
+  an explicit `.copy()`, so you can count them. `ImplicitlyCopyable` is for structs of trivial
+  fields only (Mojo refuses it with a `List` field, not with a `String` one).
+- **Keep the original's aliasing.** Python's `b = a` shares one object: in Mojo that is
+  `ref b = a`, not `var b = a.copy()` (a later `b.append(x)` must change `a`). Return a `ref` only
+  where the original returned the object itself (`return self.data`), and a copy where it built a
+  new one (`list(self.data)`, `self.data[:]`, `sorted(...)`). diff compares the arguments after
+  each call, so a wrong choice that shows there fails gate; one that does not show is still
+  wrong.
 
 ```mojo
 @fieldwise_init
