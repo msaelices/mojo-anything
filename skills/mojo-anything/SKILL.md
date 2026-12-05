@@ -36,8 +36,8 @@ analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench 
    kernel (Linux Landlock). Elsewhere (macOS) they fail unless run with `--no-isolation`, which
    loosens every verdict and is the user's decision: ask once, before starting, and pass it to
    all four.
-4. **Mojo knowledge.** What you remember of Mojo is outdated (`fn`, `inout`, `owned`, `alias`,
-   `@value` no longer compile). Load the `mojo-syntax` and `mojo-python-interop` skills from
+4. **Mojo knowledge.** What you remember of Mojo is outdated (`fn`, `inout`, `owned`, `read`,
+   `alias`, `@value` no longer compile). Load the `mojo-syntax` and `mojo-python-interop` skills from
    [modular/skills](https://github.com/modular/skills) before writing Mojo. If they are not
    installed, tell the user how (`/plugin marketplace add modular/skills` then
    `/plugin install mojo-skills@modular`, or `npx skills add modular/skills --skill mojo-syntax
@@ -206,7 +206,8 @@ each on its first line, and you report it.
 Only after gate passes, and only when the user wants speed and bench does not say the bridge
 is the cost (then port the caller instead). Read [optimize.md](optimize.md), next to this file:
 one change at a time (a faster algorithm with the same result for every input, Mojo types
-instead of `PythonObject`, compact data converted once, `comptime` and `SIMD` in the hot loop),
+instead of `PythonObject`, compact data converted once, borrowing and moving instead of copying,
+`comptime` and `SIMD` in the hot loop),
 each followed by the port's tests, diff, fuzz, gate and bench. Keep a change only when gate
 passes and bench's speedup beats the previous one by more than both margins; commit it with its
 `gate.json`. A float sum split across SIMD lanes changes the last digits: not allowed, even
