@@ -29,16 +29,19 @@ EDGE_STRS = [
     # Code points from every plane, and pairs that share their low 16 bits (a port keeping 16 bits
     # of each code point must differ on them): #54.
     "A\U00010041", "\uf600\U0001f600", "\u4e00\U00024e00", "\U00020000\U0002a6d6", "\U0010ffff",
-    "\U000e0041", "e\u0301", "\ufffd\uffff", "\u0080\u07ff\u0800",
+    "\U000e0041", "e\u0301", "\ufffd\uffff", "\u0080\u07ff\u0800", "A", "\U00010041", "\uf600", "\U0001f600",
 ]
 # Characters random strings are made of: every plane, the edges of the UTF-8 lengths, and pairs
 # that share their low 16 bits. Surrogates are left out (a str holding one is another value).
 STR_CHARS = (
-    "abcXYZ -_.0"  # ASCII
+    "abcAXYZ -_.0"  # ASCII
     "éß\u0080\u00ff\u07ff"  # two UTF-8 bytes
     "日\u0800\uffff\ufffd\u0301\uf600\u4e00"  # three
-    "😀\U00010000\U00010041\U0001f600\U00020000\U00024e00\U000e0041\U0010ffff"  # four
+    "\U00010000\U00010041\U0001f600\U00020000\U00024e00\U000e0041\U0010ffff"  # four
 )
+# Characters that share their low 16 bits with another of them: strings of these alone make two
+# arguments hold a colliding pair often enough for a held-out draw to catch a 16-bit port.
+TWINS = "A\U00010041\U000e0041\uf600\U0001f600\uffff\U0010ffff"
 # Ranges a random code point is also drawn from: the BMP (no surrogates), the supplementary
 # multilingual and ideographic planes, and planes 14 to 16.
 STR_RANGES = ((0x20, 0xD7FF), (0xE000, 0xFFFF), (0x10000, 0x1FFFF), (0x20000, 0x2FFFF), (0xE0000, 0x10FFFF))
@@ -162,7 +165,10 @@ class Generator:
 
     def _char(self) -> str:
         """A character for a random string: mostly from STR_CHARS, sometimes any code point of a plane."""
-        if self.rng.random() < 0.8:
+        draw = self.rng.random()
+        if draw < 0.15:
+            return self.rng.choice(TWINS)
+        if draw < 0.8:
             return self.rng.choice(STR_CHARS)
         lo, hi = self.rng.choice(STR_RANGES)
         return chr(self.rng.randint(lo, hi))

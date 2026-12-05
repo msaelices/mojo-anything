@@ -101,4 +101,5 @@ Nothing broke: analyze judged it portable, with the right traps (`len` on a `str
 untyped list literal, an `Int` that may overflow), and the loop ran in one pass: the port matched
 on its first build. The review found one gap: record, fuzz and gate draw strings from a
 small fixed alphabet, so a port keeping only the low 16 bits of each code point passed every
-check until the pairs above were added (#54 asks for code points from every plane).
+check until the pairs above were added. Generated strings now hold code points from every plane,
+and such pairs ([#54](https://github.com/msaelices/mojo-anything/issues/54)).

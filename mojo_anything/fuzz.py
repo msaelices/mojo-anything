@@ -83,7 +83,8 @@ def strategy(shape: Any, depth: int = 0):
     if shape == "str":
         # Hypothesis's text leans to small code points: also strings of every plane's characters (#54).
         planes = st.lists(st.sampled_from(generate.STR_CHARS), max_size=12).map("".join)
-        return st.one_of(st.sampled_from(generate.EDGE_STRS), st.text(), planes)
+        twins = st.lists(st.sampled_from(generate.TWINS), max_size=6).map("".join)
+        return st.one_of(st.sampled_from(generate.EDGE_STRS), st.text(), planes, twins)
     if shape == "bool":
         return st.booleans()
     if shape == "bytes":
