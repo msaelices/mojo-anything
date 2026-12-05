@@ -465,3 +465,7 @@ def test_a_tuple_may_hold_python_objects():
     assert mojo_types.to_python(t, "r") == "Python.tuple(PythonObject(r[0]), r[1])"
     with pytest.raises(mojo_types.UnsupportedType):
         mojo_types.parse("List[PythonObject]")
+
+
+def test_match_and_case_are_renamed_in_the_port():
+    assert bridge.mojo_name("match") == "match_" and bridge.mojo_name("case") == "case_"

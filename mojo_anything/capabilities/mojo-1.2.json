@@ -1237,6 +1237,46 @@
       ]
     },
     {
+      "id": "mojo-keywords",
+      "python": "a variable, parameter or function named `match`, `case`, `ref`, `var`, `struct`, `trait`, `comptime` or `fn`",
+      "status": "trap",
+      "note": "Valid in Python (`match` and `case` are soft keywords), refused in Mojo: \"unexpected token in expression\" for a variable, \"expected argument name\" for a parameter. Rename it in the port (`match_`); bridge renames the port's functions and parameters itself, and the bindings keep the original's names for callers.",
+      "probes": [
+        {
+          "code": [
+            "def main():",
+            "    var match = 1",
+            "    print(match)"
+          ],
+          "builds": false,
+          "error": "unexpected token in expression",
+          "line": 2
+        },
+        {
+          "code": [
+            "def f(match: Int) -> Int:",
+            "    return match",
+            "",
+            "",
+            "def main():",
+            "    print(f(1))"
+          ],
+          "builds": false,
+          "error": "expected argument name",
+          "line": 1
+        },
+        {
+          "code": [
+            "def main():",
+            "    var match_ = 1",
+            "    print(match_)"
+          ],
+          "builds": true,
+          "stdout": "1"
+        }
+      ]
+    },
+    {
       "id": "walrus",
       "python": "`:=`",
       "status": "trap",

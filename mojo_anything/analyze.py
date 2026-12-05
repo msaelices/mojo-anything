@@ -257,6 +257,24 @@ def _nodes(node: ast.AST):
                 todo.extend(v for v in value if isinstance(v, ast.AST))
 
 
+# Valid Python names that Mojo 1.2 refuses as a variable or parameter name (`match` and `case`
+# are soft keywords in Python): the port renames them.
+MOJO_KEYWORDS = {"match", "case", "ref", "var", "struct", "trait", "comptime", "fn"}
+
+
+def _keyword_name(node: ast.AST) -> str | None:
+    """The Mojo keyword a node binds as a name (a variable, parameter or function), if any."""
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+        name = node.id
+    elif isinstance(node, ast.arg):
+        name = node.arg
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        name = node.name
+    else:
+        return None
+    return name if name in MOJO_KEYWORDS else None
+
+
 # Arguments of `sum` that are ints whatever the function's inputs: no float-sum risk.
 INT_VALUED = {"range", "len", "ord", "int"}
 
@@ -426,6 +444,8 @@ class Scan:
                 continue
             for what in _constructs(n, self.string_params if via is None else set(), names):
                 self.construct(what, source, line, via)
+            if keyword_name := _keyword_name(n):
+                self.construct("mojo-keywords", source, line, via, keyword_name)
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for deco in n.decorator_list:
                     target = deco.func if isinstance(deco, ast.Call) else deco

@@ -529,3 +529,13 @@ def test_from_tests_never_takes_the_units_call_to_itself_for_a_tests(tmp_path):
     (tmp_path / "test_pp.py").write_text("from pp import outer\n\n\ndef test_it():\n    assert outer(3) == 8\n")
     with pytest.raises(record.RecordFailed, match="nothing to record"):  # no test calls inner itself
         record.record(str(unit), tmp_path / "rec", functions=["inner"], count=0, from_tests=[str(tmp_path / "test_pp.py")])
+
+
+def test_names_that_are_mojo_keywords_are_risks(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text("def lcs(x, case):\n    match = 1 if x else 0\n    for ref in x:\n        pass\n    return match + case\n")
+    described = {"functions": {"lcs": {"params": [{"name": "x", "mojo": "String"}, {"name": "case", "mojo": "Int"}], "returns": "Int"}}, "skipped": {}}
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX, described=described)
+    found = sorted((f["line"], f["what"]) for f in report["findings"] if f["what"].startswith("mojo-keywords"))
+    assert found == [(1, "mojo-keywords (case)"), (2, "mojo-keywords (match)"), (3, "mojo-keywords (ref)")], found
+    assert report["verdict"] == analyze.PORTABLE

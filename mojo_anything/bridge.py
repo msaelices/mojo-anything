@@ -51,7 +51,7 @@ BUILD_TIMEOUT = 600.0
 FP_MODE = ("--fp-mode", "contract=off")
 # Words that cannot name a Mojo function or argument: renamed in the port (the bindings call by
 # position and register each function under the original's name).
-MOJO_RESERVED = {"var", "ref", "imm", "read", "mut", "out", "deinit", "def", "struct", "trait", "comptime", "fn", "let",
+MOJO_RESERVED = {"var", "ref", "imm", "read", "mut", "out", "deinit", "def", "struct", "trait", "comptime", "fn", "let", "match", "case",
                  "alias", "owned", "inout", "borrowed", "raises", "self", "Self", "std", "main", "port"}
 # Names the shim uses itself; a parameter cannot take them.
 SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}
