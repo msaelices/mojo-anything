@@ -72,7 +72,8 @@ You are told up front what can be ported and what stays in Python:
 - **Mojo's limits today.** No inheritance (structs share behavior through traits) and no
   generators (`yield`): a class hierarchy or a generator stays in Python.
 - **The tool's limit today.** Only functions are ported: classes stay in Python for now, though a
-  plain class could become a Mojo struct (#64).
+  plain class could become a Mojo struct
+  ([#64](https://github.com/msaelices/mojo-anything/issues/64)).
 - **Packages.** Mojo's standard library has no regular expressions, JSON or dates. Community
   packages cover them (`mojo-regex`, `emberjson`, `mojo_datetime`, ...), and the tool keeps a
   catalog of the [modular-community](https://repo.prefix.dev/modular-community) channel saying
