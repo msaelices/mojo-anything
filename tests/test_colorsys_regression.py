@@ -10,6 +10,12 @@ any of them fails here. The write-up is `fixtures/colorsys/WRITEUP.md`.
 Both halves count: diff's recorded cases alone catch the exact-int path for ints beyond 2**52;
 fuzz (seed 16, hypothesis pinned by pixi.lock) alone catches the `int(h*6) % 6` branch for
 values past 9e18 and a truncation that rounds negative hues.
+
+The committed recording carries the time zone and locale of the machine that made it, which diff
+rightly refuses elsewhere (CI runs in UTC). So the test records the original again where it runs,
+with the same inputs, count and seed, checks that the fresh cases are the committed ones byte for
+byte (the original still behaves as recorded; only the committed `cases.jsonl` is used: its sidecar's
+hash covers the fingerprint too), and compares the port against the fresh recording.
 """
 
 from __future__ import annotations
@@ -19,6 +25,7 @@ from pathlib import Path
 
 from mojo_anything import bridge
 from mojo_anything.diff import diff
+from mojo_anything.record import record
 from mojo_anything.fuzz import fuzz
 
 FIXTURE = Path(__file__).parent / "fixtures" / "colorsys"
@@ -29,7 +36,11 @@ def test_the_colorsys_port_still_matches_its_original(tmp_path):
     shutil.copytree(FIXTURE, root)  # building writes into the port's folder: not into the repo's
     bridge.build(root / "port")
     target = str(root / "original" / "colorsys.py")
-    result = diff(root / "recording", root / "port", target)
+    recording = tmp_path / "recording"
+    record(target, recording, inputs=root / "inputs.jsonl", count=200, seed=0)
+    committed = (FIXTURE / "recording" / "cases.jsonl").read_bytes()
+    assert (recording / "cases.jsonl").read_bytes() == committed  # record's order is seeded
+    result = diff(recording, root / "port", target)
     assert result.passed, result.first_line()
-    fresh = fuzz(root / "recording", root / "port", target, seed=16, examples=100)
+    fresh = fuzz(recording, root / "port", target, seed=16, examples=100)
     assert fresh.passed, fresh.first_line()
