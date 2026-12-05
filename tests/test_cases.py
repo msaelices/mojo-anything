@@ -490,3 +490,99 @@ def test_odd_json_values_are_recording_errors(tmp_path, value):
     (tmp_path / SIDECAR_FILE).write_bytes(_sidecar_bytes(_sidecar(rec.unit, rec.fingerprint, rec.settings, body, b"")))
     with pytest.raises(RecordingError, match="cases.jsonl:1"):
         read_recording(tmp_path)
+
+
+# ---------------------------------------------------------------------------------------------
+# recording@2: calls on instances of ported classes (docs/classes.md)
+# ---------------------------------------------------------------------------------------------
+
+from mojo_anything.cases import SCHEMA, SCHEMA_CLASSES, SELF, Obj  # noqa: E402
+
+STACK = {"Stack": {"qualname": "m.Stack", "fields": ["items"]}}
+
+
+def _stack_cases():
+    return [
+        Case("Stack.__init__", [], {}, [], {}, ok=None, has_ok=True, self_after={"items": []}),
+        Case("Stack.push", [4], {}, [4], {}, ok=None, has_ok=True, self_={"items": []}, self_after={"items": [4]}),
+        Case("Stack.push", [4], {}, [4], {}, ok=None, has_ok=True, self_={"items": [4]}, self_after={"items": [4, 4]}),
+        Case("Stack.pop", [], {}, [], {}, ok=4, has_ok=True, self_={"items": [4]}, self_after={"items": []}),
+        Case("Stack.pop", [], {}, [], {}, err={"type": "IndexError", "message": "pop from empty list"},
+             self_={"items": []}, self_after={"items": []}),
+        Case("Stack.chain", [], {}, [], {}, ok=SELF, has_ok=True, self_={"items": []}, self_after={"items": []}),
+    ]
+
+
+def _class_recording(cases=None, classes=STACK):
+    return Recording(cases=cases or _stack_cases(), fingerprint={"python": "3.13.0"}, unit={"module": "m", "classes": classes})
+
+
+def test_new_values_round_trip_exactly():
+    for value in (NotImplemented, SELF, Obj.of("m.Point", {"x": 1, "y": [2.0, None]}), [Obj.of("m.P", {})]):
+        assert decode_value(encode_value(value)) == value
+    assert encode_value(Obj.of("m.Point", {"x": 1})) == {"$obj": ["m.Point", {"x": 1}]}
+    for bad in ({"$obj": ["m.P"]}, {"$obj": [1, {}]}, {"$self": 1}, {"$NotImplemented": False}):
+        with pytest.raises(RecordingError):
+            decode_value(bad)
+
+
+def test_a_recording_with_classes_is_recording_2_and_reads_back(tmp_path):
+    write_recording(tmp_path, _class_recording())
+    assert json.loads((tmp_path / SIDECAR_FILE).read_text())["schema"] == SCHEMA_CLASSES
+    rec = read_recording(tmp_path)
+    assert rec.cases[3].self_ == {"items": [4]} and rec.cases[3].self_after == {"items": []} and rec.cases[5].ok is SELF
+
+
+def test_a_recording_of_functions_stays_recording_1_byte_for_byte(tmp_path):
+    write_recording(tmp_path, Recording(cases=[Case("f", [1], {}, [1], {}, ok=2, has_ok=True)], fingerprint={"python": "3"}))
+    sidecar = json.loads((tmp_path / SIDECAR_FILE).read_text())
+    assert sidecar["schema"] == SCHEMA and "self" not in (tmp_path / CASES_FILE).read_text()
+
+
+def test_the_same_method_on_two_states_is_two_calls(tmp_path):
+    # push(4) on [] and on [4]: different outcomes, and not a nondeterministic original.
+    write_recording(tmp_path, _class_recording())
+    assert len(read_recording(tmp_path).cases) == 6
+
+
+@pytest.mark.parametrize(("case", "says"), [
+    (Case("Stack.push", [1], {}, [1], {}, ok=None, has_ok=True, self_after={"items": [1]}), "needs `self` and `self_after`"),
+    (Case("Stack.__init__", [], {}, [], {}, ok=None, has_ok=True, self_={"items": []}, self_after={"items": []}), "no `self` before"),
+    (Case("Stack.__init__", [], {}, [], {}, err={"type": "E", "message": ""}, self_after={"items": []}), "exactly when it returned"),
+    (Case("Stack.pop", [], {}, [], {}, timeout=True, self_={"items": [1]}, self_after={"items": []}), "repeats `self`"),
+    (Case("f", [], {}, [], {}, ok=1, has_ok=True, self_={"items": []}, self_after={"items": []}), "not to the function"),
+])
+def test_where_self_goes_is_checked(case, says):
+    with pytest.raises(RecordingError, match=says):
+        case.to_json()
+
+
+@pytest.mark.parametrize(("case", "says"), [
+    (Case("Queue.put", [1], {}, [1], {}, ok=None, has_ok=True, self_={"q": []}, self_after={"q": [1]}), "does not port"),
+    (Case("Stack.push", [1], {}, [1], {}, ok=None, has_ok=True, self_={"stuff": []}, self_after={"stuff": [1]}), "the class has"),
+    (Case("f", [Obj.of("m.Stack", {"other": 1})], {}, [Obj.of("m.Stack", {"other": 1})], {}, ok=1, has_ok=True), "not a ported class"),
+    (Case("f", [], {}, [], {}, ok=SELF, has_ok=True), "outside a call on an instance"),
+])
+def test_states_must_match_the_class_table(tmp_path, case, says):
+    with pytest.raises(RecordingError, match=says):
+        write_recording(tmp_path, _class_recording(cases=_stack_cases() + [case]))
+
+
+def test_a_class_table_is_covered_by_the_hash(tmp_path):
+    write_recording(tmp_path, _class_recording())
+    path = tmp_path / SIDECAR_FILE
+    sidecar = json.loads(path.read_text())
+    sidecar["unit"]["classes"]["Stack"]["fields"] = ["items", "extra"]
+    path.write_text(json.dumps(sidecar))
+    with pytest.raises(RecordingError):
+        read_recording(tmp_path)
+
+
+def test_a_schema_that_does_not_match_the_unit_is_refused(tmp_path):
+    write_recording(tmp_path, _class_recording())
+    path = tmp_path / SIDECAR_FILE
+    sidecar = json.loads(path.read_text())
+    sidecar["schema"] = SCHEMA
+    path.write_text(json.dumps(sidecar))
+    with pytest.raises(RecordingError, match="expected 'mojo-anything/recording@2'"):
+        read_recording(tmp_path)
