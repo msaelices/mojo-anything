@@ -17,7 +17,7 @@ pixi run python -m mojo_anything.record path/to/unit.py --out recordings/unit --
 | Option | Meaning |
 | --- | --- |
 | `--fn NAME` | Record only this function (repeatable). Default: every public function defined in the unit; a private one (`_crc32`) only when named. |
-| `--inputs FILE` | Extra calls, one per line: `{"fn": name, "args": [...], "kwargs": {...}}`, values encoded as in the schema. `"src": "inputs"`. |
+| `--inputs FILE` | Extra calls, one per line: `{"fn": name, "args": [...], "kwargs": {...}}`, values encoded as in the schema, or a sequence on a class (`{"seq": ...}`, see Classes). `"src": "inputs"`. |
 | `--cases N` | Generated cases per function (default 200). `0`: only `--from-tests` and `--inputs`. |
 | `--from-tests ARGS` | Also record the calls the original's own tests make. Pytest arguments as one string: `tests/`, `'tests/test_x.py -k fast'`. `"src": "tests"`. |
 | `--test-calls N` | Distinct test calls kept per function (default 500), sampled across the run. |
@@ -164,7 +164,9 @@ A class is left out, with why, when:
   `__init__`): its behavior depends on state the fields do not hold;
 - the two runs differ, as for functions.
 
-Not yet for classes: `--inputs` and `--from-tests` (their calls are of functions).
+`--inputs` takes sequences on a class: `{"seq": {"cls": "Stack", "init": [args, kwargs], "steps":
+[["push", [1], {}], ...]}}` (fuzz prints such a line for what it finds); never a bare `self`, so
+every state is one the original reaches. Not yet for classes: `--from-tests`.
 
 ## Limits for now
 

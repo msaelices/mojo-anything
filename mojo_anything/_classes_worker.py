@@ -219,6 +219,8 @@ def run(module, classes: Classes, seq: dict) -> list[dict]:
     if obj is None:
         return lines
     for method, args, kwargs in seq["steps"]:
+        if method not in methods_of(cls):
+            raise NotRecordable(f"{cls.__name__}.{method} is not a method record calls")
         before = classes.state(obj)
         try:
             line, _ = _call(classes, cls, obj, method, args, kwargs, before)

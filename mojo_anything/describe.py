@@ -99,6 +99,11 @@ BINARY_SPECIAL = {"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"} | 
     for p in ("", "r", "i")}
 
 
+SPECIAL_RESULTS = {"__eq__": "Bool", "__ne__": "Bool", "__lt__": "Bool", "__le__": "Bool", "__gt__": "Bool", "__ge__": "Bool",
+                   "__bool__": "Bool", "__contains__": "Bool", "__len__": "Int", "__hash__": "Int", "__index__": "Int",
+                   "__repr__": "String", "__str__": "String"}
+
+
 def describe_class(cls, module, classes: dict[type, str]) -> dict:
     """A class to port as a struct (docs/classes.md): its constructor's and methods' signatures
     (without `self`), the methods that return the instance itself, and its fields with the Mojo
@@ -122,6 +127,10 @@ def describe_class(cls, module, classes: dict[type, str]) -> dict:
             params = out["methods"][name]["params"]
             if name in BINARY_SPECIAL and params and params[0]["name"] == "other" and params[0]["mojo"] == "PythonObject":
                 params[0]["mojo"] = classes[cls]  # recorded with instances; the shim hands back NotImplemented for others
+            if out["methods"][name]["returns"] == "PythonObject" and name in SPECIAL_RESULTS:
+                # What Python requires of it (or, for comparisons, what they nearly always give): a
+                # recorded result of another type still differs, by type, in diff.
+                out["methods"][name]["returns"] = SPECIAL_RESULTS[name]
             if _returns_self(member):
                 out["returns_self"].append(name)
                 out["methods"][name]["returns"] = "Self"

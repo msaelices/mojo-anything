@@ -33,7 +33,7 @@ from mojo_anything.cases import (Case, RecordingError, UnencodableValue, _call_k
                                  finish_interrupted_append)
 from mojo_anything.diff import (KNOWN_DIFFS_FILE, DiffFailed, Port, _accepted_by, _call_text, compare, denied_paths, preflight,
                                 read_known_diffs, run_on_port)
-from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed, _comparable
+from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed, _comparable, call_original
 
 DEFAULT_EXAMPLES = 100
 MAX_SIZE = 8  # items in a drawn list, set or dict
@@ -152,11 +152,17 @@ class Found:
     expected: dict  # the original's line
     appended: bool = False
     not_appended: str = ""  # why --append left it out
+    self_: dict | None = None  # encoded: the instance's state before a method call
+    sequence: dict | None = None  # the generated calls that reached it, for a class
 
     def call_text(self) -> str:
-        return _call_text(Case(self.fn, [decode_value(a) for a in self.args], {k: decode_value(v) for k, v in self.kwargs.items()}, [], {}))
+        decoded = None if self.self_ is None else {k: decode_value(v) for k, v in self.self_.items()}
+        return _call_text(Case(self.fn, [decode_value(a) for a in self.args], {k: decode_value(v) for k, v in self.kwargs.items()}, [], {},
+                               self_=decoded))
 
     def inputs_line(self) -> str:
+        if self.sequence is not None:  # a state is reached by calls, never given (docs/classes.md)
+            return json.dumps({"seq": self.sequence}, ensure_ascii=False)
         return json.dumps({"fn": self.fn, "args": self.args, "kwargs": self.kwargs}, ensure_ascii=False)
 
 
@@ -243,7 +249,7 @@ class Result:
             "compared": self.compared,
             "undefined": self.undefined,
             "accepted": self.accepted,
-            "found": [{"fn": f.fn, "args": f.args, "kwargs": f.kwargs, "channel": f.channel, "where": f.where, "how": f.how,
+            "found": [{"fn": f.fn, "args": f.args, "kwargs": f.kwargs, **({"self": f.self_} if f.self_ is not None else {}), "channel": f.channel, "where": f.where, "how": f.how,
                        "inputs_line": f.inputs_line(), "appended": f.appended, "not_appended": f.not_appended} for f in self.found],
             "unstable": [{"fn": f.fn, "args": f.args, "kwargs": f.kwargs} for f in self.unstable],
             "missing": self.missing,
@@ -315,6 +321,62 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
     except Unsatisfiable:
         return None
     return None
+
+
+def _fuzz_classes(classes: list[str], original: Original, port: Port, *, seed: int, examples: int, settings: dict, known: list,
+                  counter: list[int], result: Result, per_call: float, load_timeout: float) -> list[Found]:
+    """Fresh sequences on the original, as record makes them with another seed; each call of each
+    sequence on the port, from the state the original was in. Returns the differences, the first
+    of each kind per method (the calls are already single steps: nothing to shrink)."""
+    found: list[Found] = []
+    status, planned = original.request(("plan_classes", classes, examples, seed), load_timeout)
+    if status != "ok":
+        raise FuzzFailed(f"could not plan calls on the classes: {status}: {planned}")
+    original.request(("register_classes", classes), load_timeout)
+    kinds: set[tuple[str, str]] = set()
+    for name in classes:
+        if name not in planned["classes"]:
+            result.warnings.append(f"{name}: no fresh sequences: {planned['skipped'].get(name, 'not planned')}")
+            continue
+        for sequence in planned["classes"][name]["sequences"]:
+            status, answer = original.request(("run_seq", sequence), per_call * (1 + len(sequence["steps"])))
+            if status != "ok" or "refused" in answer:  # a timeout, a crash, or a state record cannot hold
+                result.undefined[f"{name}.__init__"] = result.undefined.get(f"{name}.__init__", 0) + 1
+                continue
+            for line in answer["lines"]:
+                fn = line["fn"]
+                result.compared.setdefault(fn, 0)
+                result.undefined.setdefault(fn, 0)
+                result.accepted.setdefault(fn, 0)
+                counter[0] += 1
+                got = run_on_port(port, counter[0], fn, line["args"], line["kwargs"], line.get("self"))
+                result.compared[fn] += 1
+                diff = compare(line, got, compare_messages=settings["compare_messages"], tolerance=settings["float_tolerance"])
+                if diff is None or (fn, _kind_of(diff[0])) in kinds:
+                    continue
+                case = Case.from_json({k: v for k, v in line.items() if not k.startswith("_")} | {"src": "fuzz"})
+                if _accepted_by(known, case, got):
+                    result.accepted[fn] += 1
+                    continue
+                kinds.add((fn, _kind_of(diff[0])))
+                found.append(Found(fn, line["args"], line["kwargs"], *diff, expected=line, self_=line.get("self"), sequence=sequence))
+    return found
+
+
+def confirm_class(target: str, found: Found, settings: dict, per_call: float, load_timeout: float) -> bool:
+    """`confirm` for a call on an instance: the same call, in fresh processes, on an instance
+    rebuilt from the state (a constructor call made again), must do the same."""
+    strip = lambda line: {k: v for k, v in line.items() if not k.startswith("_")}  # noqa: E731
+    for _ in range(CONFIRMATIONS):
+        again = Original(target, per_call, load_timeout)
+        try:
+            status, line = call_original(again, found.fn, found.args, found.kwargs, found.self_, set())
+        finally:
+            again.close()
+        if not (status == "ok" and "dropped" not in line
+                and _comparable(strip(line), settings["compare_messages"]) == _comparable(strip(found.expected), settings["compare_messages"])):
+            return False
+    return True
 
 
 CONFIRMATIONS = 2  # fresh processes the original must agree in, like record's two runs
@@ -395,6 +457,8 @@ def fuzz(
         raise FuzzFailed(str(e)) from None
     functions = [fn for fn in rec.unit["functions"] if fn in spec["functions"]]
     result.missing = [fn for fn in rec.unit["functions"] if fn not in spec["functions"]]
+    classes = [c for c in rec.unit.get("classes", {}) if c in spec.get("classes", {})]
+    result.missing += [c for c in rec.unit.get("classes", {}) if c not in spec.get("classes", {})]
     recorded_timeout = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
     per_call = timeout if timeout is not None else recorded_timeout
     result.timeout = timeout if timeout is not None and timeout != recorded_timeout else None
@@ -424,6 +488,10 @@ def fuzz(
                 else:
                     result.unstable.append(found)
                     skip_calls.add(_key(found.args, found.kwargs))
+        if classes:
+            for found in _fuzz_classes(classes, original, port, seed=seed, examples=examples, settings=rec.settings, known=known,
+                                       counter=counter, result=result, per_call=per_call, load_timeout=load_timeout):
+                (result.found if confirm_class(target, found, rec.settings, per_call, load_timeout) else result.unstable).append(found)
     except RecordFailed as e:
         raise FuzzFailed(str(e)) from None
     except DiffFailed as e:

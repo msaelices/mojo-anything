@@ -57,7 +57,7 @@ from mojo_anything.cases import (CASES_FILE, SIDECAR_FILE, Case, UnencodableValu
 from mojo_anything.diff import KNOWN_DIFFS_FILE, Port, _accepted_by, compare, denied_paths, preflight, run_on_port
 from mojo_anything.lock import LOCK_FILE
 from mojo_anything.verify import rerun_mismatches
-from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed
+from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed, call_original
 
 BASELINE_FILE = "gate.json"
 DECLARED_FILE = "python-calls.jsonl"
@@ -385,9 +385,10 @@ def nudge(value: Any, rng: random.Random) -> tuple[bool, Any]:
     return False, value
 
 
-def near_calls(cases: list[Case], seed: int) -> list[tuple[str, list, dict]]:
-    """Each recorded call with one argument changed (fn, encoded args, encoded kwargs), new
-    calls only."""
+def near_calls(cases: list[Case], seed: int) -> list[tuple]:
+    """Each recorded call with one argument changed (fn, encoded args, encoded kwargs, and the
+    encoded state of the instance for a method, else None), new calls only. A method's state
+    stays the recorded one: a state the original reached, never an invented one."""
     rng = random.Random(seed)
     seen = {_call_key(c) for c in cases}
     out = []
@@ -400,11 +401,12 @@ def near_calls(cases: list[Case], seed: int) -> list[tuple[str, list, dict]]:
             changed, target[key] = nudge(target[key], rng)
             if not changed:
                 continue
-            probe = Case(case.fn, args, kwargs, [], {})
+            probe = Case(case.fn, args, kwargs, [], {}, self_=case.self_, self_after=case.self_after if case.self_ is not None else None)
             if _call_key(probe) in seen:
                 continue
             try:
-                out.append((case.fn, [encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()}))
+                out.append((case.fn, [encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()},
+                            None if case.self_ is None else {k: encode_value(v) for k, v in case.self_.items()}))
             except UnencodableValue:
                 continue
             seen.add(_call_key(probe))
@@ -424,25 +426,29 @@ def run_near(recording_dir: Path, port_dir: Path, target: str, calls: list, *, k
                 denied_paths(verified.file, rec.fingerprint, recording_dir) if isolation else None, per_call, load_timeout)
     out = {"compared": 0, "undefined": 0, "accepted": 0, "found": [], "unstable": []}
     try:
-        for seq, (fn, args, kwargs) in enumerate(calls):
-            if fn not in spec["functions"]:
+        registered: set = set()
+        for seq, (fn, args, kwargs, self_) in enumerate(calls):
+            if not diff.in_port(spec, fn):
                 continue
-            status, line = original.request(("call", fn, args, kwargs))
+            status, line = call_original(original, fn, args, kwargs, self_, registered)
             if status == "error":
                 raise RecordFailed(f"running the original failed; this is a bug in mojo-anything:\n{line}")
             if status != "ok" or "dropped" in line:
                 out["undefined"] += 1
                 continue
-            got = run_on_port(port, seq, fn, args, kwargs)
+            got = run_on_port(port, seq, fn, args, kwargs, self_)
             out["compared"] += 1
             difference = compare(line, got, compare_messages=rec.settings["compare_messages"], tolerance=rec.settings["float_tolerance"])
             if difference is None:
                 continue
-            if _accepted_by(known, Case(fn, [decode_value(a) for a in args], {k: decode_value(v) for k, v in kwargs.items()}, [], {}), got):
+            decoded_self = None if self_ is None else {k: decode_value(v) for k, v in self_.items()}
+            if _accepted_by(known, Case(fn, [decode_value(a) for a in args], {k: decode_value(v) for k, v in kwargs.items()}, [], {},
+                                        self_=decoded_self), got):
                 out["accepted"] += 1
                 continue
-            f = fuzz.Found(fn, args, kwargs, *difference, expected=line)
-            out["found" if fuzz.confirm(target, f, rec.settings, per_call, load_timeout) else "unstable"].append(f)
+            f = fuzz.Found(fn, args, kwargs, *difference, expected=line, self_=self_)
+            confirm = fuzz.confirm_class if "." in fn else fuzz.confirm
+            out["found" if confirm(target, f, rec.settings, per_call, load_timeout) else "unstable"].append(f)
     finally:
         original.close()
         port.close()
@@ -644,6 +650,17 @@ def read_baseline(recording_dir: Path) -> tuple[dict | None, list[str]]:
 # ---------------------------------------------------------------------------------------------
 
 
+def loose_fields(port_dir: Path) -> list[str] | None:
+    """The bridged structs' fields typed PythonObject; None when the port has no class."""
+    from mojo_anything import bridge_classes
+
+    spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
+    if not spec.get("classes"):
+        return None
+    structs = bridge_classes.parse_structs(bridge._code_only(_read(port_dir / bridge.PORT_FILE)), lambda text: bridge.parse_port(text))
+    return [f"{name}.{f}" for name in spec["classes"] for f, t in structs.get(name, {}).get("fields", []) if re.search(r"\bPythonObject\b", t)]
+
+
 def _checked(result: Result, name: str, fix_on_error: str, fn) -> Any:
     """Run one check; a check that cannot run fails, with what went wrong."""
     try:
@@ -827,6 +844,12 @@ def gate(
     # stubs.
     stubs = mentions(port_dir, [], [re.compile(re.escape(STUB_MARK)), re.compile(r'Error\(\s*"NotImplementedError')])
     result.checks.append(Check("stubs", not stubs, "; ".join(stubs[:5]), "port every function: replace bridge's stubs"))
+
+    # class-fields: a PythonObject field would let a shared, mutable value through (docs/classes.md).
+    loose = loose_fields(port_dir)
+    if loose is not None:
+        result.checks.append(Check("class-fields", not loose, ", ".join(loose[:6]),
+                                   "give each field a Mojo type: a PythonObject field holds a Python value the port shares instead of owning"))
 
     # python-calls.
     build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))

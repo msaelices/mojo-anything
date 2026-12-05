@@ -1,8 +1,8 @@
 # Porting classes (design, #64)
 
-**Status: proposed.** Nothing here is implemented yet. This page fixes the design before the code:
-what analyze accepts, how a call on an instance is recorded and compared, and what bridge
-generates. Each part lands in its own pull request (order at the end).
+**Status: implemented** for classes without a base (analyze, record, bridge, diff, fuzz, gate).
+This page is the design: what analyze accepts, how a call on an instance is recorded and
+compared, and what bridge generates. Where the code went further than the design, it says so.
 
 Today only module-level functions are ported, and a class stays in Python even when it is plain.
 Mojo writes such a class as a `struct`, and Mojo 1.2 binds a struct to Python as a type

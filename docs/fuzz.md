@@ -25,6 +25,12 @@ allows: from its type hints, or what `record` infers (a default's type, arithmet
 else a mix of types), mixed with `record`'s edge values (0, -1, 2**63, NaN, -0.0, empty and
 non-ASCII strings, ...). Parameters with a default are sometimes left out.
 
+For each recorded class, fuzz plans fresh sequences as `record` does (a constructor, then
+methods), with its own seed, runs them on the original, and compares each call on the port from
+the state the original was in. A difference is confirmed on an instance rebuilt from that state in
+fresh processes; the report shows the sequence that reached it, as an `inputs.jsonl` line
+(`{"seq": ...}`) that `record --inputs` takes.
+
 Inputs the original crashes or times out on are not compared. A function with nothing compared
 fails, and nothing compared at all is an error: "0 compared" is never a pass.
 

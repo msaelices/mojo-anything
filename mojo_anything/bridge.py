@@ -60,6 +60,11 @@ SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}
 # Ways Mojo code reaches Python, or native code, other than through a declared PythonObject
 # value. A heuristic: it reads the port's source, so `gate` also runs the port where the
 # original cannot be imported (#8, #11).
+# Special methods no ported class may expose by name to its callers in Mojo: they reach the
+# interpreter's internals, or build and call things.
+INTERNAL_DUNDERS = {"__class__", "__dict__", "__getattr__", "__getattribute__", "__setattr__", "__delattr__", "__globals__",
+                    "__subclasses__", "__init__", "__new__", "__call__", "__import__", "__builtins__", "__code__", "__reduce__",
+                    "__reduce_ex__", "__init_subclass__", "__class_getitem__", "__get__", "__set__", "__del__"}
 PYTHON_CALLS = re.compile(
     r"\bPython\s*\.\s*\w+|\bcpython\b|\bCPython\b|\bexternal_call\b|\b(?:Owned)?DLHandle\b"
     r"|\bimport\s+std\.python\b|\bfrom\s+std\.python(?:\.\w+)*\s+import\b(?!\s+PythonObject\s*$)"
@@ -671,9 +676,13 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
     `Python.evaluate`, a `PythonObject` it builds, ...): calls back into Python no type
     declares. `gate` refuses them."""
     try:
-        bridged = set(json.loads((Path(out) / BRIDGE_FILE).read_text("utf-8")).get("functions", {}))
-    except (OSError, ValueError, AttributeError):
-        bridged = set()
+        spec = json.loads((Path(out) / BRIDGE_FILE).read_text("utf-8"))
+        bridged = set(spec.get("functions", {}))
+        # A ported class's own special methods may be called by name (`s.__len__()`); never the
+        # ones that walk to the interpreter.
+        own_special = {m for info in spec.get("classes", {}).values() for m in info["methods"] if m.startswith("__")} - INTERNAL_DUNDERS
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
+        bridged, own_special = set(), set()
     try:
         declared = _declared_functions(_code_only((Path(out) / PORT_FILE).read_text("utf-8")), bridged)
     except OSError:
@@ -693,6 +702,8 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
         code = _code_only(path.read_text("utf-8"))
         for number, line in enumerate(code.splitlines(), start=1):
             for match in PYTHON_CALLS.finditer(line.strip()):
+                if re.fullmatch(r"\.\s*(__\w+__)", match.group(0)) and match.group(0).lstrip(". ") in own_special:
+                    continue
                 hits.append(f"{rel}:{number}: {' '.join(match.group(0).split())}")
         hits += _python_objects(rel, code, declared, own=rel == PORT_FILE)
         if not Path(rel).name.startswith("test_"):

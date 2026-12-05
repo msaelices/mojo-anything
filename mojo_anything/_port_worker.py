@@ -37,7 +37,7 @@ from pathlib import Path
 
 from mojo_anything import isolate
 from mojo_anything.bridge_runtime import PortCannotTake, PortError
-from mojo_anything.cases import UnencodableValue, decode_value, encode_value, exception_type_name
+from mojo_anything.cases import SELF, Obj, UnencodableValue, decode_value, encode_value, exception_type_name
 
 CODE_SUFFIXES = (".py", ".pyc", ".pyw", *importlib.machinery.EXTENSION_SUFFIXES)
 REFUSED_EVENTS = (
@@ -223,13 +223,76 @@ class PythonTime:
 _capture_file = None  # made before isolation: new files in expanded folders cannot be read after
 
 
-def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
+class ShimClasses:
+    """The shim's classes, by the original's qualified name: instances to values (`Obj`) and back,
+    as `_classes_worker.Classes` does for the original (docs/classes.md)."""
+
+    def __init__(self, shim):
+        self.by_name = {name: cls for name, cls in vars(shim).items()
+                        if isinstance(cls, type) and "_mojo_anything_obj" in getattr(cls, "__slots__", ())}
+        self.by_qualname = {f"{cls.__module__}.{cls.__qualname__}": cls for cls in self.by_name.values()}
+
+    def to_value(self, value, me=None, top=True):
+        if me is not None and value is me:
+            if top:
+                return SELF
+            raise UnencodableValue("the port hands its instance out inside another value")
+        cls = type(value)
+        if cls in self.by_name.values():
+            return Obj.of(f"{cls.__module__}.{cls.__qualname__}", self.state(value))
+        if isinstance(value, list):
+            return [self.to_value(v, me, False) for v in value]
+        if isinstance(value, tuple):
+            return tuple(self.to_value(v, me, False) for v in value)
+        if isinstance(value, dict):
+            return {self.to_value(k, me, False): self.to_value(v, me, False) for k, v in value.items()}
+        return value
+
+    @staticmethod
+    def state(obj) -> dict:
+        state = obj._state()
+        if type(state) is not dict or not all(type(k) is str for k in state):
+            raise UnencodableValue("the port's instance gave a state that is not a dict of fields")
+        return state
+
+    def from_value(self, value):
+        if isinstance(value, Obj):
+            cls = self.by_qualname.get(value.qualname)
+            if cls is None:
+                raise PortCannotTake(f"an instance of {value.qualname}, which the port does not have")
+            return cls._from_state(value.state())
+        if isinstance(value, list):
+            return [self.from_value(v) for v in value]
+        if isinstance(value, tuple):
+            return tuple(self.from_value(v) for v in value)
+        if isinstance(value, dict):
+            return {self.from_value(k): self.from_value(v) for k, v in value.items()}
+        return value
+
+
+def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_enc: dict | None = None) -> dict:
     """Run one call of the port; describe it like `_worker.call`, plus `seq` and, when the
     bridge or the port refused it, `refused`. Output is captured from file descriptor 1, where
     Mojo's print writes, with Python's own prints in the order they were made."""
-    args = [decode_value(a) for a in args_enc]
-    kwargs = {k: decode_value(v) for k, v in kwargs_enc.items()}
+    classes = ShimClasses(shim)
     line: dict = {"seq": seq}
+    cls_name, _, method = fn_name.rpartition(".")
+    obj = None
+    try:  # instances are rebuilt from their recorded state: a refusal is the port's (a type it cannot take)
+        args = [classes.from_value(decode_value(a)) for a in args_enc]
+        kwargs = {k: classes.from_value(decode_value(v)) for k, v in kwargs_enc.items()}
+        if cls_name and method != "__init__":
+            obj = classes.by_name[cls_name]._from_state({k: decode_value(v) for k, v in (self_enc or {}).items()})
+    except (PortCannotTake, PortError) as e:
+        return {"seq": seq, "err": {"type": exception_type_name(e), "message": str(e)}, "refused": type(e).__name__,
+                "stdout": "", "args_after": list(args_enc), "kwargs_after": dict(kwargs_enc)}
+    if cls_name and method == "__init__":
+        target = classes.by_name[cls_name]
+    elif cls_name:
+        target = getattr(obj, method)
+    else:
+        target = getattr(shim, fn_name)
+    built = None
     before = len(_log)
     captured = _capture_file
     captured.seek(0)
@@ -239,14 +302,16 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict
     os.dup2(captured.fileno(), 1)
     sys.stdout = io.TextIOWrapper(io.FileIO(1, "w", closefd=False), encoding="utf-8", errors="surrogatepass", write_through=True)
     try:
-        result = getattr(shim, fn_name)(*args, **kwargs)
+        result = target(*args, **kwargs)
+        if cls_name and method == "__init__":
+            built, result = result, None
     except BaseException as e:  # noqa: BLE001 - every exception is behavior to compare
         line["err"] = {"type": exception_type_name(e), "message": str(e)}
         if isinstance(e, (PortCannotTake, PortError)):
             line["refused"] = type(e).__name__
     else:
         try:
-            line["ok"] = encode_value(result)
+            line["ok"] = encode_value(classes.to_value(result, me=obj))
         except UnencodableValue as e:
             line["unencodable"] = f"the port returned a value record cannot hold: {e}"
     finally:
@@ -262,8 +327,10 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict
         line["stdout"] = raw.decode("utf-8", errors="backslashreplace")
         line["stdout_not_utf8"] = True
     try:
-        line["args_after"] = [encode_value(a) for a in args]
-        line["kwargs_after"] = {k: encode_value(v) for k, v in kwargs.items()}
+        line["args_after"] = [encode_value(classes.to_value(a)) for a in args]
+        line["kwargs_after"] = {k: encode_value(classes.to_value(v)) for k, v in kwargs.items()}
+        if obj is not None or built is not None:
+            line["self_after"] = {k: encode_value(v) for k, v in classes.state(obj if obj is not None else built).items()}
     except UnencodableValue as e:
         line["unencodable"] = f"the port left an argument record cannot hold: {e}"
     reached = reached_since(before)

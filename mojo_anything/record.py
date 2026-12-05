@@ -156,6 +156,16 @@ def _read_inputs(path: Path) -> list[dict]:
         except json.JSONDecodeError as e:
             raise RecordFailed(f"{path}:{number}: not JSON: {e}") from None
         shape = '{"fn": name, "args": [...], "kwargs": {...}}'
+        if type(data) is dict and set(data) == {"seq"}:  # calls on an instance of a class (docs/classes.md)
+            seq = data["seq"]
+            if not (type(seq) is dict and set(seq) == {"cls", "init", "steps"} and type(seq["cls"]) is str
+                    and type(seq["init"]) is list and len(seq["init"]) == 2 and type(seq["init"][0]) is list and type(seq["init"][1]) is dict
+                    and type(seq["steps"]) is list
+                    and all(type(st) is list and len(st) == 3 and type(st[0]) is str and type(st[1]) is list and type(st[2]) is dict
+                            for st in seq["steps"])):
+                raise RecordFailed(f'{path}:{number}: a sequence is {{"seq": {{"cls": name, "init": [args, kwargs], "steps": [[method, args, kwargs], ...]}}}}')
+            calls.append({"seq": seq})
+            continue
         if type(data) is not dict or set(data) - {"fn", "args", "kwargs"}:
             raise RecordFailed(f"{path}:{number}: each line is {shape}, with no other keys")
         if type(data.get("fn")) is not str or type(data.get("args", [])) is not list or type(data.get("kwargs", {})) is not dict:
@@ -302,6 +312,31 @@ def _fingerprint_of(original: Original) -> dict:
     return answer
 
 
+def call_original(original: Original, fn: str, args: list, kwargs: dict, self_: dict | None, registered: set) -> tuple[str, Any]:
+    """One recorded call again on the original: a function, a constructor, or a method on an
+    instance rebuilt from its recorded state (docs/classes.md). (status, line); a line record
+    could not hold is `{"dropped": ...}`, as for functions. `registered`: the classes this
+    process knows already, updated."""
+    if "." not in fn:
+        return original.request(("call", fn, args, kwargs))
+    cls, _, method = fn.partition(".")
+    if cls not in registered:
+        original.request(("register_classes", [cls]))
+        registered.add(cls)
+    if method == "__init__":
+        status, answer = original.request(("run_seq", {"cls": cls, "init": [args, kwargs], "steps": []}))
+        key = "lines"
+    else:
+        status, answer = original.request(("rerun_step", cls, method, self_, args, kwargs))
+        key = "line"
+    if status != "ok":
+        return status, answer
+    if key not in answer:
+        return "ok", {"dropped": answer.get("refused", "not recordable")}
+    line = answer["lines"][0] if key == "lines" else answer["line"]
+    return "ok", {k: v for k, v in line.items() if not k.startswith("_") or k in ("_opened", "_absent")}
+
+
 def _record_classes(planned: dict, first: Original, second: Original, target: str, load_timeout: float, timeout: float,
                     seed: int, compare_messages: bool, report: Report) -> tuple[list[Case], dict, list[str]]:
     """Record each class (docs/classes.md): its sequences run twice, in two processes and opposite
@@ -356,7 +391,7 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
                 for i in sorted(runs):
                     for line in runs[i][0]["lines"]:
                         opened += line.get("_opened", []) + ["?" + n for n in line.get("_absent", [])]
-                        data = {k: v for k, v in line.items() if not k.startswith("_")} | {"src": "generated"}
+                        data = {k: v for k, v in line.items() if not k.startswith("_")} | {"src": sequences[i].get("src", "generated")}
                         case = Case.from_json(data)
                         key, outcome = _call_key(case), _outcome_key(data, compare_messages)
                         if seen.setdefault(key, outcome) != outcome:
@@ -454,6 +489,8 @@ def record(
         if float_tolerance > MAX_TOLERANCE_WITHOUT_FLAG and not allow_large_tolerance:
             raise RecordFailed(f"--float-tolerance above {MAX_TOLERANCE_WITHOUT_FLAG} hides real differences; pass --allow-large-tolerance only if the user decided so")
     extra = _read_inputs(inputs) if inputs is not None else []
+    sequences_in = [c["seq"] for c in extra if "seq" in c]
+    extra = [c for c in extra if "seq" not in c]
     report = Report()
     originals = [Original(target, timeout, load_timeout) for _ in range(3)]
     try:
@@ -478,6 +515,10 @@ def record(
             fingerprint = _fingerprint_of(planner)
             planner.close()
             report.skipped = dict(plan["skipped"]) | dict(class_plan["skipped"])
+            for seq in sequences_in:
+                if seq["cls"] not in class_plan["classes"]:
+                    raise RecordFailed(f"{inputs}: {seq['cls']} {class_plan['skipped'].get(seq['cls'], 'is not a class of the unit being recorded')}")
+                class_plan["classes"][seq["cls"]]["sequences"].append({**seq, "src": "inputs"})
             if plan["input_problems"]:
                 raise RecordFailed(f"{inputs}: " + "; ".join(plan["input_problems"]))
             calls = [{"fn": fn, "args": a, "kwargs": k, "src": "generated"} for fn, items in plan["functions"].items() for a, k in items]
