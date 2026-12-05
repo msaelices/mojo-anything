@@ -302,6 +302,53 @@ def _fingerprint_of(original: Original) -> dict:
     return answer
 
 
+def _record_classes(planned: dict, first: Original, second: Original, seed: int, compare_messages: bool, report: Report) -> tuple[list[Case], dict]:
+    """Run each class's sequences twice, in two processes and opposite orders (the second makes
+    each sequence twice), and keep the classes whose every sequence is recorded the same way."""
+    cases: list[Case] = []
+    unit: dict[str, dict] = {}
+    for name, info in planned.items():
+        sequences = info["sequences"]
+        order = list(range(len(sequences)))
+        random.Random(seed).shuffle(order)
+        runs: dict[int, list] = {}
+        refused = None
+        for original, indexes in ((first, list(range(len(sequences)))), (second, [i for i in order for _ in (0, 1)])):
+            for i in indexes:
+                status, answer = original.request(("run_seq", sequences[i]))
+                if status != "ok":
+                    refused = f"could not be run: {status}: {answer}"
+                    break
+                if "refused" in answer:
+                    refused = answer["refused"]
+                    break
+                runs.setdefault(i, []).append(answer)
+            if refused:
+                break
+        if refused:
+            report.skipped[name] = refused
+            continue
+        if any(len({json.dumps([_comparable(line, compare_messages) for line in answer["lines"]]) for answer in runs[i]}) > 1 for i in runs):
+            report.skipped[name] = ("gives different results when the same calls run again or after other calls: "
+                                    "it reads the clock, random, the environment or state outside its fields")
+            continue
+        fields = next((a["fields"][name] for answers in runs.values() for a in answers if name in a["fields"]), None)
+        qualname = next(a["qualnames"][name] for answers in runs.values() for a in answers)
+        mine = []
+        try:
+            for i in sorted(runs):
+                mine += [Case.from_json({**line, "src": "generated"}) for line in runs[i][0]["lines"]]
+        except RecordingError as e:
+            report.skipped[name] = f"a call could not be recorded: {e}"
+            continue
+        if fields is None:  # no instance was ever built
+            report.skipped[name] = "no generated call built an instance: every constructor call raised"
+            continue
+        cases += mine
+        unit[name] = {"qualname": qualname, "fields": fields}
+    return cases, unit
+
+
 def record(
     target: str,
     out: Path,
@@ -350,12 +397,21 @@ def record(
             if from_tests:
                 captured, test_warnings = _capture_from_tests(target, from_tests, test_calls, seed, tests_timeout, functions)
                 report.warnings.extend(test_warnings)
-            status, plan = planner.request(("plan", functions, count, seed, extra), load_timeout)
+            # Classes first (docs/classes.md): the names among `functions` that are classes.
+            status, class_plan = planner.request(("plan_classes", functions, count, seed), load_timeout)
             if status != "ok":
-                raise RecordFailed(f"could not plan {target}: {status}: {plan}")
+                raise RecordFailed(f"could not plan {target}: {status}: {class_plan}")
+            class_names = set(class_plan["classes"]) | set(class_plan["skipped"])
+            only = [n for n in functions if n not in class_names] if functions else None
+            if functions and not only:
+                plan = {"module": class_plan["module"], "functions": {}, "skipped": {}, "input_problems": []}
+            else:
+                status, plan = planner.request(("plan", only, count, seed, extra), load_timeout)
+                if status != "ok":
+                    raise RecordFailed(f"could not plan {target}: {status}: {plan}")
             fingerprint = _fingerprint_of(planner)
             planner.close()
-            report.skipped = dict(plan["skipped"])
+            report.skipped = dict(plan["skipped"]) | dict(class_plan["skipped"])
             if plan["input_problems"]:
                 raise RecordFailed(f"{inputs}: " + "; ".join(plan["input_problems"]))
             calls = [{"fn": fn, "args": a, "kwargs": k, "src": "generated"} for fn, items in plan["functions"].items() for a, k in items]
@@ -376,8 +432,8 @@ def record(
                     "kept": len(wanted),
                 }
             _require_named(functions if require_named else None, report.skipped)
-            if not calls:
-                raise RecordFailed(f"nothing to record in {target}: " + ("; ".join(f"{k} {v}" for k, v in plan["skipped"].items()) or "no exported functions"))
+            if not calls and not class_plan["classes"]:
+                raise RecordFailed(f"nothing to record in {target}: " + ("; ".join(f"{k} {v}" for k, v in report.skipped.items()) or "no exported functions or classes"))
 
             # The second run shuffles the order and makes each call twice in a row, so state left
             # by earlier calls shows up whether its effect depends on order, on count or on both.
@@ -452,12 +508,18 @@ def record(
             for fn in plan["functions"]:
                 if fn not in report.per_fn and fn not in report.skipped:
                     report.skipped[fn] = "has no cases: no generated, test or input call reached it"
-            if not cases:
+            if not cases and not class_plan["classes"]:
                 raise RecordFailed(f"nothing left to record in {target}: " + "; ".join(f"{k} {v}" for k, v in report.skipped.items()))
             if len(cases) != expected:
                 raise RecordFailed(f"recorded {len(cases)} of {expected} calls; nothing was written")
 
             _require_named(functions if require_named else None, report.skipped)
+            class_cases, classes_unit = _record_classes(class_plan["classes"], first, second, seed, compare_messages, report)
+            cases.extend(class_cases)
+            for case in class_cases:
+                report.per_fn[case.fn][case.outcome()] += 1
+            if not cases:
+                raise RecordFailed(f"nothing left to record in {target}: " + "; ".join(f"{k} {v}" for k, v in report.skipped.items()))
             for fn, counts in report.per_fn.items():
                 if counts["timeout"] == sum(counts.values()):
                     raise RecordFailed(f"every call to {fn} timed out: the recording would hold no behavior. Raise --timeout, or check what it does on first use")
@@ -471,7 +533,10 @@ def record(
 
             for fn, counts in report.per_fn.items():
                 total = sum(counts.values())
-                if counts["err"] * 2 > total:
+                if counts["err"] * 2 > total and "." in fn:
+                    report.warnings.append(f"{fn} raised in {counts['err']} of {total} cases, on the states the generated sequences reached "
+                                           "(an empty container, say): add type hints, or more calls per sequence")
+                elif counts["err"] * 2 > total:
                     report.warnings.append(f"{fn} raised in {counts['err']} of {total} cases: the generated inputs may have the wrong types; add type hints or real inputs with --inputs")
                 if counts["timeout"]:
                     report.warnings.append(f"{fn} timed out in {counts['timeout']} cases (limit {timeout}s)")
@@ -481,11 +546,12 @@ def record(
                 "language": "python",
                 "module": plan["module"],
                 "target": target_path.name if target_path.suffix == ".py" else target,
-                "functions": sorted(report.per_fn),
+                "functions": sorted(fn for fn in report.per_fn if "." not in fn),
                 "skipped": report.skipped,
                 "generator": {"cases_per_function": count, "seed": seed},
                 **({"from_tests": {k: v for k, v in report.tests.items() if k != "kept"} | {"calls_per_function": test_calls}} if report.tests else {}),
                 "timeout": timeout,
+                **({"classes": classes_unit} if classes_unit else {}),
             }
             settings = {"compare_messages": compare_messages, "float_tolerance": float_tolerance}
             try:

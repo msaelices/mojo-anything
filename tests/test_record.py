@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -531,3 +532,59 @@ def test_generated_strings_hold_code_points_that_share_their_low_16_bits():
         assert any({ord(c) & 0xFFFF for c in a} & {ord(c) & 0xFFFF for c in b} and set(a) != set(b)
                    and any(ord(x) != ord(y) and ord(x) & 0xFFFF == ord(y) & 0xFFFF for x in a for y in b)
                    for (a, b), _ in calls), seed
+
+
+# ---------------------------------------------------------------------------------------------
+# Classes (docs/classes.md, #64)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_a_class_is_recorded_with_its_state_before_and_after_each_call(tmp_path):
+    from mojo_anything.cases import SCHEMA_CLASSES, read_recording
+
+    out = tmp_path / "rec"
+    record(str(Path(__file__).parent / "fixtures" / "analyze" / "stack.py"), out, functions=["Stack"], count=40)
+    rec = read_recording(out)
+    assert json.loads((out / "recording.json").read_text())["schema"] == SCHEMA_CLASSES
+    assert rec.unit["classes"] == {"Stack": {"qualname": "stack.Stack", "fields": ["items"]}}
+    pushes = [c for c in rec.cases if c.fn == "Stack.push" and c.has_ok]
+    assert pushes and all(c.self_after["items"] == c.self_["items"] + c.args for c in pushes)
+    assert any(c.fn == "Stack.pop" and c.has_ok for c in rec.cases)  # some states were not empty
+
+
+def _unit(tmp_path, text):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent(text))
+    return str(unit)
+
+
+def test_a_class_whose_state_is_not_in_its_fields_is_refused(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Tally:
+            def __init__(self):
+                self.n = 0
+                self.key = 0
+
+            def add(self, x: int) -> int:
+                self.n += 1
+                Tally.seen[id(self)] = Tally.seen.get(id(self), 0) + x  # kept outside the fields
+                return Tally.seen[id(self)]
+
+
+        Tally.seen = {}
+        """)
+    with pytest.raises(RecordFailed, match="Tally.add does something else on an instance rebuilt from its fields"):
+        record(unit, tmp_path / "rec", functions=["Tally"], count=20)
+
+
+def test_a_field_holding_a_list_of_lists_is_refused(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Grid:
+            def __init__(self, n: int):
+                self.rows = [[0] * 2 for _ in range(abs(n) % 3 + 1)]
+
+            def width(self) -> int:
+                return len(self.rows[0])
+        """)
+    with pytest.raises(RecordFailed, match="field rows of a Grid held a list"):
+        record(unit, tmp_path / "rec", functions=["Grid"], count=20)

@@ -23,6 +23,7 @@ import time
 import traceback
 from pathlib import Path
 
+from mojo_anything import _classes_worker as cw
 from mojo_anything import describe, generate
 from mojo_anything.cases import RecordingError, UnencodableValue, decode_value, encode_value, exception_type_name
 
@@ -277,6 +278,7 @@ def _exported(name: str, fn, module, only) -> bool:
 class State:
     module = None
     before: set[str] = set()
+    classes = None  # _classes_worker.Classes, once a class is recorded
 
 
 def handle(state: State, target: str, request) -> object:
@@ -307,6 +309,29 @@ def handle(state: State, target: str, request) -> object:
             "skipped": skipped,
             "input_problems": _check_inputs(module, functions, inputs),
         }
+    if kind == "plan_classes":
+        # Classes (docs/classes.md): sequences of calls for each, or why it cannot be recorded.
+        _, only, count, seed = request
+        module, planned, skipped = state.module, {}, {}
+        for name, obj in vars(module).items():
+            if not (inspect.isclass(obj) and obj.__module__ == module.__name__ and (name in only if only else not name.startswith("_"))):
+                continue
+            try:
+                cw.recordable_class(obj, module)
+                planned[name] = cw.plan(obj, count, seed)
+            except (cw.NotRecordable, generate.Unrecordable) as e:
+                skipped[name] = str(e)
+        return {"module": module.__name__, "classes": planned, "skipped": skipped}
+    if kind == "run_seq":
+        _, seq = request
+        if state.classes is None:
+            state.classes = cw.Classes(state.module)
+        try:
+            lines = cw.run(state.module, state.classes, seq)
+        except cw.NotRecordable as e:
+            return {"refused": str(e)}
+        fields = {cls.__name__: names for cls, names in state.classes.fields.items() if names is not None}
+        return {"lines": lines, "fields": fields, "qualnames": {cls.__name__: state.classes.qualname(cls) for cls in state.classes.fields}}
     if kind == "bench":
         from mojo_anything import _timing
 
