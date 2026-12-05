@@ -1,0 +1,15 @@
+{
+  "compiler_warnings": [],
+  "extension": "_mojo_adler32.so",
+  "extension_sha256": "16fc3e866e537c67ef0a415f3cb040ce912c043ec0b289a1dca45d0490e91e02",
+  "mojo": "Mojo 1.2.0 (2016d0cd)",
+  "python_calls": [],
+  "sources": {
+    "_mojo_adler32.mojo": "657a54d012e0413be1b5fd05d2bb25d577fe75492dd8ff204332319095a0e31f",
+    "adler32_port.py": "4202f8d4f46e7e4a40bda9edfbbd7370ed73f73b154ff7913ea3b0dd169cbd94",
+    "bridge.json": "1f672e5bead2f172d290e43e586ce58d68d34046ea30f5632a1ca96c78d4c0cc",
+    "port.mojo": "dab8c90020e09a8b7e104dc63d688175b48c51c866362097106518fd2e169829",
+    "test_adler32.mojo": "0f1cbc9ed10c684b8701eefdc792a00acea63f0eec801ab96dda7a46849365bb"
+  },
+  "warnings": []
+}
