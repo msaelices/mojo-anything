@@ -554,3 +554,50 @@ def test_names_that_are_mojo_keywords_are_risks(tmp_path):
     assert found == [(1, "mojo-keywords (case)"), (1, "mojo-keywords (out)"), (2, "mojo-keywords (match)"),
                      (3, "mojo-keywords (ref)"), (7, "mojo-keywords (var)")], found  # re.match is not a binding
     assert report["verdict"] == analyze.PORTABLE
+
+
+# ---------------------------------------------------------------------------------------------
+# Classes ported as structs (docs/classes.md)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_plain_classes_are_portable_with_their_fields_and_methods():
+    report = analyze.analyze_unit(str(FIXTURES / "stack.py"), None, matrix=MATRIX, described={"functions": {}, "skipped": {}})
+    assert report["verdict"] == analyze.PORTABLE and report["ported_classes"] == ["Counter", "Stack"]
+    assert report["classes"]["Stack"]["fields"] == ["items"] and report["classes"]["Counter"]["fields"] == ["name", "count"]
+    assert "_Private" not in report["classes"]
+    (peek,) = [f for f in report["findings"] if "Stack" in f["functions"] and f["kind"] == "risk"]
+    assert "returns an element" in peek["why"] and peek["line"] == 15
+
+
+def test_fn_names_a_class():
+    report = analyze.analyze_unit(str(FIXTURES / "stack.py"), ["Stack"], matrix=MATRIX)
+    assert report["ported_classes"] == ["Stack"] and report["ported"] == []
+
+
+@pytest.mark.parametrize(("body", "line", "what"), [
+    ("def __init__(self, items: list):\n        self.items = items\n", 3, "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def all(self):\n        return self.items\n", 6, "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def save(self):\n        keep(self.items)\n", 6, "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def alias(self):\n        xs = self.items\n        return xs\n", 7, "field items"),
+    ("def __init__(self):\n        self.n = 0\n\n    def grow(self):\n        self.extra = 1\n", 6, "attribute extra"),
+    ("def __init__(self, x: int):\n        if x:\n            self.cache = x\n", 4, "field cache"),
+    ("def __init__(self):\n        self.n = 0\n        self.reset()\n\n    def reset(self):\n        self.n = 0\n", 4, "__init__ calls a method"),
+    ("def __init__(self):\n        self.n = 0\n        REGISTRY.append(self)\n", 4, "self escapes __init__"),
+    ("@staticmethod\n    def make():\n        return 1\n", 2, "decorated method"),
+    ("CACHE = []\n", 2, "class attribute CACHE"),
+    ("def __iter__(self):\n        return iter([])\n", 2, "special method __iter__"),
+    ("def __init__(self):\n        self.n = 0\n\n    def show(self):\n        return repr(self)\n", 6, "repr(self)"),
+    ("def __init__(self):\n        self.inner = Other()\n", 3, "field inner"),
+    ("def __init__(self):\n        self.n = 0\n\n    def __eq__(self, o):\n        return True\n\n    def __hash__(self):\n        return hash(self.n)\n", 9, "__hash__ calls hash()"),
+    ("def __init__(self):\n        self.n = 0\n\n    def drop(self):\n        del self.n\n", 6, "del self.n"),
+    ("def __init__(self):\n        self.n = 0\n\n    def d(self):\n        return self.__dict__\n", 6, "__dict__"),
+    ("def same(self, o):\n        return self is o\n", 3, "self is ..."),
+])
+def test_each_rule_refuses_a_class_at_its_line(tmp_path, body, line, what):
+    unit = tmp_path / "unit.py"
+    unit.write_text(f"class Box:\n    {body}\n\nclass Other:\n    pass\n\n\nREGISTRY = []\n\n\ndef keep(x):\n    REGISTRY.append(x)\n")
+    report = analyze.analyze_unit(str(unit), ["Box"], matrix=MATRIX)
+    found = [(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks" and "Box" in f["functions"]]
+    assert (line, what) in found, found
+    assert report["verdict"] == analyze.BLOCKED

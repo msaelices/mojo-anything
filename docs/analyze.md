@@ -65,6 +65,18 @@ The rule is shared with `bridge` (DECISIONS.md F3):
 4. **The boundary.** A parameter or result hinted with a type `bridge` cannot convert crosses as
    a `PythonObject`: a call. An `Int` there may overflow: a risk.
 
+5. **Classes** (in progress: #64, docs/classes.md). Each public class, or each one `--fn` names,
+   is judged as a whole by `classes.plan_class`, then each method's body is scanned as a
+   function's. It is blocked by inheritance (a base, or a subclass in the unit), a class
+   decorator, a metaclass, `__slots__`, a decorated method, a special method outside the design's
+   table, a field `__init__` assigns only on some paths, an attribute assigned or deleted outside
+   `__init__`, `__init__` calling a method or letting `self` escape, the class machinery
+   (`__dict__`, `type(self)`, `setattr`), the default `repr` or `hash`, a `__hash__` built on
+   `hash()`, identity tests on `self`, and **aliasing**: a field that is mutable (or not known
+   immutable) and that `__init__` takes from the caller as is, a method returns, passes to a call
+   that may keep it, or stores elsewhere. Returning an element of a mutable field is a risk. The
+   report lists each class's `fields` (in `__init__`'s order) and `methods`, and `ported_classes`.
+
 For a Mojo without a matrix (a nightly), the newest older matrix is used and the report says so.
 
 A finding shared by several functions is listed once, with every function and line.
