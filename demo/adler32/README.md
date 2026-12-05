@@ -18,6 +18,17 @@ other half of it, SIMD and `comptime`.
 gate: PASS [held-out seed 3878942271; --recording-changed: the recording is not checked against the last pass's]
 ```
 
+To check it again on your machine, from the repo root: record the original afresh and run gate on
+that recording. (gate on `recording/` as committed refuses another time zone or locale, even for
+a unit that reads neither: #78.)
+
+```sh
+rec="$(mktemp -d)/recording"
+pixi run python -m mojo_anything.record demo/adler32/original/adler32.py --out "$rec" --inputs demo/adler32/inputs.jsonl --messages
+pixi run python -m mojo_anything.bridge build demo/adler32/port
+pixi run python -m mojo_anything.gate "$rec" demo/adler32/port --target demo/adler32/original/adler32.py
+```
+
 (`--recording-changed`, with the user's yes, because the review added two inputs and the unit was
 recorded again; the next run, against this baseline, needs no flag.)
 
