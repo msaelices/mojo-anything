@@ -57,6 +57,13 @@ class Obj:
     def state(self) -> dict[str, Any]:
         return dict(self.fields)
 
+    # Equal when their encodings are: `1` and `True`, `0.0` and `-0.0` differ, NaN equals NaN.
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Obj) and _canonical(encode_value(self)) == _canonical(encode_value(other))
+
+    def __hash__(self) -> int:
+        return hash(_canonical(encode_value(self)))
+
 
 class _Self:
     """The value a method returned when it returned `self` itself (identity, not a copy)."""
@@ -94,7 +101,8 @@ def encode_value(value: Any) -> Any:
     if value is SELF:
         return {"$self": True}
     if isinstance(value, Obj):
-        if type(value.qualname) is not str or not value.qualname or not all(type(k) is str for k, _ in value.fields):
+        if type(value.qualname) is not str or not value.qualname or type(value.fields) is not tuple \
+                or not all(type(p) is tuple and len(p) == 2 and type(p[0]) is str for p in value.fields):
             raise UnencodableValue(f"malformed instance value {value!r}")
         return {"$obj": [value.qualname, {k: encode_value(v) for k, v in value.fields}]}
     if isinstance(value, int):
@@ -126,12 +134,17 @@ def encode_value(value: Any) -> Any:
     if isinstance(value, tuple):
         return {"$tuple": [encode_value(v) for v in value]}
     if isinstance(value, (set, frozenset)):
+        if any(isinstance(v, Obj) for v in value):
+            # Two distinct instances with equal fields are two members in Python, one here.
+            raise UnencodableValue("cannot record instances of a ported class inside a set")
         # Iteration order of a set comes from hashing; sort so the recording is deterministic.
         items = sorted((encode_value(v) for v in value), key=_canonical)
         return {"$frozenset" if isinstance(value, frozenset) else "$set": items}
     if isinstance(value, dict):
         if all(type(k) is str and not k.startswith("$") for k in value):
             return {k: encode_value(v) for k, v in value.items()}
+        if any(isinstance(k, Obj) for k in value):
+            raise UnencodableValue("cannot record instances of a ported class as dict keys")
         # Non-string keys, or keys that would read as markers: keep order as pairs.
         return {"$dict": [[encode_value(k), encode_value(v)] for k, v in value.items()]}
     raise UnencodableValue(f"cannot record a value of type {type(value).__qualname__}")
@@ -295,6 +308,7 @@ class Case:
 
     @staticmethod
     def returned(fn, args, kwargs, value, *, args_after, kwargs_after, **extra) -> Case:
+        _snapshot_states(extra)
         return Case(
             fn, snapshot(list(args)), snapshot(dict(kwargs)), snapshot(list(args_after)),
             snapshot(dict(kwargs_after)), ok=snapshot(value), has_ok=True, **extra,
@@ -302,6 +316,7 @@ class Case:
 
     @staticmethod
     def raised(fn, args, kwargs, exc: BaseException, *, args_after, kwargs_after, **extra) -> Case:
+        _snapshot_states(extra)
         err = {"type": exception_type_name(exc), "message": str(exc)}
         return Case(
             fn, snapshot(list(args)), snapshot(dict(kwargs)), snapshot(list(args_after)),
@@ -378,6 +393,13 @@ class Case:
         return case
 
 
+def _snapshot_states(extra: dict) -> None:
+    """`self_` and `self_after` are copied when a case is built, like the arguments."""
+    for name in ("self_", "self_after"):
+        if extra.get(name) is not None:
+            extra[name] = snapshot(dict(extra[name]))
+
+
 def _validate_instance(fn: str, self_, self_after, kind: str) -> None:
     """Where `self` and `self_after` must be, from the call's name and outcome (docs/classes.md)."""
     if "." not in fn:
@@ -385,7 +407,7 @@ def _validate_instance(fn: str, self_, self_after, kind: str) -> None:
             raise RecordingError(f"`self` and `self_after` belong to calls on an instance, not to the function {fn!r}")
         return
     cls, _, method = fn.partition(".")
-    if not cls or not method or "." in method:
+    if not cls.isidentifier() or not method.isidentifier():
         raise RecordingError(f"`fn` {fn!r} is neither a function nor Class.method")
     for name, state in (("self", self_), ("self_after", self_after)):
         if state is not None and (type(state) is not dict or not all(type(k) is str for k in state)):
@@ -398,8 +420,12 @@ def _validate_instance(fn: str, self_, self_after, kind: str) -> None:
         return
     if self_ is None or self_after is None:
         raise RecordingError(f"{fn}: a method call needs `self` and `self_after`")
-    if kind in ("timeout", "crash") and self_after != self_:
+    if kind in ("timeout", "crash") and _state_key(self_after) != _state_key(self_):
         raise RecordingError(f"{fn}: after a {kind}, `self_after` repeats `self`")
+
+
+def _state_key(state: dict) -> str:
+    return _canonical({k: encode_value(v) for k, v in state.items()})
 
 
 def _validate_fields(fn, args, kwargs, args_after, kwargs_after, stdout, src) -> None:
@@ -501,11 +527,15 @@ def _validate_header(unit, fingerprint, settings) -> None:
         if type(classes) is not dict or not classes:
             raise RecordingError(f"`unit.classes` must be a non-empty object, got {_short(classes)}: {RECORD_AGAIN}")
         for name, info in classes.items():
-            if not name.isidentifier() or type(info) is not dict or set(info) != {"qualname", "fields"} \
-                    or type(info["qualname"]) is not str or not info["qualname"] \
+            if type(name) is not str or not name.isidentifier() or type(info) is not dict or set(info) != {"qualname", "fields"} \
+                    or type(info["qualname"]) is not str or not info["qualname"].endswith("." + name) \
+                    or not all(part.isidentifier() for part in info["qualname"].split(".")) \
                     or type(info["fields"]) is not list or not all(type(f) is str and f.isidentifier() for f in info["fields"]) \
                     or len(set(info["fields"])) != len(info["fields"]):
-                raise RecordingError(f"`unit.classes.{name}` needs a `qualname` and a list of distinct field names: {RECORD_AGAIN}")
+                raise RecordingError(f"`unit.classes.{name}` needs a `qualname` ending in .{name} and a list of distinct field names: {RECORD_AGAIN}")
+        qualnames = [info["qualname"] for info in classes.values()]
+        if len(set(qualnames)) != len(qualnames):
+            raise RecordingError(f"`unit.classes` names a class twice: {RECORD_AGAIN}")
     if type(settings) is not dict or set(settings) != set(SETTINGS_KEYS):
         raise RecordingError(f"`settings` must hold exactly {list(SETTINGS_KEYS)}, got {_short(settings)}: {RECORD_AGAIN}")
     if type(settings["compare_messages"]) is not bool:
@@ -641,25 +671,38 @@ def _check_classes(case: Case, classes: dict) -> None:
                 raise RecordingError(f"{case.fn}: fields {list(state)}, the class has {classes[name]['fields']}")
     by_qualname = {info["qualname"]: info["fields"] for info in classes.values()}
 
-    def walk(value):
+    def walk(value, in_state: bool):
+        if value is SELF:
+            raise RecordingError(f"{case.fn}: `$self` is only the whole result of a method that returns the instance itself")
+        if value is NotImplemented and not classes:
+            raise RecordingError(f"{case.fn}: `$NotImplemented` belongs to recordings with classes (recording@2)")
         if isinstance(value, Obj):
+            if in_state:
+                raise RecordingError(f"{case.fn}: a field holds an instance of {value.qualname}; fields cannot (docs/classes.md)")
             if value.qualname not in by_qualname or [k for k, _ in value.fields] != by_qualname[value.qualname]:
                 raise RecordingError(f"an instance of {value.qualname} that is not a ported class with those fields")
             for _, v in value.fields:
-                walk(v)
+                walk(v, True)
         elif isinstance(value, (list, tuple, set, frozenset)):
             for v in value:
-                walk(v)
+                walk(v, in_state)
         elif isinstance(value, dict):
             for k, v in value.items():
-                walk(k)
-                walk(v)
-        elif value is SELF and "." not in case.fn:
-            raise RecordingError(f"{case.fn}: `$self` outside a call on an instance")
+                walk(k, in_state)
+                walk(v, in_state)
 
-    for value in [*case.args, *case.kwargs.values(), *case.args_after, *case.kwargs_after.values(), case.ok,
-                  *(case.self_ or {}).values(), *(case.self_after or {}).values()]:
-        walk(value)
+    method = case.fn.partition(".")[2]
+    if case.ok is SELF:
+        if not method or method == "__init__":
+            raise RecordingError(f"{case.fn}: `$self` is the result of a method, never of a function or a constructor")
+    else:
+        walk(case.ok, False)
+    if method == "__init__" and case.has_ok and case.ok is not None:
+        raise RecordingError(f"{case.fn}: a constructor returns None")
+    for value in [*case.args, *case.kwargs.values(), *case.args_after, *case.kwargs_after.values()]:
+        walk(value, False)
+    for value in [*(case.self_ or {}).values(), *(case.self_after or {}).values()]:
+        walk(value, True)
 
 
 def _verify(sidecar: Any, raw: bytes, directory: Path) -> tuple[Recording, bytes, bytes]:

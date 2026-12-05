@@ -6,7 +6,7 @@ Two files in the unit's directory, read and written by `mojo_anything/cases.py`:
 - `recording.json`: the sidecar: schema, fingerprint of the original, record-time settings, case
   count and hash.
 
-Schema id: `mojo-anything/recording@1`, bumped by any change to either file's shape.
+Schema id: `mojo-anything/recording@1` for functions, `mojo-anything/recording@2` for a unit with ported classes (see below), bumped by any change to either file's shape.
 
 ## `cases.jsonl`
 
@@ -71,11 +71,13 @@ anything else: `{"$int": 1.9}`, `{"$set": "abc"}`, an unsorted set, a small int 
 | `dict` with string keys, none starting with `$` | JSON object, key order kept |
 | any other `dict` | `{"$dict": [[key, value], ...]}`, order kept |
 | an instance of a ported class (`recording@2`) | `{"$obj": ["module.QualName", {"field": value, ...}]}`, fields in the class's order; compared by fields, never by `__eq__` |
-| a method's result that **is** `self` | `{"$self": true}`: identity, which a copy does not match |
-| `NotImplemented` | `{"$NotImplemented": true}` |
+| a method's result that **is** `self` | `{"$self": true}`: identity, which a copy does not match; only as the whole result of a method (not a constructor's, not nested, not in arguments or fields) |
+| `NotImplemented` (`recording@2` only) | `{"$NotImplemented": true}` |
+
+An instance is never a field of another (a field cannot hold an instance, docs/classes.md), a set member or a dict key: such a case is refused and counted, since two distinct instances with equal fields are two members in Python and one here.
 
 - A subclass of `int`, `float` or `str` is recorded as its plain value.
-- Anything else (functions, open files, class instances, `Decimal`, `datetime`, numpy arrays)
+- Anything else (functions, open files, instances of classes that are not ported, `Decimal`, `datetime`, numpy arrays)
   raises `UnencodableValue`. `record` must count and report such cases, never drop them silently.
   New markers can add `Decimal`, `datetime` and dataclasses by value.
 - Ints beyond 2**53 are kept exact. Ints beyond 64 bits are what a Mojo `Int` cannot hold; `diff`
@@ -117,7 +119,7 @@ anything else: `{"$int": 1.9}`, `{"$set": "abc"}`, an unsorted set, a small int 
   ["items"]}}`, covered by `cases.sha256` like the rest of the header. Every state a case holds
   (`self`, `self_after`, each `$obj`) must have exactly its class's fields, in that order, so a
   port renaming or adding a field is refused when the recording is read. The call key that must
-  have one outcome is `(fn, args, kwargs, self)`: the same method and arguments on two states are
+  have one outcome is `(fn, self, args, kwargs)`: the same method and arguments on two states are
   two calls. A recording without classes is `recording@1`, byte for byte as before; both are
   read, and a schema that does not match the unit is refused.
 

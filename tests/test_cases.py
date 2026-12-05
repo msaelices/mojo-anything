@@ -561,7 +561,7 @@ def test_where_self_goes_is_checked(case, says):
     (Case("Queue.put", [1], {}, [1], {}, ok=None, has_ok=True, self_={"q": []}, self_after={"q": [1]}), "does not port"),
     (Case("Stack.push", [1], {}, [1], {}, ok=None, has_ok=True, self_={"stuff": []}, self_after={"stuff": [1]}), "the class has"),
     (Case("f", [Obj.of("m.Stack", {"other": 1})], {}, [Obj.of("m.Stack", {"other": 1})], {}, ok=1, has_ok=True), "not a ported class"),
-    (Case("f", [], {}, [], {}, ok=SELF, has_ok=True), "outside a call on an instance"),
+    (Case("f", [], {}, [], {}, ok=SELF, has_ok=True), "never of a function or a constructor"),
 ])
 def test_states_must_match_the_class_table(tmp_path, case, says):
     with pytest.raises(RecordingError, match=says):
@@ -586,3 +586,60 @@ def test_a_schema_that_does_not_match_the_unit_is_refused(tmp_path):
     path.write_text(json.dumps(sidecar))
     with pytest.raises(RecordingError, match="expected 'mojo-anything/recording@2'"):
         read_recording(tmp_path)
+
+
+def test_states_are_copied_when_a_case_is_built():
+    items = []
+    state = {"items": items}
+    case = Case.returned("Stack.push", [4], {}, None, args_after=[4], kwargs_after={}, self_=state, self_after=state)
+    items.append(4)
+    assert case.self_ == {"items": []} and case.self_after is not case.self_
+
+
+@pytest.mark.parametrize(("case", "says"), [
+    (Case("Stack.push", [1], {}, [1], {}, ok=None, has_ok=True, self_={"items": [SELF]}, self_after={"items": []}), "only the whole result"),
+    (Case("Stack.push", [SELF], {}, [SELF], {}, ok=None, has_ok=True, self_={"items": []}, self_after={"items": []}), "only the whole result"),
+    (Case("Stack.chain", [], {}, [], {}, ok=[SELF], has_ok=True, self_={"items": []}, self_after={"items": []}), "only the whole result"),
+    (Case("Stack.__init__", [], {}, [], {}, ok=SELF, has_ok=True, self_after={"items": []}), "never of a function or a constructor"),
+    (Case("Stack.__init__", [], {}, [], {}, ok=1, has_ok=True, self_after={"items": []}), "returns None"),
+    (Case("Stack.push", [1], {}, [1], {}, ok=None, has_ok=True, self_={"items": [Obj.of("m.Stack", {"items": []})]},
+          self_after={"items": []}), "fields cannot"),
+])
+def test_self_and_instances_go_only_where_they_can(tmp_path, case, says):
+    with pytest.raises(RecordingError, match=says):
+        write_recording(tmp_path, _class_recording(cases=_stack_cases() + [case]))
+
+
+def test_a_timed_out_state_with_nan_repeats_itself():
+    nan = float("nan")
+    Case("Stack.pop", [], {}, [], {}, timeout=True, self_={"items": [nan]}, self_after={"items": [nan]}).to_json()
+    with pytest.raises(RecordingError, match="repeats"):
+        Case("Stack.pop", [], {}, [], {}, timeout=True, self_={"items": [0.0]}, self_after={"items": [-0.0]}).to_json()
+
+
+def test_instances_compare_by_their_encoding_and_stay_out_of_sets():
+    assert Obj.of("m.P", {"x": 1}) != Obj.of("m.P", {"x": True})
+    assert Obj.of("m.P", {"x": float("nan")}) == decode_value(encode_value(Obj.of("m.P", {"x": float("nan")})))
+    for value in ({Obj.of("m.P", {"x": 1})}, {Obj.of("m.P", {"x": 1}): 1}):
+        with pytest.raises(UnencodableValue):
+            encode_value(value)
+
+
+@pytest.mark.parametrize("classes", [
+    {"Stack": {"qualname": "m.Other", "fields": []}},
+    {"Stack": {"qualname": "!! ..", "fields": []}},
+    {"A": {"qualname": "m.X.A", "fields": []}, "B": {"qualname": "m.X.A", "fields": []}},
+])
+def test_a_malformed_class_table_is_refused(tmp_path, classes):
+    with pytest.raises(RecordingError, match="unit.classes"):
+        write_recording(tmp_path, _class_recording(cases=[Case("f", [], {}, [], {}, ok=1, has_ok=True)], classes=classes))
+
+
+def test_a_method_name_must_be_an_identifier():
+    with pytest.raises(RecordingError, match="neither a function"):
+        Case("Stack.<bad>", [], {}, [], {}, ok=1, has_ok=True, self_={}, self_after={}).to_json()
+
+
+def test_not_implemented_needs_a_recording_with_classes(tmp_path):
+    with pytest.raises(RecordingError, match="recording@2"):
+        write_recording(tmp_path, Recording(cases=[Case("f", [], {}, [], {}, ok=NotImplemented, has_ok=True)], fingerprint={"python": "3"}))
