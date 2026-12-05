@@ -173,6 +173,59 @@ def main() raises:
 -0.019999999999999983
 ```
 
+## `sum` of floats
+
+Since Python 3.12, `sum()` adds floats with Neumaier's compensated summation: it carries the
+rounding error of each addition and adds it back at the end. A plain loop rounds after every
+addition and loses it. Port `sum` with the same compensation, below, which matches CPython bit for
+bit (infinities, NaN and `-0.0` included). `math.fsum` is different again (the exact sum, rounded
+once) and missing from `std.math`: port an exact algorithm or keep it a call into Python. Ints
+are not affected.
+
+```python
+xs = [1.0e16, 1.0, -1.0e16, 1.0]
+loop = 0.0
+for x in xs:
+    loop += x
+print(sum(xs), loop)
+```
+
+```output
+2.0 1.0
+```
+
+```mojo
+from std.math import isfinite
+
+
+def py_sum(xs: List[Float64]) -> Float64:
+    """CPython's sum() of floats: Neumaier's compensated summation."""
+    var total = 0.0
+    var c = 0.0
+    for x in xs:
+        var t = total + x
+        if abs(total) >= abs(x):
+            c += (total - t) + x
+        else:
+            c += (x - t) + total
+        total = t
+    if c != 0.0 and isfinite(c):
+        total += c
+    return total
+
+
+def main() raises:
+    var xs: List[Float64] = [1.0e16, 1.0, -1.0e16, 1.0]
+    var loop = 0.0
+    for x in xs:
+        loop += x
+    print(py_sum(xs), loop)
+```
+
+```output
+2.0 1.0
+```
+
 ## Strings are UTF-8
 
 Python indexes, slices and measures strings by code point. Mojo strings are UTF-8 bytes:

@@ -323,12 +323,15 @@ def _constructs(node: ast.AST, string_params: set[str]) -> list[str]:
             found.append("star-call")
         if isinstance(func, ast.Name):
             found += {"round": ["round"], "sorted": ["sort"], "set": ["sets"], "frozenset": ["sets"], "bytes": ["bytes"],
-                      "bytearray": ["bytes"], "open": ["files"], "repr": ["str-repr"]}.get(func.id, [])
+                      "bytearray": ["bytes"], "open": ["files"], "repr": ["str-repr"], "sum": ["float-sum"],
+                      "fsum": ["float-sum"]}.get(func.id, [])
             if func.id == "len" and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in string_params:
                 found.append("str-len")
         elif isinstance(func, ast.Attribute):
             if func.attr == "sort":
                 found.append("sort")
+            elif func.attr == "fsum":
+                found.append("float-sum")
             elif func.attr in CASE_METHODS:
                 found.append("str-case")
             elif func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str) and FORMAT_SPEC.search(func.value.value):

@@ -266,6 +266,15 @@ def test_a_risk_shared_by_functions_is_listed_once(tmp_path):
     assert division["functions"] == ["f", "g"] and division["lines"] == [2, 6]
 
 
+def test_sum_and_fsum_are_risks_with_the_compensation_note(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text("import math\n\n\ndef f(xs):\n    return sum(xs) + math.fsum(xs)\n")
+    described = {"functions": {"f": {"params": [{"name": "xs", "mojo": "List[Float64]"}], "returns": "Float64"}}, "skipped": {}}
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX, described=described)
+    (risk,) = [f for f in report["findings"] if f["what"] == "float-sum"]
+    assert risk["kind"] == "risk" and risk["line"] == 5 and "Neumaier" in risk["why"]
+
+
 def test_every_report_has_the_same_keys():
     keys = {frozenset(_run(n)) for n in ("broken.py", "checksum.js", "words.py", "counting.py")}
     assert len(keys) == 1
