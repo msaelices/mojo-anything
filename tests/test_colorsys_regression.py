@@ -13,12 +13,15 @@ values past 9e18 and a truncation that rounds negative hues.
 
 The committed recording carries the time zone and locale of the machine that made it, which diff
 rightly refuses elsewhere (CI runs in UTC). So the test records the original again where it runs,
-with the same inputs, count and seed, checks that the fresh cases are the committed ones (the
-original still behaves as recorded), and compares the port against the fresh recording.
+with the same inputs, count and seed, checks that the fresh cases are the committed ones byte for
+byte (the original still behaves as recorded; only the committed `cases.jsonl` is used, its
+sidecar's hash checked), and compares the port against the fresh recording.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 from pathlib import Path
 
@@ -37,8 +40,10 @@ def test_the_colorsys_port_still_matches_its_original(tmp_path):
     target = str(root / "original" / "colorsys.py")
     recording = tmp_path / "recording"
     record(target, recording, inputs=root / "inputs.jsonl", count=200, seed=0)
-    committed = (FIXTURE / "recording" / "cases.jsonl").read_text().splitlines()
-    assert sorted((recording / "cases.jsonl").read_text().splitlines()) == sorted(committed)
+    committed = (FIXTURE / "recording" / "cases.jsonl").read_bytes()
+    sidecar = json.loads((FIXTURE / "recording" / "recording.json").read_text())
+    assert sidecar["cases"]["sha256"] == hashlib.sha256(committed).hexdigest()  # the fixture is whole
+    assert (recording / "cases.jsonl").read_bytes() == committed  # record's order is seeded
     result = diff(recording, root / "port", target)
     assert result.passed, result.first_line()
     fresh = fuzz(recording, root / "port", target, seed=16, examples=100)
