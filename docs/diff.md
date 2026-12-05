@@ -22,9 +22,11 @@ A check that cannot run fails (DECISIONS.md V4). `diff` refuses to compare when:
 - the recording does not verify: missing files, edited or truncated cases, a changed setting
   ([cases-schema.md](cases-schema.md#reading-a-recording));
 - the recording is of another unit than `--target`, or is **stale**: a file of the original, a
-  helper it imports (also lazily, inside a call), a data file it read, or the Python version,
-  platform, time zone or locale changed since recording. A recorded file that cannot be found
-  counts as changed. Record the unit again;
+  helper it imports (also lazily, inside a call), a data file it read, or the Python version or
+  platform changed since recording. A recorded file that cannot be found counts as changed.
+  Record the unit again. A different **time zone or locale** alone is not enough: the original
+  runs again here on every recorded call, and the recording is trusted only if every outcome is
+  the same (the first line then says "recorded elsewhere (...)"); otherwise it is stale (#78);
 - the port folder is not what the last `bridge build` made (`bridge.check`, with the target:
   [bridge.md](bridge.md#trusting-a-built-folder)), so a port older than its sources is never
   compared;

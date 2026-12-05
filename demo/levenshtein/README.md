@@ -20,18 +20,16 @@ programming over two strings.
 gate: PASS [held-out seed 2225676739]
 ```
 
-To check it again on your machine, from the repo root: record the original afresh and run gate on
-that recording, with a copy of the port (building writes into the port's folder). gate on
-`recording/` as committed refuses another time zone or locale, even for a unit that reads neither
-([#78](https://github.com/msaelices/mojo-anything/issues/78)). The fresh recording has no
-baseline yet, so the verdict adds "no gate.json yet".
+To check it again on your machine, from the repo root, on a copy (bridge build and gate write
+into the port and recording folders). Recorded in another time zone or locale, the recording is
+still trusted once the original, run again on your machine, gives every recorded result: the
+verdict then adds "recorded elsewhere (...)".
 
 ```sh
 tmp="$(mktemp -d)"
-cp -r demo/levenshtein/port "$tmp/port"
-pixi run python -m mojo_anything.record demo/levenshtein/original/levenshtein_distance.py --out "$tmp/recording" --inputs demo/levenshtein/inputs.jsonl --messages
-pixi run python -m mojo_anything.bridge build "$tmp/port"
-pixi run python -m mojo_anything.gate "$tmp/recording" "$tmp/port" --target demo/levenshtein/original/levenshtein_distance.py
+cp -r demo/levenshtein "$tmp/"
+pixi run python -m mojo_anything.bridge build "$tmp/levenshtein/port"
+pixi run python -m mojo_anything.gate "$tmp/levenshtein/recording" "$tmp/levenshtein/port" --target "$tmp/levenshtein/original/levenshtein_distance.py"
 ```
 
 (The first port, with the table, passed with `--recording-changed` because its review added the

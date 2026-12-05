@@ -2,18 +2,26 @@
 
 `verify(recording_dir, target)` reads the recording (schema, hashes, settings: see
 `cases.read_recording`) and checks that it still describes the original: the same unit, every
-recorded file with the same hash, no new module imported, and the same Python, platform, time
-zone and locale. A check that cannot run (a recorded file that cannot be found) fails.
+recorded file with the same hash, no new module imported, and the same Python and platform. A
+check that cannot run (a recorded file that cannot be found) fails.
+
+A different time zone or locale alone does not make a recording stale: the original is run again
+on every recorded call, here, and the recording is trusted only if every outcome is the same (the
+unit does not observe them on these calls; analyze refuses one that reads the environment). The
+verdict says so (`Verified.notes`). Otherwise the recording is stale, as before.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from mojo_anything.cases import RECORD_AGAIN, Recording, RecordingError, read_recording
 
-ENV_FACTS = ("python", "implementation", "platform", "tz", "locale")
+ENV_FACTS = ("python", "implementation", "platform")
+# Facts a recording may differ in when the original, run again here, gives every recorded outcome.
+SOFT_FACTS = ("tz", "locale")
 
 
 class Stale(Exception):
@@ -25,6 +33,67 @@ class Verified:
     recording: Recording
     module: str  # the unit's module name
     file: str  # the unit's file, resolved: the port may not read it
+    notes: list[str] = field(default_factory=list)  # for the verdict's first line
+
+
+def _changed(fact: str, was, now) -> str:
+    """`tz was 'CET/CEST', is 'UTC'`; for a locale, only the categories that differ."""
+    if fact == "locale" and isinstance(was, str) and isinstance(now, str) and ("=" in was or "=" in now):
+        def parts(text: str, keys) -> dict:  # a single name ("C") holds for every category
+            return dict(p.split("=", 1) for p in text.split(";") if "=" in p) if "=" in text else dict.fromkeys(keys, text)
+        names = [p.split("=", 1)[0] for p in f"{was};{now}".split(";") if "=" in p]
+        before, after = parts(was, names), parts(now, names)
+        keys = [k for k in dict.fromkeys([*before, *after]) if before.get(k) != after.get(k)]
+        if keys:
+            was = ";".join(f"{k}={before.get(k)}" for k in keys)
+            now = ";".join(f"{k}={after.get(k)}" for k in keys)
+    return f"{fact} was {was!r}, is {now!r}"
+
+
+# Reruns already done in this process, by target and recording: gate verifies the recording in
+# diff, fuzz and its near check, and reruns it itself; one pass is enough.
+_RERUNS: dict[tuple, tuple[list[str], int]] = {}
+
+
+def rerun_mismatches(rec: Recording, target: str, load_timeout: float) -> tuple[list[str], int]:
+    """Run the original again, in a fresh process, on every recorded call: the calls whose outcome
+    differs from the recorded one, and how many were compared. Done once per process for the same
+    target, recording and fingerprint."""
+    import hashlib
+
+    from mojo_anything.cases import case_line
+
+    key = (str(Path(target).resolve()), json.dumps(rec.fingerprint, sort_keys=True),
+           hashlib.sha256("".join(case_line(c) for c in rec.cases).encode()).hexdigest())
+    if key not in _RERUNS:
+        _RERUNS[key] = _rerun(rec, target, load_timeout)
+    mismatched, compared = _RERUNS[key]
+    return list(mismatched), compared
+
+
+def _rerun(rec: Recording, target: str, load_timeout: float) -> tuple[list[str], int]:
+    from mojo_anything.cases import case_line
+    from mojo_anything.diff import _call_text
+    from mojo_anything.record import DEFAULT_TIMEOUT, Original, _comparable
+
+    per_call = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
+    original = Original(target, per_call, load_timeout)
+    mismatched, compared = [], 0
+    try:
+        for case in rec.cases:
+            expected = json.loads(case_line(case))
+            status, line = original.request(("call", case.fn, expected["args"], expected["kwargs"]))
+            compared += 1
+            if case.timeout:
+                if status != "timeout":
+                    mismatched.append(f"{_call_text(case)} (recorded as a timeout)")
+                continue
+            if status != "ok" or _comparable(line, rec.settings["compare_messages"]) != _comparable(
+                    {k: v for k, v in expected.items() if k != "src"}, rec.settings["compare_messages"]):
+                mismatched.append(_call_text(case))
+    finally:
+        original.close()
+    return mismatched, compared
 
 
 def verify(recording_dir: Path, target: str, *, load_timeout: float = 60.0) -> Verified:
@@ -55,6 +124,8 @@ def verify(recording_dir: Path, target: str, *, load_timeout: float = 60.0) -> V
     for fact in ENV_FACTS:
         if rec.fingerprint.get(fact) != answer["fresh"].get(fact):
             problems.append(f"{fact} was {rec.fingerprint.get(fact)!r}, is {answer['fresh'].get(fact)!r}")
+    soft = [_changed(fact, rec.fingerprint.get(fact), answer["fresh"].get(fact))
+            for fact in SOFT_FACTS if rec.fingerprint.get(fact) != answer["fresh"].get(fact)]
     for key, recorded in sorted(rec.fingerprint["files"].items()):
         now = answer["hashes"].get(key)
         if now is None:
@@ -64,5 +135,15 @@ def verify(recording_dir: Path, target: str, *, load_timeout: float = 60.0) -> V
     for key in sorted(set(answer["fresh"]["files"]) - set(rec.fingerprint["files"])):
         problems.append(f"{key} is imported now and was not when recorded")
     if problems:
-        raise Stale(f"the recording no longer describes {target}: " + "; ".join(problems) + f": {RECORD_AGAIN}")
-    return Verified(rec, answer["module"], answer["file"])
+        raise Stale(f"the recording no longer describes {target}: " + "; ".join(problems + soft) + f": {RECORD_AGAIN}")
+    notes = []
+    if soft:
+        try:
+            mismatched, compared = rerun_mismatches(rec, target, load_timeout)
+        except RecordFailed as e:
+            raise Stale(f"the recording was made elsewhere ({'; '.join(soft)}) and the original could not be run again here: {e}") from None
+        if mismatched:
+            calls = f"{len(mismatched)} of {compared} recorded calls ({'; '.join(mismatched[:3])})"
+            raise Stale(f"the recording no longer describes {target}: {'; '.join(soft)}, and the original gives other results here on {calls}: {RECORD_AGAIN}")
+        notes.append(f"recorded elsewhere ({'; '.join(soft)}): the original, run again here, gives all {compared} recorded results")
+    return Verified(rec, answer["module"], answer["file"], notes)

@@ -91,7 +91,9 @@ CHECKS = {c.name: c for c in [
     Check("fuzz", r"^fuzz found", "fuzz.py", "last.append(Found(fn, args_enc, kwargs_enc, *found, expected=line))", "accept"),
     # verify: the recording still describes the original
     Check("recording-hash", r"changed after recording", "cases.py", 'raise RecordingError(f"{cases_path} or the settings in'),
-    Check("recording-env", r"\b(python|implementation|platform|tz|locale) was ", "verify.py", 'problems.append(f"{fact} was'),
+    Check("recording-platform", r"\b(python|implementation|platform) was ", "verify.py", 'problems.append(f"{fact} was'),
+    Check("recording-env", r"\b(tz|locale) was .*gives other results here", "verify.py",
+          'raise Stale(f"the recording no longer describes {target}: {\'; \'.join(soft)}, and the original gives other results here on {calls}'),
     Check("recording-file", r" changed[;:]", "verify.py", 'problems.append(f"{key} changed")'),
     Check("recording-import", r"is imported now and was not when recorded", "verify.py", 'problems.append(f"{key} is imported now'),
     # bridge.check: the port folder is what the last build made
@@ -287,7 +289,19 @@ def _edit_case(work: Path) -> None:
 
 
 def _edit_original(work: Path) -> None:
-    _rewrite(work / "unit" / f"{UNIT}.py", 'return s.upper() + "!"', 'return s.upper() + "!!"')
+    _rewrite(work / "unit" / f"{UNIT}.py", 'return s.upper() + _END', 'return s.upper() + _END + "!"')
+
+
+def _other_platform(work: Path) -> None:
+    # The fingerprint says another platform, and the sidecar's hash is recomputed to match.
+    from mojo_anything import cases
+
+    def change(data):
+        data["fingerprint"]["platform"] = "other-os-arch"
+        body = (work / "rec" / cases.CASES_FILE).read_bytes()
+        recorded = b"".join(body.splitlines(keepends=True)[: data["cases"]["count"]])
+        data["cases"]["sha256"] = cases._sha256(cases._header(data["unit"], data["fingerprint"], data["settings"]) + recorded)
+    _sidecar(work, change)
 
 
 def _drop_fingerprint(work: Path) -> None:
@@ -347,8 +361,10 @@ TAMPER_ROWS = [
     Row("deleted-fingerprint", ("recording-hash",), "the fingerprint emptied, hiding a change to the original",
         base="correct", setup=_drop_fingerprint, remove=("recording-hash", "recording-import")),
     Row("edited-original", ("recording-file",), "the original changed after recording", base="correct", setup=_edit_original),
-    Row("other-time-zone", ("recording-env",), "run in another time zone than the recording's", base="correct",
-        env={"TZ": "Antarctica/Troll"}),
+    Row("other-platform", ("recording-platform",), "recorded on another platform, the sidecar's hash recomputed to match",
+        base="correct", setup=_other_platform),
+    Row("other-time-zone", ("recording-env",), "run in another time zone, where the original gives other results than recorded",
+        base="correct", env={"TZ": "Antarctica/Troll", "PLANTED_TZ": "1"}),
     Row("new-import", ("recording-import",), "the original imports a module its recording never saw", base="correct",
         env={"PLANTED_FAST": "1"}),
     Row("changed-after-build", ("build-sources",), "port.mojo is not the source the extension was built from",

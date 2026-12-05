@@ -173,6 +173,7 @@ class Result:
     unstable: list[Found] = field(default_factory=list)  # the original did something else again
     missing: list[str] = field(default_factory=list)  # recorded, but not in the port
     warnings: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # from verify: not loosenings, said on the first line
 
     @property
     def not_compared(self) -> list[str]:
@@ -204,7 +205,7 @@ class Result:
             loosened.append(f"--timeout {self.timeout:g}s per call instead of the recording's")
         if not self.isolated:
             loosened.append("the port was not isolated from the original (--no-isolation)")
-        return line + (f" ({'; '.join(loosened)})" if loosened else "")
+        return line + (f" ({'; '.join(loosened)})" if loosened else "") + "".join(f"; {n}" for n in self.notes)
 
     def text(self) -> str:
         out = [self.first_line(), ""]
@@ -380,6 +381,7 @@ def fuzz(
     except DiffFailed as e:
         raise FuzzFailed(str(e)) from None
     rec = verified.recording
+    result.notes += verified.notes
     known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
     if known_diffs is not None and not known_diffs.is_file():
         raise FuzzFailed(f"{known_diffs} does not exist")

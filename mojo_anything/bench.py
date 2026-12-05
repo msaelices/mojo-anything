@@ -81,6 +81,7 @@ class Result:
     unpinned: bool = False  # some thread of a side could run on other CPUs
     disturbed: int = 0  # pairs dropped because a side waited for its CPU
     wait_unmeasured: bool = False  # this kernel does not say how long a process waited for its CPU
+    notes: list[str] = field(default_factory=list)  # from verify
 
     def first_line(self) -> str:
         counts = {v: sum(1 for t in self.timings if t.verdict == v) for v in ("faster", "same", "slower")}
@@ -101,7 +102,7 @@ class Result:
             notes.append("the port was not isolated from the original (--no-isolation)")
         if self.python_calls:
             notes.append(f"the port calls back into Python in {len(self.python_calls)} places")
-        return line + f" ({'; '.join(notes)})"
+        return line + f" ({'; '.join(notes + self.notes)})"
 
     def text(self) -> str:
         out = [self.first_line(), ""]
@@ -283,7 +284,7 @@ def bench(
     result = Result(cpu=_cpu(), samples=samples, min_time=min_time, isolated=isolation,
                     python_calls=list(build_info.get("python_calls") or []),
                     run={"nonce": nonce if nonce is not None else uuid.uuid4().hex, "extension_sha256": build_info["extension_sha256"],
-                         "cases_sha256": verdict.run["cases_sha256"]})
+                         "cases_sha256": verdict.run["cases_sha256"]}, notes=list(verified.notes))
     differing = {fn for fn, _ in verdict.groups}
     cases: dict[str, list] = {}
     changes_args: set[str] = set()  # functions that change their arguments: fresh ones for every call

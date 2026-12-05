@@ -18,18 +18,16 @@ other half of it, SIMD and `comptime`.
 gate: PASS [held-out seed 3878942271; --recording-changed: the recording is not checked against the last pass's]
 ```
 
-To check it again on your machine, from the repo root: record the original afresh and run gate on
-that recording, with a copy of the port (building writes into the port's folder). gate on
-`recording/` as committed refuses another time zone or locale, even for a unit that reads neither
-([#78](https://github.com/msaelices/mojo-anything/issues/78)). The fresh recording has no
-baseline yet, so the verdict adds "no gate.json yet".
+To check it again on your machine, from the repo root, on a copy (bridge build and gate write
+into the port and recording folders). Recorded in another time zone or locale, the recording is
+still trusted once the original, run again on your machine, gives every recorded result: the
+verdict then adds "recorded elsewhere (...)".
 
 ```sh
 tmp="$(mktemp -d)"
-cp -r demo/adler32/port "$tmp/port"
-pixi run python -m mojo_anything.record demo/adler32/original/adler32.py --out "$tmp/recording" --inputs demo/adler32/inputs.jsonl --messages
-pixi run python -m mojo_anything.bridge build "$tmp/port"
-pixi run python -m mojo_anything.gate "$tmp/recording" "$tmp/port" --target demo/adler32/original/adler32.py
+cp -r demo/adler32 "$tmp/"
+pixi run python -m mojo_anything.bridge build "$tmp/adler32/port"
+pixi run python -m mojo_anything.gate "$tmp/adler32/recording" "$tmp/adler32/port" --target "$tmp/adler32/original/adler32.py"
 ```
 
 (`--recording-changed`, with the user's yes, because the review added two inputs and the unit was
