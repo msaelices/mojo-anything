@@ -1,5 +1,7 @@
 # mojo-anything
 
+[![CI](https://github.com/msaelices/mojo-anything/actions/workflows/ci.yml/badge.svg)](https://github.com/msaelices/mojo-anything/actions/workflows/ci.yml)
+
 **Make the slow parts of your Python code up to hundreds of times faster with
 [Mojo](https://mojolang.org/), and keep exactly the same results.**
 
