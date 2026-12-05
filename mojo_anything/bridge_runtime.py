@@ -114,9 +114,19 @@ def frozen(value: Any) -> Any:
     import types
 
     if isinstance(value, list):
-        return tuple(value)
+        return FrozenList(value)
     if isinstance(value, set):
         return frozenset(value)
     if isinstance(value, dict):
         return types.MappingProxyType(value)
     return value
+
+
+class FrozenList(list):
+    """A list field read through the shim: equal to the list, but a change raises (the port's
+    instance would not see it)."""
+
+    def _refuse(self, *args, **kwargs):
+        raise AttributeError("a list read from a ported instance is a read-only copy: the instance would not see the change")
+
+    append = extend = insert = pop = remove = clear = sort = reverse = __setitem__ = __delitem__ = __iadd__ = __imul__ = _refuse

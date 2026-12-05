@@ -207,7 +207,7 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
             "unit": target_path.name if target_path.suffix == ".py" else target,
             "module": answer["module"],
             "functions": answer["functions"],
-            "skipped": answer["skipped"],
+            "skipped": {**answer["skipped"], **answer.get("skipped_classes", {})},
             **({"classes": answer["classes"]} if answer.get("classes") else {}),
         }
         _write(out / BRIDGE_FILE, json.dumps(spec, indent=2, sort_keys=True) + "\n")
@@ -216,7 +216,9 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
         if not kept:
             _write(port, port_template(answer["module"], answer["functions"], answer.get("classes")))
         warnings = _refresh(out)
-    return {"kept_port": kept, "functions": sorted(answer["functions"]), "skipped": answer["skipped"], "warnings": warnings, "verdict": verdict}
+    skipped = {**answer["skipped"], **answer.get("skipped_classes", {})}
+    return {"kept_port": kept, "functions": sorted(answer["functions"]), "classes": sorted(answer.get("classes", {})),
+            "skipped": skipped, "warnings": warnings, "verdict": verdict}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -306,11 +308,19 @@ def _check_spec(spec: dict) -> None:
     if spec.get("schema") != SCHEMA:
         raise BridgeFailed(f"{BRIDGE_FILE} is not a {SCHEMA} file: run bridge new again")
     for cname, info in spec.get("classes", {}).items():
-        names = [cname, *(f for f, _ in info["fields"]), *info["methods"], *info["returns_self"]]
+        from mojo_anything.bridge_classes import RESERVED
+
+        names = [cname, *(f for f, _ in info["fields"]), *info["methods"], *info["returns_self"], *info.get("constants", {})]
         params = [p for fn in [info["init"], *info["methods"].values()] for p in fn["params"]]
-        if not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) for n in names) \
-                or not all(p["name"].isidentifier() and not keyword.iskeyword(p["name"]) and p["name"] not in SHIM_NAMES for p in params):
-            raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r} has a name that cannot be used")
+        if not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) and n not in RESERVED for n in names) \
+                or not all(type(p["name"]) is str and p["name"].isidentifier() and not keyword.iskeyword(p["name"])
+                           and p["name"] not in SHIM_NAMES | RESERVED for p in params):
+            raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r} has a name that cannot be used (or one the shim uses itself)")
+        for literal in info.get("constants", {}).values():
+            try:
+                ast.literal_eval(literal)
+            except (ValueError, SyntaxError):
+                raise BridgeFailed(f"{BRIDGE_FILE}: {cname}: a constant is not a literal") from None
         for fn in [info["init"], *info["methods"].values()]:
             for p in fn["params"]:
                 if p["default"] is not None:
@@ -464,7 +474,7 @@ def shim(spec: dict, typed: dict, classes: dict | None = None) -> str:
     if classes:
         from mojo_anything import bridge_classes
 
-        lines += bridge_classes.shim(spec["classes"], classes, _python_signature)
+        lines += bridge_classes.shim(spec["classes"], classes, _python_signature, spec["module"])
     return "\n".join(lines) + "\n"
 
 
@@ -483,9 +493,11 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
         structs = bridge_classes.parse_structs(code, lambda text: parse_port(text))
         names = set(spec["classes"])
         problems = []
+        if not bridge_classes.marker_ok(code):
+            problems.append(f"the `{bridge_classes.MARKER}` struct must be exactly, once:\n" + bridge_classes.MARKER_STRUCT)
         for name, info in spec["classes"].items():
             struct = structs.get(name)
-            raw_body = raw[struct["span"][0]:struct["span"][1]] if struct else None
+            raw_body = code[struct["span"][0]:struct["span"][1]] if struct else None  # comments and strings blanked
             classes_typed[name], more, warn = bridge_classes.check_class(name, info, struct, raw_body, _check_method, names)
             problems += more
             warnings += warn
@@ -796,7 +808,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "new":
             result = new(args.target, args.out, functions=args.functions, load_timeout=args.load_timeout)
-            print(f"Bridged {len(result['functions'])} functions into {args.out}: {', '.join(result['functions'])}")
+            classes = f" and {len(result['classes'])} classes ({', '.join(result['classes'])})" if result["classes"] else ""
+            print(f"Bridged {len(result['functions'])} functions{classes} into {args.out}: {', '.join(result['functions'])}")
             print(f"analyze: {result['verdict']} ({command('analyze')} {args.target} for the details)")
             if result["kept_port"]:
                 print(f"kept the existing {PORT_FILE}; bindings and shim regenerated from it")

@@ -509,7 +509,7 @@ def test_a_ported_class_works_through_the_shim(tmp_path):
     s = shim.Stack()
     s.push(3)
     s.push(4)
-    assert (s.pop(), len(s), s.items, s._state()) == (4, 1, (3,), {"items": [3]})
+    assert (s.pop(), len(s), s.items, s._state()) == (4, 1, [3], {"items": [3]})
     assert shim.Stack._from_state({"items": [7, 8]}).peek() == 8
     with pytest.raises(IndexError):
         shim.Stack().pop()
@@ -524,3 +524,50 @@ def _load(path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_a_unit_with_an_exception_class_still_bridges_its_functions(tmp_path):
+    unit = tmp_path / "errs.py"
+    unit.write_text("import enum\n\n\nclass BadInput(ValueError):\n    pass\n\n\nclass Color(enum.Enum):\n    RED = 1\n\n\n"
+                    "def double(x: int) -> int:\n    return 2 * x\n")
+    result = bridge.new(str(unit), tmp_path / "port", functions=["double"])
+    assert result["functions"] == ["double"]
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda t: t.replace("        self.count = count^\n", "        self.count = count^\n        self.count = 42\n"),
+    lambda t: t.replace("        self.name = name^\n", "        self.name = name^ + \"x\"\n"),
+    lambda t: t.replace("        self.count = count^\n", "        self.count = 7\n").replace(
+        '        raise Error("NotImplementedError: Counter.add is not ported yet")',
+        '        """def __init__(out self, *, from_state: FromState, var name: String, var count: Int):\n        self.count = count^"""'),
+    lambda t: t.replace("struct FromState(ImplicitlyCopyable, Movable):\n    def __init__(out self):\n        pass\n",
+                        "struct FromState(ImplicitlyCopyable, Movable):\n    var n: Int\n\n    def __init__(out self):\n        self.n = 1\n"),
+])
+def test_the_from_state_initializer_and_its_marker_cannot_be_changed(tmp_path, tamper):
+    bridge.new(str(STACK), tmp_path, functions=["Counter"])
+    port = tmp_path / "port.mojo"
+    port.write_text(tamper(port.read_text()))
+    with pytest.raises(bridge.BridgeFailed, match="must be exactly"):
+        bridge.refresh(tmp_path)
+
+
+def test_the_shim_class_keeps_the_originals_name_constants_and_copies_by_state(tmp_path):
+    bridge.new(str(STACK), tmp_path, functions=["Counter"])
+    text = (tmp_path / "stack_port.py").read_text()
+    assert '__module__ = "stack"' in text and "    LIMIT = 100" in text and "__hash__ = None" in text
+    assert "def __copy__(self):" in text and '_mojo_anything_rt.check(value, "Int", "Counter.count", "count")' in text
+
+
+def test_a_method_returning_self_only_on_some_paths_is_not_a_self_return():
+    from mojo_anything import describe
+
+    class V:
+        def maybe(self, flag):
+            if flag:
+                return self
+            self.x = 1
+
+        def chain(self):
+            return self
+
+    assert not describe._returns_self(V.maybe) and describe._returns_self(V.chain)

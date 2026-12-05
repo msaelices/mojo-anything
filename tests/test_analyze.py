@@ -726,3 +726,22 @@ def test_reading_a_container_in_the_usual_ways_is_accepted(tmp_path):
         """))
     report = analyze.analyze_unit(str(unit), ["Vec"], matrix=MATRIX)
     assert report["verdict"] != analyze.BLOCKED, [(f["line"], f["what"], f["why"]) for f in report["findings"] if f["kind"] == "blocks"]
+
+
+def test_a_method_changing_another_instance_is_refused(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Mut:
+            def __init__(self, x: int):
+                self.x = x
+                self.items = []
+
+            def steal(self, other: "Mut"):
+                other.x = 0
+
+            def take(self, other: "Mut"):
+                other.items.append(1)
+        """))
+    report = analyze.analyze_unit(str(unit), ["Mut"], matrix=MATRIX)
+    found = [(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks"]
+    assert (7, "attribute x") in found and (10, "field items") in found, found

@@ -29,6 +29,9 @@ KEEPS_NOTHING = {"len", "sum", "min", "max", "sorted", "list", "tuple", "set", "
 SAFE_METHODS = {"append", "extend", "insert", "pop", "remove", "clear", "index", "count", "sort", "reverse", "get", "setdefault",
                 "update", "add", "discard", "copy", "popitem", "union", "intersection", "difference", "symmetric_difference",
                 "issubset", "issuperset", "isdisjoint"}
+# Methods that change their receiver: on another instance's container, the port changes a copy.
+MUTATING = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "setdefault", "update", "add", "discard",
+            "popitem"}
 # Methods of another object that copy the elements of a container passed to them.
 COPYING_METHODS = {"extend", "update", "union", "intersection", "difference", "symmetric_difference", "issubset", "issuperset",
                    "isdisjoint", "intersection_update", "difference_update"}
@@ -245,8 +248,8 @@ def _method_rules(plan: ClassPlan, cls: ast.ClassDef, name: str, fn: ast.Functio
     for node in ast.walk(fn):
         for t in _targets(node) if isinstance(node, ast.stmt) else []:
             if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id in params and t.value.id != selfname \
-                    and t.attr not in plan.fields and (params[t.value.id] is None or cls.name in _hint_names(params[t.value.id])):
-                plan.block(node, f"attribute {t.attr}", f"`{ast.unparse(t)}` may add an attribute to an instance of the class: a struct's fields are fixed")
+                    and (params[t.value.id] is None or cls.name in _hint_names(params[t.value.id])):
+                plan.block(node, f"attribute {t.attr}", f"`{ast.unparse(t)}` changes another instance (or may): a port gets a copy of it, so the change would not reach the caller")
     for node in ast.walk(fn):
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)) and _self_attr(node, selfname) is not None:
             if isinstance(node.ctx, ast.Del):
@@ -504,6 +507,11 @@ def _positions(plan: ClassPlan, methods: dict, selfnames: dict, module_names: se
                     or isinstance(parent, ast.Compare) and not any(isinstance(op, (ast.Is, ast.IsNot)) for op in parent.ops)
                 if not ok and name != "__init__":
                     plan.block(node, f"{selfname} passed on", f"{name} uses `{selfname}` in `{ast.unparse(parent)}`: an instance is only a receiver or a whole result (docs/classes.md)")
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr in containers \
+                    and not (isinstance(node.value, ast.Name) and node.value.id == selfname) \
+                    and (isinstance(parent, ast.Attribute) and parent.attr in MUTATING
+                         or isinstance(parent, ast.Subscript) and isinstance(parent.ctx, (ast.Store, ast.Del))):
+                plan.block(node, f"field {node.attr}", f"{name} changes another instance's field in `{ast.unparse(parent)}`: a port gets a copy of that instance")
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr in containers:  # this or another instance's
                 if isinstance(parent, ast.Call) and node in parent.args and isinstance(parent.func, ast.Attribute) \
                         and _self_attr(parent.func, selfname) is not None and parent.func.attr in methods:

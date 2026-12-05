@@ -94,6 +94,11 @@ def describe(fn, module, classes: dict[type, str] | None = None) -> dict:
     }
 
 
+BINARY_SPECIAL = {"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"} | {
+    f"__{p}{op}__" for op in ("add", "sub", "mul", "truediv", "floordiv", "mod", "pow", "matmul", "lshift", "rshift", "and", "or", "xor")
+    for p in ("", "r", "i")}
+
+
 def describe_class(cls, module, classes: dict[type, str]) -> dict:
     """A class to port as a struct (docs/classes.md): its constructor's and methods' signatures
     (without `self`), the methods that return the instance itself, and its fields with the Mojo
@@ -102,11 +107,21 @@ def describe_class(cls, module, classes: dict[type, str]) -> dict:
     init = vars(cls).get("__init__")
     out = {"init": describe(unbound.__init__, module, classes) if init is not None else
            {"params": [], "returns": "NoneType", "mutates": [], "doc": "", "signature": f"{cls.__name__}()"},
-           "methods": {}, "fields": {}, "returns_self": [], "doc": (inspect.getdoc(cls) or "").strip().splitlines()[:1]}
+           "methods": {}, "fields": {}, "returns_self": [], "doc": (cls.__doc__ or "").strip().splitlines()[:1], "constants": {}}
     out["doc"] = out["doc"][0] if out["doc"] else ""
+    if init is not None:
+        out["init"]["doc"] = ((init.__doc__ or "").strip().splitlines() or [""])[0]
+    for name, value in vars(cls).items():  # constants, as the original exposes them
+        if not name.startswith("__") and not inspect.isroutine(value) and not isinstance(value, (staticmethod, classmethod, property)):
+            literal = _literal(value)
+            if literal is not None:
+                out["constants"][name] = literal
     for name, member in vars(cls).items():
         if inspect.isfunction(member) and name != "__init__" and (not name.startswith("_") or (name.startswith("__") and name.endswith("__"))):
             out["methods"][name] = describe(getattr(unbound, name), module, classes)
+            params = out["methods"][name]["params"]
+            if name in BINARY_SPECIAL and params and params[0]["name"] == "other" and params[0]["mojo"] == "PythonObject":
+                params[0]["mojo"] = classes[cls]  # recorded with instances; the shim hands back NotImplemented for others
             if _returns_self(member):
                 out["returns_self"].append(name)
                 out["methods"][name]["returns"] = "Self"
@@ -159,4 +174,6 @@ def _returns_self(fn) -> bool:
     node = tree.body[0]
     selfname = node.args.args[0].arg if node.args.args else "self"
     returns = [n for n in ast.walk(node) if isinstance(n, ast.Return)]
-    return bool(returns) and all(isinstance(r.value, ast.Name) and r.value.id == selfname for r in returns)
+    # ... and control cannot fall off the end (which would return None).
+    ends = bool(node.body) and isinstance(node.body[-1], (ast.Return, ast.Raise))
+    return bool(returns) and ends and all(isinstance(r.value, ast.Name) and r.value.id == selfname for r in returns)

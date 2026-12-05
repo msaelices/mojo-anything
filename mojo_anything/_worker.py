@@ -382,13 +382,17 @@ def handle(state: State, target: str, request) -> object:
                 skipped_classes[name] = reason
             else:
                 classes[name] = obj
+        for name, obj in list(classes.items()):
+            if obj.__bases__ != (object,):  # exceptions, enums, hierarchies: not ported as structs
+                del classes[name]
+                skipped_classes[name] = f"has bases {[c.__name__ for c in obj.__bases__]}: only classes without a base become structs"
         structs = {obj: name for name, obj in classes.items()}
         for name, obj in list(classes.items()):
             try:
                 classes[name] = describe.describe_class(obj, module, structs)
-            except generate.Unrecordable as e:
+            except Exception as e:  # noqa: BLE001 - a class that cannot be described is left out, with why
                 del classes[name]
-                skipped_classes[name] = str(e)
+                skipped_classes[name] = str(e) if isinstance(e, generate.Unrecordable) else f"cannot be described: {type(e).__name__}: {e}"
         for name in sorted(set(only or []) - set(functions) - set(skipped) - set(classes) - set(skipped_classes)):
             skipped[name] = "is not an exported function of the unit"
         return {"module": module.__name__, "functions": functions, "skipped": skipped, "classes": classes, "skipped_classes": skipped_classes}
