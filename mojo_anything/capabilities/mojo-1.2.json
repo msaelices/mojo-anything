@@ -1143,6 +1143,38 @@
       ]
     },
     {
+      "id": "float-sum",
+      "python": "`sum` of floats, `math.fsum`",
+      "status": "trap",
+      "note": "Since Python 3.12, `sum()` adds floats with Neumaier's compensated summation, and `math.fsum` rounds the exact sum once; a plain loop rounds after every addition: `sum([1e16, 1.0, -1e16, 1.0])` is 2.0, a loop 1.0. Port `sum` with the same compensation (traps guide, `sum` of floats): it matches CPython 3.12 and 3.13 bit for bit on a non-empty list of floats with no `start`. A sum of ints only is exact, as before; ints mixed into a float list, `float` subclasses and `sum([])` (the int 0) differ, as the guide says. `fsum` (not in `std.math`) needs an exact algorithm that raises as it does, or stays a call into Python.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Float64] = [1.0e16, 1.0, -1.0e16, 1.0]",
+            "    var loop = 0.0",
+            "    for x in xs:",
+            "        loop += x",
+            "    print(loop)  # Python's sum(): 2.0"
+          ],
+          "builds": true,
+          "stdout": "1.0"
+        },
+        {
+          "code": [
+            "from std.math import fsum",
+            "",
+            "",
+            "def main() raises:",
+            "    print(fsum)"
+          ],
+          "builds": false,
+          "error": "does not contain 'fsum'",
+          "line": 1
+        }
+      ]
+    },
+    {
       "id": "round",
       "python": "`round`",
       "status": "trap",
@@ -1812,7 +1844,7 @@
         "std.math"
       ],
       "community": [],
-      "note": "All imported by the probe: sqrt, floor, ceil, log, exp, sin, cos, gcd, lcm, isclose, pi, inf, isnan, trunc, log2, log10, atan2, hypot, factorial. `floor`, `ceil` and `trunc` return a float (`2.0`), where Python returns an int. See float-pow for `**`.",
+      "note": "All imported by the probe: sqrt, floor, ceil, log, exp, sin, cos, gcd, lcm, isclose, pi, inf, isnan, trunc, log2, log10, atan2, hypot, factorial. `floor`, `ceil` and `trunc` return a float (`2.0`), where Python returns an int. See float-pow for `**`; `fsum` is missing (see float-sum).",
       "probes": [
         {
           "code": [

@@ -173,6 +173,66 @@ def main() raises:
 -0.019999999999999983
 ```
 
+## `sum` of floats
+
+Since Python 3.12, `sum()` adds floats with Neumaier's compensated summation: it carries the
+rounding error of each addition and adds it back at the end. A plain loop rounds after every
+addition and loses it. `py_sum` below matches CPython 3.12 and 3.13 bit for bit (infinities, NaN
+and `-0.0` included) on a non-empty list of floats with no `start`. Outside that:
+
+- `sum([])` is the int `0`, and `start=` is where the sum begins (`sum([-0.0], -0.0)` is `-0.0`).
+- Ints change the result: leading ints are added exactly, as ints, until the first float; ints
+  after it are added without compensation on 3.12 and 3.13, with it on 3.14; an int beyond 64
+  bits stops the compensation for the rest of the list. A sum of ints only is exact, as before.
+- Items of a `float` subclass get no compensation.
+- `math.fsum` is the exact sum, rounded once, and missing from `std.math`: port an exact algorithm
+  (raising `OverflowError` on an intermediate overflow and `ValueError` on `inf + -inf`, where
+  `sum` gives `inf` and `nan`), or keep it a call into Python.
+
+```python
+xs = [1.0e16, 1.0, -1.0e16, 1.0]
+loop = 0.0
+for x in xs:
+    loop += x
+print(sum(xs), loop)
+```
+
+```output
+2.0 1.0
+```
+
+```mojo
+from std.math import isfinite
+
+
+def py_sum(xs: List[Float64]) -> Float64:
+    """CPython's sum() of floats: Neumaier's compensated summation."""
+    var total = 0.0
+    var c = 0.0
+    for x in xs:
+        var t = total + x
+        if abs(total) >= abs(x):
+            c += (total - t) + x
+        else:
+            c += (x - t) + total
+        total = t
+    if c != 0.0 and isfinite(c):
+        total += c
+    return total
+
+
+def main() raises:
+    var xs: List[Float64] = [1.0e16, 1.0, -1.0e16, 1.0]
+    var loop = 0.0
+    for x in xs:
+        loop += x
+    print(py_sum(xs), loop)
+```
+
+```output
+2.0 1.0
+```
+
 ## Strings are UTF-8
 
 Python indexes, slices and measures strings by code point. Mojo strings are UTF-8 bytes:

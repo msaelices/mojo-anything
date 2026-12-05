@@ -129,7 +129,8 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
   `floor` return floats; `sort` is unstable unless `sort[stable=True]`; `for ... else` over
   `range` never runs its `else`. `a * b + c` on floats is fused into one FMA (another last
   digit) unless built with `--fp-mode contract=off`, which bridge and gate use; use it for your
-  own `mojo run` too.
+  own `mojo run` too. `sum()` of floats is compensated (Neumaier) since Python 3.12: a plain
+  loop is not.
 - Raise Python's exception by name: `raise Error("ValueError: message")` becomes
   `ValueError("message")` in Python.
 - Port the logic, not the answers: never paste recorded results into the code (gate refuses

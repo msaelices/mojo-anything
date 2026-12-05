@@ -266,6 +266,29 @@ def test_a_risk_shared_by_functions_is_listed_once(tmp_path):
     assert division["functions"] == ["f", "g"] and division["lines"] == [2, 6]
 
 
+def test_sum_and_fsum_are_risks_by_any_name_but_not_a_sum_of_ints(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        import builtins
+        import math
+        from math import fsum as exact
+
+
+        def f(xs, words, n):
+            a = sum(xs)
+            b = math.fsum(xs)
+            c = exact(xs)
+            d = builtins.sum(xs)
+            e = sum(range(n)) + sum(len(w) for w in words)
+            return a + b + c + d + e
+        """))
+    params = [{"name": p, "mojo": t} for p, t in (("xs", "List[Float64]"), ("words", "List[String]"), ("n", "Int"))]
+    described = {"functions": {"f": {"params": params, "returns": "Float64"}}, "skipped": {}}
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX, described=described)
+    (risk,) = [f for f in report["findings"] if f["what"] == "float-sum"]
+    assert risk["kind"] == "risk" and risk["lines"] == [7, 8, 9, 10] and "Neumaier" in risk["why"]
+
+
 def test_every_report_has_the_same_keys():
     keys = {frozenset(_run(n)) for n in ("broken.py", "checksum.js", "words.py", "counting.py")}
     assert len(keys) == 1

@@ -24,7 +24,9 @@ The traps are those a port meets without an error: `Int` wraps at 64 bits (`2 **
 `a / b` on `Int` values truncates (7 and 2 give 3), `1 // 0` is 0, `assert` does not stop, an index or slice bound out of range
 (`xs[-2:]`, `xs[1:100]`) crashes the process instead of raising or clamping, `for ... else` over
 `range(n)` never runs its `else`, `sort` is not stable by default, `floor` and `round` return
-floats, `2.0 ** 0.5` is not correctly rounded, `round(2.675, 2)` is 2.68. Read the matrix's notes
+floats, `2.0 ** 0.5` is not correctly rounded, `round(2.675, 2)` is 2.68, `a * b + c` on floats is fused
+into one FMA unless built with `--fp-mode contract=off`, and a loop does not add floats the way
+`sum()` does (compensated since Python 3.12). Read the matrix's notes
 before porting.
 
 ## Probes
