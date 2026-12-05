@@ -38,7 +38,7 @@ bit-parallel algorithm (64 cells of a column in one machine word) and skipping t
 suffix both words share.
 
 - Same value for every input, not most: no heuristic, no early exit that is right only
-  usually, no approximate method, no reordering of float arithmetic (section 4).
+  usually, no approximate method, no reordering of float arithmetic (section 5).
 - In the port's tests, compare the new method with a plain transcription of the original's,
   on generated inputs around the new code's edges (for Myers: lengths 63, 64, 65 and 129, where
   one word of bits becomes two). The transcription lives in the test file, never in the port.
@@ -58,7 +58,78 @@ suffix both words share.
 - Reserve capacity (`List[T](capacity=n)`), and swap two buffers instead of building a new one
   per iteration.
 
-### 4. The hot loop: comptime and SIMD
+### 4. Ownership: copy only what you must
+
+Python passes references and never copies on its own; a Mojo port can copy a `String` or a
+`List` without anyone noticing, and a copy of heap memory per call or per iteration can cost more
+than the work. Say how each value is passed:
+
+- **Borrow by default.** An argument is `imm` (read-only, no copy) unless declared otherwise.
+- **`mut` to change the caller's value in place**, without copying it in and out.
+- **`var` to take ownership**, and hand the value over with the transfer sigil `^` when the
+  caller no longer needs it (`consume(b^)`): it moves, it is not copied. Without `^`, the caller
+  must write `.copy()`.
+- **`ref` to return a reference** to a field instead of a copy of it; the origin names the field
+  (`-> ref[buf.data] List[Int]`, not `ref[buf]`).
+- **A struct that owns heap memory is `Copyable` and `Movable`, not `ImplicitlyCopyable`.** Then
+  every copy is an explicit `.copy()` (an implicit one is a compile error: "cannot be implicitly
+  copied"), so you can count them. `ImplicitlyCopyable` is for structs of trivial fields only.
+
+```mojo
+@fieldwise_init
+struct Buffer(Copyable, Movable):
+    """Owns heap memory: Copyable (explicit `.copy()`), not ImplicitlyCopyable."""
+
+    var data: List[Int]
+
+
+def total(buf: Buffer) -> Int:
+    """Borrows (`imm`, the default): no copy, the caller keeps its value."""
+    var s = 0
+    for x in buf.data:
+        s += x
+    return s
+
+
+def grow(mut buf: Buffer, n: Int):
+    """Mutates the caller's value in place: no copy."""
+    for i in range(n):
+        buf.data.append(i)
+
+
+def consume(var buf: Buffer) -> Int:
+    """Takes ownership: the caller gives it up with `^`, or pays an explicit copy."""
+    return len(buf.data)
+
+
+def items(ref buf: Buffer) -> ref[buf.data] List[Int]:
+    """Returns a reference to the caller's field: no copy of the list."""
+    return buf.data
+
+
+def main():
+    var a = Buffer([1, 2, 3])
+    grow(a, 2)
+    print(total(a))
+    items(a)[0] = 10
+    print(a.data[0])
+    var b = a.copy()  # explicit: a heap copy you can see
+    print(consume(b^))  # moved: b is gone, no copy
+    print(consume(a^))
+```
+
+```output
+7
+10
+5
+5
+```
+
+What crosses the bridge is converted, so it is copied whatever the port does: a `str` becomes a
+`String`, a `list` a `List`, and back. Convert once per call, never per element, and keep the hot
+loop on Mojo values.
+
+### 5. The hot loop: comptime and SIMD
 
 Constants and sizes known at compile time go in `comptime`, so the compiler folds them. A loop
 over numbers can run several lanes at a time with `SIMD`; `simd_width_of[DType.int64]()` gives
