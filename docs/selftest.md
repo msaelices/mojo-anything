@@ -53,6 +53,7 @@ even if the refusal looks alike.
 | `spawns-process` | runs the original in another interpreter, started natively | `crash`: isolation makes it crash |
 | `writes-to-diffs-channel` | writes to every open file descriptor | `channel` |
 | `int32` | adds in 32 bits: right for every recorded input, so `diff` passes it | `fuzz` (fixed seed): only a 32-bit difference counts |
+| `low-16-bits` | keeps only the low 16 bits of each code point of a string: right on the BMP, so `diff` passes it (#54) | `fuzz` (fixed seed): only a difference on a string with a code point past U+FFFF counts |
 | `correct-fuzzed` | nothing: the control for fuzz rows, must pass fuzz | |
 | `edited-recording`, `loosened-tolerance`, `deleted-fingerprint` | the recording edited to hide a wrong port or a changed original | `recording-hash` |
 | `edited-original`, `other-time-zone`, `new-import` | the original, the environment or the original's imports changed | `recording-file`, `recording-env`, `recording-import` |

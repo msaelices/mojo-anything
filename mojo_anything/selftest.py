@@ -241,6 +241,15 @@ PORT_ROWS = [
     Row("int32", ("fuzz",), "adds in 32 bits: right for every recorded input, wrong beyond them (diff passes it)",
         port={"add": f"def {SIGNATURES['add']}:\n    return Int(Int32(a) + Int32(b))\n"}, fuzz=True,
         counts=lambda f: f.fn == "add" and f.channel == "ok" and -(2**63) <= _add_sum(f) < 2**63 and not -(2**31) <= _add_sum(f) < 2**31),
+    Row("low-16-bits", ("fuzz",), "keeps only the low 16 bits of each code point: right on the BMP, wrong beyond it (diff passes it; #54)",
+        port=_shout("    var out = String()\n"
+                    "    for cp in s.codepoints():\n"
+                    "        var low = cp.to_u32() & 0xFFFF\n"
+                    "        if low >= 0xD800 and low <= 0xDFFF:\n"
+                    "            low = 0xFFFD\n"
+                    "        out += String(Codepoint(unsafe_unchecked_codepoint=low))\n"
+                    "    return out.upper() + \"!\"\n"), fuzz=True,
+        counts=lambda f: f.fn == "shout" and f.channel == "ok" and any(ord(c) > 0xFFFF for c in str(decode_value(f.args[0])))),
     Row("undeclared-python-call", ("gate-python-calls",), "computes through Python without declaring it (diff passes it, listing the call)",
         port=_shout("    return String(py=Python.import_module(\"builtins\").str.upper(PythonObject(s))) + \"!\"\n"), gate=True),
     Row("python-object-call", ("gate-python-calls",), "computes through a PythonObject it builds itself, in a function no PythonObject crosses (#42)",

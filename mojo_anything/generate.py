@@ -26,7 +26,22 @@ EDGE_STRS = [
     "", "a", " ", "Hello World", "hello-world", "  padded  ", "a,b,c", "a.b.c", "a..b", "x/y/z",
     "0", "-1.5", "1e3", "\t\n", "héllo", "ünïcödé", "é", "İstanbul", "ß", "ǅ", "日本語のテキスト",
     "😀👍🏽", "a‍b", " nbsp", "١٢٣", "KK", "{name}", "%s", "\\", '"quoted"', "a" * 300,
+    # Code points from every plane, and pairs that share their low 16 bits (a port keeping 16 bits
+    # of each code point must differ on them): #54.
+    "A\U00010041", "\uf600\U0001f600", "\u4e00\U00024e00", "\U00020000\U0002a6d6", "\U0010ffff",
+    "\U000e0041", "e\u0301", "\ufffd\uffff", "\u0080\u07ff\u0800",
 ]
+# Characters random strings are made of: every plane, the edges of the UTF-8 lengths, and pairs
+# that share their low 16 bits. Surrogates are left out (a str holding one is another value).
+STR_CHARS = (
+    "abcXYZ -_.0"  # ASCII
+    "éß\u0080\u00ff\u07ff"  # two UTF-8 bytes
+    "日\u0800\uffff\ufffd\u0301\uf600\u4e00"  # three
+    "😀\U00010000\U00010041\U0001f600\U00020000\U00024e00\U000e0041\U0010ffff"  # four
+)
+# Ranges a random code point is also drawn from: the BMP (no surrogates), the supplementary
+# multilingual and ideographic planes, and planes 14 to 16.
+STR_RANGES = ((0x20, 0xD7FF), (0xE000, 0xFFFF), (0x10000, 0x1FFFF), (0x20000, 0x2FFFF), (0xE0000, 0x10FFFF))
 EDGE_BYTES = [b"", b"a", b"\x00", b"\xff\xfe", b"hello", bytes(range(16))]
 
 # Types used when a parameter's type is unknown: a mix, so no single assumption is baked in.
@@ -145,6 +160,13 @@ class Generator:
     def __init__(self, seed: int):
         self.rng = random.Random(seed)
 
+    def _char(self) -> str:
+        """A character for a random string: mostly from STR_CHARS, sometimes any code point of a plane."""
+        if self.rng.random() < 0.8:
+            return self.rng.choice(STR_CHARS)
+        lo, hi = self.rng.choice(STR_RANGES)
+        return chr(self.rng.randint(lo, hi))
+
     def value(self, shape: Any, i: int, slot: int, depth: int = 0) -> Any:
         """The value for case `i` of parameter number `slot`. The first cases walk the edge lists;
         later ones draw from them and from random values."""
@@ -161,7 +183,7 @@ class Generator:
                 return self.value("int", i, slot, depth) if self.rng.random() < 0.3 else pick([0, 1, 2, -1, 3, 255])
             return self.value("float", i, slot, depth)
         if shape == "str":
-            return pick(EDGE_STRS) if edge or self.rng.random() < 0.6 else "".join(self.rng.choice("abcXYZ -_.éß日😀0") for _ in range(self.rng.randint(0, 12)))
+            return pick(EDGE_STRS) if edge or self.rng.random() < 0.6 else "".join(self._char() for _ in range(self.rng.randint(0, 12)))
         if shape == "bool":
             return bool((i + slot) % 2) if edge else self.rng.random() < 0.5
         if shape == "bytes":
