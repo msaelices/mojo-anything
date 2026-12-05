@@ -76,9 +76,10 @@ You are told up front what can be ported and what stays in Python:
   ([#64](https://github.com/msaelices/mojo-anything/issues/64)).
 - **Packages.** Mojo's standard library has no regular expressions, JSON or dates. Community
   packages cover them (`mojo-regex`, `emberjson`, `mojo_datetime`, ...), and the tool keeps a
-  catalog of the [modular-community](https://repo.prefix.dev/modular-community) channel saying
-  which import with your Mojo. None of these does with Mojo 1.2 yet, so such calls go back into
-  Python until one does.
+  catalog of the [modular-community](https://repo.prefix.dev/modular-community) channel, checked
+  against the compiler, saying which import with it (`capabilities packages` checks again). At
+  the last check (2026-12-04) none of these imported with Mojo 1.2, so such calls go back into
+  Python.
 
 ## Status
 
