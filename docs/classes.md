@@ -111,6 +111,16 @@ several calls reach (a `pop` on a non-empty stack).
   sequences (`{"seq": [{"fn": "Stack.__init__", ...}, {"fn": "Stack.push", ...}]}`), never a bare
   `self`: every recorded state is one the constructor and the methods reach, so no case asks the
   port to accept a state the original could not be in.
+- **Values a field may hold, checked in every state.** analyze judges fields by their source; what
+  source cannot show, record checks on every state it sees (`self` and `self_after` of each call,
+  each instance among the arguments after the call and in results, fuzz's states too): a scalar or
+  untyped field holds a deeply immutable value (`None`, `bool`, `int`, `float`, `complex`, `str`,
+  `bytes`, and tuples and frozensets of these; not `bytearray`, not an instance, not a callable);
+  a container field is exactly a `list`, `dict` or `set` (not a `defaultdict`, `Counter`, `deque`
+  or a user type a `.copy()` could give) whose elements, keys and members are deeply immutable. A
+  class one recorded state breaks is refused, with the state. Each method also passes the rule
+  record applies to a function (environment, clock, random, callbacks, mutable module state):
+  `describe` checks it next to the original.
 - **The state is the whole state.** record runs each method case a second time, on an instance
   rebuilt from the encoded `self` (`object.__new__` and the fields), and requires the same
   outcome and `self_after`. A class whose behavior depends on something the fields miss (a cache,
@@ -135,8 +145,9 @@ selftest row plants a port that returns a copy.
 
 ## What bridge generates
 
-- In `port.mojo`: a `struct` stub per class, its fields typed from `__init__`'s annotations (an
-  untyped field is a `PythonObject`, a declared call into Python), and a stub per method.
+- In `port.mojo`: a `struct` stub per class, its fields typed from `__init__`'s annotations and
+  the recorded values, and a stub per method. A field typed `PythonObject` would let a mutable
+  value through the port's own types, so a class whose field needs one is refused, not bridged.
 - In the bindings: the type (`add_type`), its constructor, each method, and `_from_state` and
   `_state`. These are generated, never written by the agent: `bridge check` already refuses a
   folder whose bindings differ from what bridge generates, and gate runs it.

@@ -329,9 +329,27 @@ def handle(state: State, target: str, request) -> object:
                 functions[name] = describe.describe(fn, module)
             except generate.Unrecordable as e:
                 skipped[name] = str(e)
-        for name in sorted(set(only or []) - set(functions) - set(skipped)):
+        # Classes (docs/classes.md): each method gets the rule a function gets.
+        classes, skipped_classes = {}, {}
+        for name, obj in vars(module).items():
+            if not (inspect.isclass(obj) and obj.__module__ == module.__name__ and (name in (only or []) if only else not name.startswith("_"))):
+                continue
+            reason = None
+            for member_name, member in vars(obj).items():
+                fn = member.__func__ if isinstance(member, (staticmethod, classmethod)) else member
+                if inspect.isfunction(fn):
+                    try:
+                        generate.check_recordable(fn, module)
+                    except generate.Unrecordable as e:
+                        reason = f"{member_name} {e}"
+                        break
+            if reason:
+                skipped_classes[name] = reason
+            else:
+                classes[name] = {}
+        for name in sorted(set(only or []) - set(functions) - set(skipped) - set(classes) - set(skipped_classes)):
             skipped[name] = "is not an exported function of the unit"
-        return {"module": module.__name__, "functions": functions, "skipped": skipped}
+        return {"module": module.__name__, "functions": functions, "skipped": skipped, "classes": classes, "skipped_classes": skipped_classes}
     if kind == "params":
         # For fuzz: each function's parameters and the shape of their values (generate.shape_of).
         _, names = request

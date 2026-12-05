@@ -62,7 +62,18 @@ class ClassPlan:
         self.risks.append((node.lineno, what, why))
 
 
+def _unquote(hint: ast.expr | None) -> ast.expr | None:
+    """A string annotation (`x: "list"`) as the expression it holds."""
+    if isinstance(hint, ast.Constant) and isinstance(hint.value, str):
+        try:
+            return ast.parse(hint.value, mode="eval").body
+        except SyntaxError:
+            return None
+    return hint
+
+
 def _hint_is_immutable(hint: ast.expr | None) -> bool:
+    hint = _unquote(hint)
     if hint is None:
         return False
     if isinstance(hint, ast.Constant) and hint.value is None:
@@ -158,11 +169,14 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
         if name in selfnames:
             _method_rules(plan, cls, name, fn, selfnames[name], methods)
     _field_kinds(plan, methods, selfnames, set(unit_classes))
-    _positions(plan, methods, selfnames)
-    _elements(plan, methods, selfnames)
-    _module_state(plan, methods, module_values or {}, module_functions or {})
+    module_names = set(module_values or {}) | set(module_functions or {}) | set(unit_classes)
     if tree is not None:
-        _changed_from_outside(plan, cls, tree)
+        module_names |= {(a.asname or a.name).split(".")[0] for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    unit_methods = {m.name for c in unit_classes.values() for m in c.body if isinstance(m, ast.FunctionDef)}
+    _positions(plan, methods, selfnames, module_names, unit_methods)
+    _elements(plan, methods, selfnames)
+    if tree is not None:
+        _changed_from_outside(plan, cls, tree, module_names, unit_methods)
     # Private names as Python stores them (`self.__n` is `_Box__n`): the state's keys.
     mangled = {f: _mangle(f, cls.name) for f in plan.fields}
     plan.fields = [mangled[f] for f in plan.fields]
@@ -192,6 +206,8 @@ def _fields_of_init(plan: ClassPlan, init: ast.FunctionDef) -> None:
         return
     selfname = (init.args.posonlyargs + init.args.args)[0].arg
     for stmt in init.body:
+        if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
+            continue  # `self.n: int` alone creates nothing
         for t in _targets(stmt):
             attr = _self_attr(t, selfname)
             if attr is not None and attr not in plan.fields:
@@ -242,7 +258,7 @@ def _method_rules(plan: ClassPlan, cls: ast.ClassDef, name: str, fn: ast.Functio
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             call, args = node.func.id, node.args
             on_self = bool(args) and isinstance(args[0], ast.Name) and args[0].id == selfname
-            if call in MAGIC_CALLS and (on_self or call in {"setattr", "delattr", "super", "type"}):
+            if call in MAGIC_CALLS and (on_self or call in {"setattr", "delattr", "super", "type", "getattr", "vars", "id"}):
                 plan.block(node, f"{call}()", f"{name} reaches the class machinery, which a struct does not have")
             if call in ("repr", "str", "format") and on_self and not ({"__repr__", "__str__"} & defines):
                 plan.block(node, f"{call}({selfname})", "relies on Python's default __repr__, which holds a memory address")
@@ -275,6 +291,12 @@ def _field_values(fn: ast.FunctionDef, selfname: str):
     for node in ast.walk(fn):
         if isinstance(node, ast.NamedExpr) and _self_attr(node.target, selfname):
             yield node, node.target.attr, "unpacked"
+        if isinstance(node, (ast.For, ast.comprehension, ast.With)):  # `for self.cur in rows`, `with ... as self.f`
+            targets = [node.target] if not isinstance(node, ast.With) else [i.optional_vars for i in node.items if i.optional_vars is not None]
+            for target in targets:
+                for t in ast.walk(target):
+                    if _self_attr(t, selfname):
+                        yield node if not isinstance(node, ast.comprehension) else fn, t.attr, "unpacked"
 
 
 def _fresh_container(value: ast.expr, selfname: str, containers: set[str]) -> bool:
@@ -284,6 +306,8 @@ def _fresh_container(value: ast.expr, selfname: str, containers: set[str]) -> bo
         return True
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "copy" and not value.args:
         return True
+    if isinstance(value, ast.IfExp):
+        return _fresh_container(value.body, selfname, containers) and _fresh_container(value.orelse, selfname, containers)
     if isinstance(value, ast.BinOp):  # `self.items + [x]`: a new container
         sides = [value.left, value.right]
         return any(_fresh_container(v, selfname, containers) or _self_attr(v, selfname) in containers for v in sides)
@@ -345,22 +369,78 @@ def _parents(fn: ast.AST) -> dict[int, ast.AST]:
     return {id(child): parent for parent in ast.walk(fn) for child in ast.iter_child_nodes(parent)}
 
 
-def _container_use_ok(node: ast.expr, parent: ast.AST, grand: ast.AST | None) -> bool:
-    """Whether a container field (or an alias of it) is used where it cannot be shared."""
-    if isinstance(parent, ast.Attribute) and parent.value is node:
-        return isinstance(grand, ast.Call) and grand.func is parent and parent.attr in SAFE_METHODS
-    if isinstance(parent, ast.Subscript) and parent.value is node:
-        return True  # an element: record checks the elements are immutable
-    if isinstance(parent, ast.Call) and node in parent.args:
-        func = parent.func
-        return isinstance(func, ast.Name) and func.id in KEEPS_NOTHING or isinstance(func, ast.Attribute) and func.attr in COPYING_METHODS
+# Built-ins that consume a generator expression at once (so it cannot outlive the call).
+CONSUMERS = {"sum", "any", "all", "min", "max", "sorted", "list", "tuple", "set", "frozenset", "dict"}
+# Built-ins that wrap an iterable lazily: safe only where they are consumed at once.
+LAZY_WRAPPERS = {"enumerate", "zip", "reversed"}
+
+
+@dataclass
+class _Context:
+    parents: dict[int, ast.AST]
+    shadowed: set[str]  # names that do not mean the built-in here (module names, params, locals)
+    unit_methods: set[str]  # method names defined by classes of the unit
+
+
+def _builtin(func: ast.expr, names: set[str], ctx: _Context) -> str | None:
+    return func.id if isinstance(func, ast.Name) and func.id in names and func.id not in ctx.shadowed else None
+
+
+def _consumed(node: ast.AST, ctx: _Context) -> bool:
+    """Whether an iterable expression is used up where it stands: a loop's or an eager
+    comprehension's iterable, or the first argument of a built-in that keeps nothing."""
+    parent = ctx.parents.get(id(node))
+    grand = ctx.parents.get(id(parent)) if parent is not None else None
     if isinstance(parent, ast.For) and parent.iter is node:
         return True
     if isinstance(parent, ast.comprehension) and parent.iter is node:
-        return not isinstance(grand, ast.GeneratorExp)  # a generator holds the container until it runs
-    if isinstance(parent, ast.Compare):
-        return True
+        return not isinstance(grand, ast.GeneratorExp) or _consumed(grand, ctx)
+    if isinstance(parent, ast.Call) and parent.args[:1] == [node]:
+        if _builtin(parent.func, CONSUMERS | KEEPS_NOTHING, ctx):
+            return True
+        if isinstance(parent.func, ast.Attribute) and parent.func.attr == "join" and isinstance(parent.func.value, ast.Constant):
+            return True
     return False
+
+
+def _truth_test(node: ast.AST, ctx: _Context) -> bool:
+    parent = ctx.parents.get(id(node))
+    if isinstance(parent, (ast.If, ast.While, ast.IfExp, ast.Assert)) and parent.test is node:
+        return True
+    if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not):
+        return True
+    if isinstance(parent, ast.BoolOp):  # `self.items or []` returns the field: only as a test
+        return _truth_test(parent, ctx)
+    return False
+
+
+def _container_use_ok(node: ast.expr, ctx: _Context) -> bool:
+    """Whether a container field (or an alias of it) is used where it cannot be shared."""
+    parent = ctx.parents.get(id(node))
+    grand = ctx.parents.get(id(parent)) if parent is not None else None
+    if isinstance(parent, ast.Attribute) and parent.value is node:
+        if not (isinstance(grand, ast.Call) and grand.func is parent):
+            return False
+        if parent.attr in SAFE_METHODS:
+            return True
+        return parent.attr in ("keys", "values", "items") and _consumed(grand, ctx)  # a live view, used up at once
+    if isinstance(parent, ast.Subscript) and parent.value is node:
+        return True  # an element: record checks the elements are immutable
+    if isinstance(parent, ast.Call) and node in parent.args:
+        name = _builtin(parent.func, KEEPS_NOTHING, ctx)
+        if name and parent.args[0] is node and (name not in ("min", "max") or len(parent.args) == 1):
+            return True  # `max(a, b)` or `sum([], start)` could return the container itself
+        if _builtin(parent.func, LAZY_WRAPPERS, ctx):
+            return _consumed(parent, ctx)
+        func = parent.func
+        if isinstance(func, ast.Attribute) and func.attr == "join" and isinstance(func.value, ast.Constant):
+            return True
+        return isinstance(func, ast.Attribute) and func.attr in COPYING_METHODS and func.attr not in ctx.unit_methods
+    if isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node:
+        return _consumed(node, ctx)
+    if isinstance(parent, (ast.Compare, ast.FormattedValue)):
+        return True
+    return _truth_test(node, ctx)
 
 
 def _mutable_element(value: ast.expr, params: dict) -> bool:
@@ -401,7 +481,11 @@ def _elements(plan: ClassPlan, methods: dict, selfnames: dict) -> None:
                         plan.block(stmt, f"field {attr}", f"built with a mutable element (`{ast.unparse(e)}`): elements must be immutable")
 
 
-def _positions(plan: ClassPlan, methods: dict, selfnames: dict) -> None:
+def _local_names(fn: ast.FunctionDef) -> set[str]:
+    return set(_params(fn)) | {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+
+def _positions(plan: ClassPlan, methods: dict, selfnames: dict, module_names: set[str], unit_methods: set[str]) -> None:
     """A container field may appear only where it cannot be shared, and `self` only as an
     attribute's receiver, a method's whole result (`return self`) or `isinstance`'s argument."""
     containers = {f for f, k in plan.kinds.items() if k == "container"}
@@ -410,9 +494,9 @@ def _positions(plan: ClassPlan, methods: dict, selfnames: dict) -> None:
         if name not in selfnames:
             continue
         selfname, parents = selfnames[name], _parents(fn)
+        ctx = _Context(parents, module_names | _local_names(fn), unit_methods)
         for node in ast.walk(fn):
             parent = parents.get(id(node))
-            grand = parents.get(id(parent)) if parent is not None else None
             if isinstance(node, ast.Name) and node.id == selfname and isinstance(node.ctx, ast.Load):
                 ok = isinstance(parent, ast.Attribute) and parent.value is node \
                     or isinstance(parent, ast.Return) and name != "__init__" \
@@ -424,7 +508,7 @@ def _positions(plan: ClassPlan, methods: dict, selfnames: dict) -> None:
                 if isinstance(parent, ast.Call) and node in parent.args and isinstance(parent.func, ast.Attribute) \
                         and _self_attr(parent.func, selfname) is not None and parent.func.attr in methods:
                     own_calls.append((parent.func.attr, parent.args.index(node), name))
-                elif not _container_use_ok(node, parent, grand):
+                elif not _container_use_ok(node, ctx):
                     plan.block(node, f"field {node.attr}", f"{name} uses it in `{ast.unparse(parent)}`, where it could be shared: only as the receiver of a method that keeps it, an index's base, an argument of a built-in that keeps nothing, a loop's iterable or in a comparison")
     checked = set()
     while own_calls:
@@ -438,70 +522,62 @@ def _positions(plan: ClassPlan, methods: dict, selfnames: dict) -> None:
             plan.block(fn, f"{callee}", f"{caller} passes a container field to it where no parameter takes it")
             continue
         param, parents = args[index].arg, _parents(fn)
+        ctx = _Context(parents, module_names | _local_names(fn), unit_methods)
         for node in ast.walk(fn):
             if isinstance(node, ast.Name) and node.id == param and isinstance(node.ctx, ast.Load):
                 parent = parents.get(id(node))
-                grand = parents.get(id(parent)) if parent is not None else None
                 if isinstance(parent, ast.Call) and node in parent.args and isinstance(parent.func, ast.Attribute) \
                         and _self_attr(parent.func, selfnames[callee]) is not None and parent.func.attr in methods:
                     own_calls.append((parent.func.attr, parent.args.index(node), callee))
-                elif not _container_use_ok(node, parent, grand):
+                elif not _container_use_ok(node, ctx):
                     plan.block(node, f"parameter {param}", f"{callee} gets a container field from {caller} and uses it in `{ast.unparse(parent)}`, where it could be shared")
 
 
-def _module_state(plan: ClassPlan, methods: dict, module_values: dict, module_functions: dict) -> None:
-    """A method that reads or changes module state, itself or through a function of the unit it
-    calls, depends on state the fields do not capture."""
-    seen: set[str] = set()
-
-    def check(fn: ast.FunctionDef, label: str) -> None:
-        local = set(_params(fn)) | {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-        for node in ast.walk(fn):
-            if isinstance(node, (ast.Global, ast.Nonlocal)):
-                plan.block(node, "module state", f"{label} declares `{' '.join(node.names)}` {type(node).__name__.lower()}: state the fields do not capture")
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in local:
-                values = module_values.get(node.id)
-                if values and not all(_literal_immutable(v) for v in values):
-                    plan.block(node, "module state", f"{label} reads `{node.id}`, a module-level value that is not an immutable constant: state the fields do not capture")
-                if node.id in module_functions and node.id not in seen:
-                    seen.add(node.id)
-                    check(module_functions[node.id], f"{label} (through {node.id})")
-
-    for name, fn in methods.items():
-        check(fn, name)
-
-
-def _changed_from_outside(plan: ClassPlan, cls: ast.ClassDef, tree: ast.Module) -> None:
-    """Class attributes are never assigned (`Box.X = ...`), and no code of the unit assigns an
-    attribute that is not a field on an instance it knows to be of the class."""
+def _changed_from_outside(plan: ClassPlan, cls: ast.ClassDef, tree: ast.Module, module_names: set[str], unit_methods: set[str]) -> None:
+    """Class attributes are never assigned or deleted, by the class's name or any alias of it; the
+    class machinery is not used anywhere in the unit; and code of the unit that may hold an
+    instance (a parameter hinted with the class or not hinted, a name bound to `Box(...)`) neither
+    adds an attribute nor uses a container field where it could be shared."""
+    aliases = {cls.name} | {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name)
+                            and n.value.id == cls.name for t in n.targets if isinstance(t, ast.Name)}
+    containers = {f for f, k in plan.kinds.items() if k == "container"}
+    containers |= {_mangle(f, cls.name) for f in containers}
+    fields = set(plan.fields) | {_mangle(f, cls.name) for f in plan.fields}
     for node in ast.walk(tree):
         for t in _targets(node) if isinstance(node, ast.stmt) else []:
-            if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == cls.name:
+            if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id in aliases:
                 plan.block(node, f"class attribute {t.attr}", f"`{ast.unparse(t)}` is assigned: a class attribute is a constant")
         if isinstance(node, ast.Delete):
             for t in node.targets:
-                if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == cls.name:
+                if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id in aliases:
                     plan.block(node, f"class attribute {t.attr}", "deleted: a class attribute is a constant")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"setattr", "delattr", "vars"} \
+                and node.func.id not in module_names:
+            plan.block(node, f"{node.func.id}()", "the unit changes or reads attributes by name: a ported instance has fixed fields")
+        if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+            plan.block(node, "__dict__", "the unit reaches an object's __dict__: a ported instance has none")
     for fn in ast.walk(tree):
-        if not isinstance(fn, ast.FunctionDef) or fn in cls.body:
+        if not isinstance(fn, (ast.FunctionDef, ast.Lambda)) or fn in cls.body:
             continue
-        instances = {p for p, hint in _params(fn).items() if cls.name in _hint_names(hint)}
-        instances |= {t.id for n in ast.walk(fn) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
-                      and isinstance(n.value.func, ast.Name) and n.value.func.id == cls.name for t in n.targets if isinstance(t, ast.Name)}
-        containers = {f for f, k in plan.kinds.items() if k == "container"}
+        params = _params(fn) if isinstance(fn, ast.FunctionDef) else {a.arg: None for a in fn.args.args}
+        # Known to hold one (hinted with the class, or bound to `Box(...)`), or maybe (not hinted).
+        known = {p for p, hint in params.items() if cls.name in _hint_names(hint)}
+        known |= {t.id for n in ast.walk(fn) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                  and isinstance(n.value.func, ast.Name) and n.value.func.id in aliases for t in n.targets if isinstance(t, ast.Name)}
+        instances = known | {p for p, hint in params.items() if hint is None}
         parents = _parents(fn)
+        ctx = _Context(parents, module_names | (_local_names(fn) if isinstance(fn, ast.FunctionDef) else set(params)), unit_methods)
         for node in ast.walk(fn):
             for t in _targets(node) if isinstance(node, ast.stmt) else []:
-                if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id in instances and t.attr not in plan.fields:
+                if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id in known and t.attr not in fields:
                     plan.block(node, f"attribute {t.attr}", f"`{ast.unparse(t)}` is assigned outside the class: a struct's fields are fixed")
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and isinstance(node.value, ast.Name) \
-                    and node.value.id in instances and node.attr in containers:
-                parent = parents.get(id(node))
-                if not _container_use_ok(node, parent, parents.get(id(parent)) if parent is not None else None):
-                    plan.block(node, f"field {node.attr}", f"{fn.name} uses an instance's field in `{ast.unparse(parent)}`, where it could be shared")
+                    and node.value.id in instances and node.attr in containers and not _container_use_ok(node, ctx):
+                plan.block(node, f"field {node.attr}", f"{getattr(fn, 'name', 'a lambda')} uses an instance's field in `{ast.unparse(parents.get(id(node)))}`, where it could be shared")
 
 
 def _hint_names(hint: ast.expr | None) -> set[str]:
+    hint = _unquote(hint)
     return {n.id for n in ast.walk(hint) if isinstance(n, ast.Name)} if hint is not None else set()
 
 

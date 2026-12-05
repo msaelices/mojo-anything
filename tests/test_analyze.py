@@ -614,8 +614,8 @@ def test_each_rule_refuses_a_class_at_its_line(tmp_path, body, line, what):
     ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        return lambda: self.items\n", "field items"),
     ("def __init__(self):\n        self.n = 0\n\n    def f(self):\n        return [self]\n", "self passed on"),
     ("def __init__(self):\n        self.n = 0\n\n    def f(self):\n        print(self)\n", "self passed on"),
-    ("def __init__(self):\n        self.n = 0\n\n    def f(self):\n        REGISTRY.append(1)\n", "module state"),
-    ("def __init__(self):\n        self.n = 0\n\n    def f(self):\n        keep(1)\n", "module state"),
+    ("def __init__(self):\n        self.n = 0\n\n    def f(self):\n        REGISTRY.append(1)\n", "record"),
+    ("def __init__(self):\n        self.n = 0\n\n    def f(self):\n        keep(1)\n", "record"),
     ("X = 1\n\n    def f(self):\n        Box.X = 2\n", "class attribute X"),
     ("def __init__(self):\n        self.n = 0\n\n    def f(self, acc=[]):\n        return 1\n", "mutable default"),
     ("def __init__(self, *args):\n        self.n = 0\n", "*args"),
@@ -670,3 +670,59 @@ def test_plain_classes_that_share_nothing_are_accepted(tmp_path):
     assert report["verdict"] != analyze.BLOCKED, report["findings"]
     assert report["classes"]["Point"]["kinds"] == {"x": "untyped", "y": "untyped"}
     assert report["classes"]["Bag"]["fields"] == ["items", "_Bag__n"]
+
+
+@pytest.mark.parametrize(("body", "extra", "what"), [
+    ("def __init__(self):\n        self.a = []\n        self.b = []\n\n    def f(self):\n        return max(self.a, self.b)\n", "", "field a"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        return sum([], self.items)\n", "", "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        return sorted(self.items)\n", "def sorted(xs):\n    return xs\n", "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def update(self, xs):\n        return 1\n\n    def leak(self, o):\n        return o.update(self.items)\n", "", "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self, o):\n        return getattr(o, 'items')\n", "", "getattr()"),
+    ("def __init__(self):\n        self.items = []\n", "def leak(b):\n    return b.items\n", "field items"),
+    ("def __init__(self):\n        self.items = []\n", "def poke(b):\n    setattr(b, 'extra', 1)\n", "setattr()"),
+    ("X = 1\n", "B = Box\n\n\ndef f():\n    B.X = 2\n", "class attribute X"),
+])
+def test_edges_of_the_allowed_positions_are_closed(tmp_path, body, extra, what):
+    unit = tmp_path / "unit.py"
+    unit.write_text(f"class Box:\n    {body}\n\n{extra}")
+    report = analyze.analyze_unit(str(unit), ["Box"], matrix=MATRIX)
+    found = [f["what"] for f in report["findings"] if f["kind"] == "blocks" and "Box" in f["functions"]]
+    assert what in found, found
+
+
+def test_reading_a_container_in_the_usual_ways_is_accepted(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Vec:
+            def __init__(self, xs=None):
+                self.xs = list(xs) if xs is not None else []
+                self.d = {}
+
+            def norm2(self) -> float:
+                return sum(x * x for x in self.xs)
+
+            def empty(self) -> bool:
+                return not self.xs
+
+            def any_big(self) -> bool:
+                return any(x > 10 for x in self.xs)
+
+            def show(self) -> str:
+                return ", ".join(str(x) for x in self.xs) + f" {self.xs}"
+
+            def pairs(self) -> int:
+                total = 0
+                for i, x in enumerate(self.xs):
+                    total += i * x
+                for k, v in self.d.items():
+                    total += v
+                return total + sum(self.d.values())
+
+            def __add__(self, other):
+                return Vec([a + b for a, b in zip(self.xs, other.xs)])
+
+            def first(self):
+                return self.xs[0] if self.xs else None
+        """))
+    report = analyze.analyze_unit(str(unit), ["Vec"], matrix=MATRIX)
+    assert report["verdict"] != analyze.BLOCKED, [(f["line"], f["what"], f["why"]) for f in report["findings"] if f["kind"] == "blocks"]

@@ -692,16 +692,14 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
 
     # Classes are judged by their source (docs/classes.md); `--fn` may name them.
     class_names = [n for n in (functions or []) if n in source.classes]
+    requested = functions
     functions = [n for n in functions if n not in source.classes] if functions else functions
-    only_classes = bool(class_names) and not functions
-    # What `record` can observe: the rule bridge applies, run next to the original.
-    if described is None and only_classes:
-        described = {"functions": {}, "skipped": {}}
-    elif described is None:
+    # What `record` can observe: the rule bridge applies, run next to the original (methods too).
+    if described is None:
         from mojo_anything.bridge import BridgeFailed, describe_unit
 
         try:
-            described = describe_unit(target, functions, load_timeout)  # as given: a module name keeps its package
+            described = describe_unit(target, requested, load_timeout)  # as given: a module name keeps its package
         except BridgeFailed as e:
             return refuse(path, 0, "import", f"cannot be imported, so nothing can be recorded: {e}")
     unfit = {name: {"kind": "blocks", "what": "record", "path": path.name,
@@ -724,6 +722,10 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
         per_function[name] = [finding]
 
     per_class, plans = _judge_classes(analysis, source, path, class_names, explicit=bool(functions or class_names))
+    for name, why in described.get("skipped_classes", {}).items():
+        if name in per_class:
+            per_class[name].insert(0, {"kind": "blocks", "what": "record", "path": path.name, "line": plans[name].line, "function": name,
+                                       "why": f"record cannot observe it: {why}"})
     chosen_classes = set(class_names) if (functions or class_names) else set(per_class)
     for name in sorted(per_class):
         verdict = _verdict(per_class[name])
