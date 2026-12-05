@@ -1,16 +1,16 @@
 # Python to Mojo: the traps that make recorded cases fail
 
-What behaves differently between a Python original and its Mojo port, once each. Every example
-is checked: each `python` block prints the `output` under it on Python 3.13, each `mojo` block
-on Mojo 1.2 (`tests/test_traps_guide.py` runs them all). The capability matrix
-(`docs/capabilities.md`) has the full list, with probes; this guide is the porting view.
+What behaves differently between a Python original and its Mojo port, once each. Each `python` block prints
+the `output` under it on Python 3.13, each `mojo` block on Mojo 1.2
+(`tests/test_traps_guide.py` checks them all). The capability matrix (`docs/capabilities.md`)
+has the full list, with probes; this guide is the porting view.
 
 ## Integer division and remainder
 
 `//` and `%` round toward negative infinity in both, so negative operands agree. `/` does not:
-on `Int` values it is truncating integer division (`-7 / 2` is -3, where `//` gives -4); on
-literals it gives a float, which hides the trap in a quick test. An int `//` or `%` by zero gives
-0, and a float `/ 0.0` gives `inf` or `nan`, where Python raises `ZeroDivisionError`.
+on `Int` values it truncates (`-7 / 2` is -3; `//` gives -4); on literals it gives a float,
+hiding the trap in a quick test. Int `//` or `%` by zero gives 0, and float `/ 0.0` gives `inf`
+or `nan`, where Python raises `ZeroDivisionError`.
 
 ```python
 a, b = -7, 2
@@ -51,10 +51,10 @@ def main() raises:
 
 ## `round`
 
-Both round halves to even, but Mojo's `round` returns a float where Python's returns an int, and
-`round(x, n)` does not round like Python's (which rounds the exact binary value). Converting the
-float back with `Int(...)` gives a wrong number for NaN, infinities and anything beyond 64 bits,
-where Python raises or returns a big int: check first.
+Both round halves to even, but Mojo's `round` returns a float (Python's an int), and
+`round(x, n)` differs from Python's, which rounds the exact binary value. `Int(...)` on the
+float gives a wrong number for NaN, infinities and anything beyond 64 bits, where Python raises
+or returns a big int: check first.
 
 ```python
 print(round(2.5), round(3.5), round(2.675, 2))
@@ -101,9 +101,9 @@ ValueError: cannot convert float NaN to integer
 
 ## Integers do not grow
 
-Python's `int` has no size limit; Mojo's `Int` is 64 bits and wraps silently, in `+`, `-`, `*`,
-`**` and `abs` of the most negative value alike. Guard where the original can exceed it, keep
-big values in a `PythonObject` (a declared call into Python), or let the user accept the
+Python's `int` has no size limit; Mojo's `Int` is 64 bits and wraps silently in `+`, `-`, `*`,
+`**`, and `abs` of the most negative value. Guard where the original can exceed it, keep big
+values in a `PythonObject` (a declared call into Python), or let the user accept the
 `int-beyond-i64` known difference.
 
 ```python
@@ -147,10 +147,10 @@ OverflowError: beyond 64 bits
 
 ## Fused multiply-add
 
-Python rounds `a * b + c` twice, once per operation. `mojo build` and `mojo run` fuse it into one
-FMA instruction by default (`--fp-mode contract=fast`), which rounds once: results differ in the
-last digit. bridge and gate build ports with `--fp-mode contract=off`, which matches Python;
-pass the same flag to any other build or run of code that must agree with the original.
+Python rounds `a * b + c` twice. `mojo build` and `mojo run` fuse it into one FMA instruction
+by default (`--fp-mode contract=fast`), which rounds once: the last digit differs. bridge and
+gate build ports with `--fp-mode contract=off`, which matches Python; pass it to any other build
+or run of code that must agree with the original.
 
 ```python
 r, g, b = 0.0, -0.5, 2.5
@@ -175,10 +175,10 @@ def main() raises:
 
 ## Strings are UTF-8
 
-Python indexes, slices and measures strings by code point. Mojo strings are UTF-8 bytes: `len(s)`
-and `s[i]` are refused, and you say which you mean. Positions Mojo returns, such as `s.find`'s,
-are byte offsets. A slice bound past the end, a negative one, or a start past the end crashes the
-process, where Python counts from the end, clamps, and gives `""`: slice through a helper.
+Python indexes, slices and measures strings by code point. Mojo strings are UTF-8 bytes:
+`len(s)` and `s[i]` are refused; say which you mean. Positions Mojo returns, such as `s.find`'s,
+are byte offsets. A slice bound past the end, a negative one, or a start past the end crashes
+the process, where Python clamps, counts from the end, or gives `""`: slice through a helper.
 
 ```python
 s = "héllo wörld"
@@ -218,9 +218,8 @@ def main() raises:
 ## Dict and set order
 
 Both dicts keep insertion order. Sets differ: Python iterates a set in hash order, Mojo's `Set`
-in insertion order. Where the original's output depends on set order, the port cannot match it
-by itself: sort if the original sorts, or ask the user (a call into Python, or a known
-difference).
+in insertion order. Where the output depends on set order the port cannot match it alone: sort
+if the original sorts, or ask the user (a call into Python, or a known difference).
 
 ```python
 d = {"b": 1, "a": 2}
@@ -260,9 +259,9 @@ b a
 ## Copies and negative indexes
 
 Python shares a list on assignment; Mojo refuses the implicit copy: write `.copy()` where the
-original copies, and take a reference where it shares. A Mojo copy is deep where Python's is
-shallow: lists inside a copied list are copied too, so code that shares them needs another
-design. `xs[-1]` is refused, and a negative index computed at run time crashes the process.
+original copies, and take a reference where it shares. A Mojo copy is deep, Python's shallow:
+inner lists are copied too, so code that shares them needs another design. `xs[-1]` is refused,
+and a negative index computed at run time crashes the process.
 
 ```python
 xs = [[1], [2], [3]]
@@ -291,9 +290,9 @@ def main() raises:
 
 ## NaN and negative zero
 
-Comparisons with NaN are false in both, and `-0.0` prints the same. But `min` and `max` differ:
+Comparisons with NaN are false in both, and `-0.0` prints the same. `min` and `max` differ:
 Python's return the first argument unless the other compares smaller (or larger), so NaN and
-the sign of zero depend on the order; Mojo's skip a NaN and order `-0.0` below `0.0`.
+the sign of zero depend on argument order; Mojo's skip a NaN and order `-0.0` below `0.0`.
 
 ```python
 n = float("nan")
@@ -330,13 +329,13 @@ nan nan 0.0 -0.0
 ## Exceptions
 
 A Mojo function raises one error type (`Error` unless declared `raises SomeType`), and a `try`
-has one `except`: there is no catching by class, nor a hierarchy (`except LookupError` catching
-`KeyError` becomes a test on the names). Put Python's exception name first in the message
-(bridge turns `Error("ValueError: ...")` into `ValueError`), and branch on it. Errors the
-standard library raises carry no such name (`Int("abc")` raises "String is not convertible to
-integer..."): catch them and raise the error, and message, the original raises. Where the
-message holds a value, Python writes its `repr`: the example's `'` + s + `'` is right only for
-text without quotes, backslashes or unprintable characters.
+has one `except`: no catching by class, no hierarchy (`except LookupError` catching `KeyError`
+becomes a test on the names). Put Python's exception name first in the message (bridge turns
+`Error("ValueError: ...")` into `ValueError`), and branch on it. Standard library errors carry
+no such name (`Int("abc")` raises "String is not convertible to integer..."): catch them and
+raise the original's error and message. Where the message holds a value, Python writes its
+`repr`: the example's `'` + s + `'` is right only for text without quotes, backslashes or
+unprintable characters.
 
 ```python
 def parse(s):
@@ -385,10 +384,10 @@ ValueError: invalid literal for int() with base 10: 'abc'
 
 ## Classes, hierarchies and mixed collections
 
-There are no classes: a class becomes a `struct` with declared fields, shared behavior a
-`trait`, and code over several kinds a function generic over the trait. A list holding values of
-different types becomes a `List` of a `Variant`. (`analyze` refuses inheritance: rewriting a
-hierarchy is a redesign, decided with the user.)
+No classes: a class becomes a `struct` with declared fields, shared behavior a `trait`, code
+over several kinds a function generic over the trait, and a list of mixed types a `List` of a
+`Variant`. (`analyze` refuses inheritance: rewriting a hierarchy is a redesign, decided with the
+user.)
 
 ```python
 class Square:

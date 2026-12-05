@@ -7,9 +7,9 @@ Guidance for coding agents (Claude Code, Codex, Cursor, Gemini CLI, ...) working
 A skill plus Python tooling that helps an agent rewrite Python and C units in Mojo, verified
 against the original: analyze (blocking feasibility check), bridge, record, port, diff, fuzz,
 bench, gate. Scope and layout: `README.md`. Agent setup (Modular's skills, docs MCP, their stale
-spots): `docs/agents.md`. Decisions and why: `DECISIONS.md`; read it before changing scope or
-verification rules. Lessons from rust-anything: `docs/lessons-from-rust-anything.md`. Planned
-work is tracked as GitHub issues by milestone (M0 to M3).
+spots): `docs/agents.md`. Decisions and why: `DECISIONS.md` (read before changing scope or
+verification rules). Lessons from rust-anything: `docs/lessons-from-rust-anything.md`. Planned
+work: GitHub issues by milestone (M0 to M3).
 
 ## Commands
 
@@ -47,10 +47,10 @@ pixi run python -m mojo_anything.analyze path/to/unit.py [--fn NAME] [--json]   
 Target Mojo 1.2. Model knowledge of Mojo is outdated: load the `mojo-syntax` skill (and
 `mojo-python-interop` for bindings) before writing Mojo, and check anything version-sensitive
 against the `mojo-docs` MCP server. When a skill and the compiler disagree, the compiler wins.
-The capability matrix (`docs/capabilities.md`) lists the traps a port meets without an error,
-checked against the compiler; read its notes before porting.
+Before porting, read the notes in the capability matrix (`docs/capabilities.md`): the
+compiler-checked traps a port meets without an error.
 
 ## Reviewing a pull request
 
-Follow `REVIEW.md`: review adversarially, run what the change touches, and report findings
-ranked with evidence and a concrete fix.
+Follow `REVIEW.md`: review adversarially, run what the change touches, and rank findings, each
+with evidence and a concrete fix.
