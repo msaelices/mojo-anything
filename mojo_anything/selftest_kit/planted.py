@@ -2,13 +2,21 @@
 place.
 
 It imports `planted_fast` only when PLANTED_FAST is set: selftest's `new-import` row sets it, so
-the original imports a module its recording never saw.
+the original imports a module its recording never saw. With PLANTED_TZ set, `shout` ends with the
+time zone's name instead of "!": selftest's `other-time-zone` row runs it in another time zone,
+where the original gives other results than recorded.
 """
 
 import os
 
 if os.environ.get("PLANTED_FAST"):
     import planted_fast  # noqa: F401
+
+_END = "!"
+if os.environ.get("PLANTED_TZ"):
+    import time
+
+    _END = time.tzname[0]
 
 
 def add(a: int, b: int) -> int:
@@ -34,4 +42,4 @@ def safe_div(a: float, b: float) -> float:
 
 
 def shout(s: str) -> str:
-    return s.upper() + "!"
+    return s.upper() + _END

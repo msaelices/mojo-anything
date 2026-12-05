@@ -121,7 +121,7 @@ def verify(recording_dir: Path, target: str, *, load_timeout: float = 60.0) -> V
         except RecordFailed as e:
             raise Stale(f"the recording was made elsewhere ({'; '.join(soft)}) and the original could not be run again here: {e}") from None
         if mismatched:
-            raise Stale(f"the recording no longer describes {target}: {'; '.join(soft)}, and the original gives other results here on "
-                        f"{len(mismatched)} of {compared} recorded calls ({'; '.join(mismatched[:3])}): {RECORD_AGAIN}")
+            calls = f"{len(mismatched)} of {compared} recorded calls ({'; '.join(mismatched[:3])})"
+            raise Stale(f"the recording no longer describes {target}: {'; '.join(soft)}, and the original gives other results here on {calls}: {RECORD_AGAIN}")
         notes.append(f"recorded elsewhere ({'; '.join(soft)}): the original, run again here, gives all {compared} recorded results")
     return Verified(rec, answer["module"], answer["file"], notes)
