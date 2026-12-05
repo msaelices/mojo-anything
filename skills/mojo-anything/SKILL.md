@@ -12,7 +12,7 @@ truth: the port keeps its behavior, bugs included. **A port is done only when `g
 The loop:
 
 ```
-analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench -> gate -> report
+analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench -> gate -> [optimize] -> report
 ```
 
 ## Before you start
@@ -199,14 +199,25 @@ Never use a flag that loosens the verdict (`--no-isolation`, `--accept-known-dif
 `--known-diffs` file, a `# gate: literal:` escape without a real reason)
 without the user's yes. Each is printed on gate's first line, and you report it.
 
-## 8. report
+## 8. optimize: when the user wants more speed
+
+Only after gate passes, and only when the user wants speed and bench does not say the bridge
+is the cost (then port the caller instead). Read [optimize.md](optimize.md), next to this file:
+one change at a time (a faster algorithm that gives the same result for every input, Mojo types
+instead of `PythonObject`, compact data converted once, `comptime` and `SIMD` in the hot loop),
+each followed by the port's tests, diff, fuzz, gate and bench. Keep a change only when gate
+passes and bench's speedup beats the one before it by more than both margins; commit it with
+its `gate.json`. A float sum split across SIMD lanes changes the last digits: not allowed, even
+where gate's inputs do not show it.
+
+## 9. report
 
 Tell the user, plainly:
 
 - gate's first line, as printed (with every loosening in brackets);
 - what was ported and what was left out, with why;
 - the calls into Python the port makes, and the packages it needs;
-- bench's numbers per function;
+- bench's numbers per function (and, after step 8, each kept change with its numbers);
 - how Python code now uses the port: import the shim, `ports/<unit>/<module>_port.py`, in place
   of the original (the original stays the source of truth until the user swaps it). The built
   extension is not committed: after a clone, `bridge build` makes it again.
