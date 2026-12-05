@@ -1,90 +1,89 @@
 # mojo-anything
 
-Rewrite the slow part of a Python or C codebase in [Mojo](https://mojolang.org/), one unit at a
-time, and check that it still behaves exactly like the original.
+**Make the slow parts of your Python code up to hundreds of times faster with
+[Mojo](https://mojolang.org/), and keep exactly the same results.**
 
-The original stays the source of truth. The tooling records what it returns, raises and prints on
-edge cases, on your own inputs and on the calls its own tests make; a port is done only when every recorded case and a batch of
-fresh inputs match, and the anti-cheat checks pass. An agent skill drives the loop.
+Ask your coding agent to port a slow function to Mojo. It comes back with a Mojo version that your
+Python code calls the same way, proof that it gives the same results as the original, and the
+measured speedup.
 
-> **Status:** early. The verification tooling, the feasibility check and the skill work for
-> Python units; real ports and C come next. See the
-> [milestones](https://github.com/msaelices/mojo-anything/milestones).
+## Results
 
-## Scope
+[TheAlgorithms' Levenshtein distance](demo/levenshtein/README.md), ported with mojo-anything and
+called from Python:
 
-- **Python originals**: the critical part moves to Mojo and the rest stays in Python. Ported code
-  may call back into Python for what Mojo lacks, but each such call is declared and measured.
-- **C originals**: the port is exported with a C ABI so C callers keep working.
-- **Nothing else.** Mojo has no real bridge to other languages today, and the tool refuses them.
+| Words compared | Python | Mojo port | Speedup |
+| --- | ---: | ---: | ---: |
+| 30 × 30 characters | 113 µs | 1.79 µs | **63x** |
+| 100 × 100 | 1.23 ms | 3.52 µs | **351x** |
+| 400 × 400 | 22.9 ms | 17.6 µs | **1300x** |
+| Its recorded calls, on average | 387 µs | 1.83 µs | **212x** |
 
-Mojo and its ecosystem are young: no classes or inheritance, no generators, no regex, JSON or
-datetime in the standard library, 64-bit `Int`, few packages. Before any port, a feasibility check
-says whether the unit can be ported with the installed Mojo, and stops when it cannot.
+It matches the original on every one of its 448 recorded calls and on thousands of new ones, with
+no tolerance.
 
-## The loop
+The more work a call does, the bigger the gain. Very short calls gain little: 6-letter words run
+5x faster, because the time is spent getting into and out of Mojo.
 
-```
-analyze ──> bridge ──> record ──> port ──> diff ──> fuzz ──> bench ──> gate
-feasible?   bindings   what the   the      every    fresh    faster,   done means
-blocks if   and stubs  original   agent    recorded inputs   bridge    this passes
-not                    does       writes   case     on both  included
-```
+## Quick start
 
-## Setup
-
-Requires Linux on x86-64 or macOS 15+ on Apple silicon (Mojo does not run natively on Windows; use
-WSL2), and [pixi](https://pixi.sh).
+In Claude Code:
 
 ```sh
-pixi install            # Mojo 1.2 (stable, the target)
-pixi run test           # smoke tests: a Mojo TestSuite and a Mojo-built Python extension
-pixi install -e nightly # optional: latest Mojo nightly
-pixi run -e nightly test
-```
-
-## Use it
-
-Install the skill, then ask your agent to port a unit ("port `slugify.py` to Mojo"):
-
-```sh
-# Claude Code: the plugin carries the skill, the tooling and the Mojo docs MCP server
 /plugin marketplace add msaelices/mojo-anything
 /plugin install mojo-anything@mojo-anything
+```
 
-# Other agents (Codex, Cursor, Gemini CLI, ...): the skill; it asks to clone the tooling
+Then ask:
+
+> Port `text_utils.py` to Mojo.
+
+With Codex, Cursor, Gemini CLI or another agent, install the skill:
+
+```sh
 npx skills add msaelices/mojo-anything --skill mojo-anything
 ```
 
-Every tool also runs by hand from your project, through this checkout:
-`path/to/mojo-anything/bin/mojo-anything analyze path/to/unit.py`.
+You need Linux x86-64 or macOS 15+ on Apple silicon (Windows through WSL2), and
+[pixi](https://pixi.sh). The first run installs Mojo. On macOS the port is checked without the
+kernel isolation Linux gives it, and only if you agree.
 
-For agents working on this repo or on ports, see [docs/agents.md](docs/agents.md): Modular's
-official Mojo skills and the Mojo docs MCP server.
+## What you get
 
-## Layout
+- **A faster version you can switch to.** Same functions, same arguments, same results: your code
+  imports the generated module in place of the original. The original stays as the reference until
+  you swap it.
+- **Proof, not a promise.** The port is done only when it matches the original on every recorded
+  call and on fresh inputs it never saw. Checks the agent cannot game guard that verdict.
+  [How it is checked](docs/gate.md).
+- **A straight answer first.** Before any code is written, you learn whether the code can be ported
+  today and whether it will get faster. If the answer is no, the port stops there.
+- **Faster still, on request.** Once the port is correct, the agent can switch to a faster
+  algorithm or use SIMD, re-checking after each change. That took Levenshtein from 27x to 212x.
 
-Planned; directories marked *(planned)* do not exist yet.
+## What to port
 
-| Path | What lives there |
-| --- | --- |
-| `skills/mojo-anything/` | The agent skill: the workflow, when to stop, the Python-to-Mojo traps guide (`languages/python.md`) and how to make a passing port faster (`optimize.md`) |
-| `bin/mojo-anything` | Runs any tool from another folder: `mojo-anything analyze unit.py` |
-| `.claude-plugin/` | The Claude Code plugin marketplace (the skill plus this checkout's tooling) |
-| `mojo_anything/` | The Python tooling. Today: the recording format (`cases.py`), `record`, `bridge`, `diff`, `fuzz`, `bench`, `gate`, `selftest`, the capability matrix (`capabilities.py`, `capabilities/`) and `analyze` |
-| `tests/` | Tests for the tooling (pytest) |
-| `smoke/` | Toolchain smoke tests |
-| `scripts/` | Repo maintenance scripts (`format_mojo.py`) |
-| `demo/` | Real ports chosen for speed, kept with their recordings and write-ups: TheAlgorithms' Levenshtein distance (`demo/levenshtein/README.md`). The colorsys port (#16) is a regression fixture in `tests/fixtures/colorsys` |
-| `docs/` | Agent setup, the recording format, `record`, `bridge`, `diff`, `fuzz`, `bench`, `gate`, `selftest`, the capability matrix, `analyze`, lessons from rust-anything; later guides |
-| `DECISIONS.md` | Decisions taken and why |
-| `AGENTS.md`, `REVIEW.md` | Guidance for coding agents, and how to review a pull request |
+Good candidates do real work in each call, like the string algorithm above, numeric loops or
+dynamic programming. A function that does a few arithmetic operations per call gets slower,
+not faster, so port the loop that calls it.
 
-## Prior art
+Mojo is young. Classes stay in Python, generators cannot be ported yet, and regular expressions,
+JSON or dates have to call back into Python. You are told up front what can be ported and what
+stays.
 
-Modelled on [rust-anything](https://github.com/erkamyaman/rust-anything), which does the same for
-Rust across many languages. What we learned from its history is in
-[docs/lessons-from-rust-anything.md](docs/lessons-from-rust-anything.md).
+## Status
+
+Early: Python code today, C next. See the
+[milestones](https://github.com/msaelices/mojo-anything/milestones).
+
+## Learn more
+
+- [How a port is made and checked](docs/), one page per step, and the
+  [skill](skills/mojo-anything/SKILL.md) your agent follows.
+- Every tool also runs by hand: `path/to/mojo-anything/bin/mojo-anything analyze your_code.py`.
+- [Decisions and why](DECISIONS.md); [working on this repo](AGENTS.md), with its commands.
+- Modelled on [rust-anything](https://github.com/erkamyaman/rust-anything);
+  [what we learned from it](docs/lessons-from-rust-anything.md).
 
 ## License
 
