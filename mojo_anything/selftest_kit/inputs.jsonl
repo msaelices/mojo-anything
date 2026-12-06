@@ -12,3 +12,5 @@
 {"fn": "shout", "args": ["hey"]}
 {"fn": "shout", "args": ["a b"]}
 {"fn": "shout", "args": [""]}
+{"seq": {"cls": "Words", "init": [[], {}], "steps": [["add", ["hey"], {}], ["add", ["you"], {}], ["loud", [], {}]]}}
+{"seq": {"cls": "Words", "init": [["a b"], {}], "steps": [["__eq__", [{"$new": ["Words", ["a b"], {}]}], {}], ["add", ["c"], {}], ["__eq__", [{"$new": ["Words", ["a b"], {}]}], {}]]}}

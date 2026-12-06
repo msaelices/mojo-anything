@@ -370,6 +370,28 @@ def run_on_port(port: Port, seq: int, fn: str, args: list, kwargs: dict, self_: 
     return answer if status == "ok" else ({"timeout": True} if status == "timeout" else {"crash": answer})
 
 
+def run_chain(port: Port, first_seq: int, steps: list, per_call: float) -> list[dict]:
+    """A sequence's calls on one port instance, built by its constructor (`_port_worker.chain`):
+    an answer per step as `run_on_port` gives one, or one {"channel"}/{"timeout"}/{"crash"}."""
+    try:
+        status, answers = port.request(("chain", first_seq, steps), per_call * max(1, len(steps)))
+    except RecordFailed as e:
+        raise DiffFailed(f"the port cannot be loaded: {e}") from None
+    if status == "ok":
+        if type(answers) is not list or not 1 <= len(answers) <= len(steps):
+            status, answers = "channel", "an answer of the wrong shape"
+        else:
+            problem = next((p for i, a in enumerate(answers) if (p := answer_problem(a, first_seq + i))), None)
+            if problem:
+                status, answers = "channel", problem
+    if status == "error":
+        status, answers = "channel", f"an error from its harness: {str(answers).splitlines()[0] if answers else ''}"
+    if status != "ok":
+        port.close()
+        return [{"channel": answers} if status == "channel" else ({"timeout": True} if status == "timeout" else {"crash": answers})]
+    return answers
+
+
 def denied_paths(unit_file: str, fingerprint: dict, recording_dir: Path) -> list[str]:
     """What the port may not read: the original's code (its file, the code files next to it its
     recording fingerprinted, all of a package unit), their cached bytecode, the version-control
@@ -477,12 +499,23 @@ def _ranked(groups: dict) -> list:
     return sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))
 
 
+def _shown(value: Any) -> str:
+    """A value for a reader: an instance as `Class(field=...)`."""
+    if isinstance(value, Obj):
+        return f"{value.qualname.rpartition('.')[2]}({', '.join(f'{k}={_shown(v)}' for k, v in value.fields)})"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_shown, value)) + "]"
+    if isinstance(value, tuple):
+        return "(" + ", ".join(map(_shown, value)) + ("," if len(value) == 1 else "") + ")"
+    return repr(value)
+
+
 def _call_text(case: Case) -> str:
-    args = [repr(a) for a in case.args] + [f"{k}={v!r}" for k, v in case.kwargs.items()]
+    args = [_shown(a) for a in case.args] + [f"{k}={_shown(v)}" for k, v in case.kwargs.items()]
     text = f"{case.fn}({', '.join(args)})"
     if case.self_ is not None:  # on an instance: its state, as the class's fields
         cls, _, method = case.fn.partition(".")
-        text = f"{cls}({', '.join(f'{k}={v!r}' for k, v in case.self_.items())}).{method}({', '.join(args)})"
+        text = f"{cls}({', '.join(f'{k}={_shown(v)}' for k, v in case.self_.items())}).{method}({', '.join(args)})"
     return text if len(text) <= 120 else text[:117] + "..."
 
 

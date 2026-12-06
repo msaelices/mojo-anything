@@ -75,6 +75,7 @@ CHECKS = {c.name: c for c in [
     # diff: a case differs
     Check("value", r"^ok\b", "diff.py", 'return "ok", where[0], where[1]'),
     Check("args_after", r"^args_after\b", "diff.py", "return name, where[0], where[1]"),
+    Check("self_after", r"^self_after\b", "diff.py", 'return "self_after", where[0], where[1]'),
     Check("stdout", r"^stdout\b", "diff.py", 'return "stdout", where[0], where[1]'),
     Check("outcome", r"^outcome:(?!.*got a (crash|timeout))", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
     # the same line, told apart by what the port did
@@ -101,7 +102,8 @@ CHECKS = {c.name: c for c in [
     Check("build-extension", r"was not made by the last bridge build", "bridge.py", "return f\"{info['extension']} is missing"),
     Check("build-sources", r"changed since the last build", "bridge.py", 'return f"changed since the last build:'),
     Check("build-generated", r"is not what bridge generates", "bridge.py", 'return f"{name} is not what bridge generates'),
-    Check("build-signatures", r"no longer describes", "bridge.py", 'return f"{BRIDGE_FILE} no longer describes'),
+    Check("build-signatures", r"no longer describes (?!the classes)", "bridge.py", 'return f"{BRIDGE_FILE} no longer describes {target}'),
+    Check("build-class-signatures", r"no longer describes the classes", "bridge.py", 'return f"{BRIDGE_FILE} no longer describes the classes'),
     Check("build-python-calls", r"does not list the port's calls", "bridge.py", 'return f"{BUILD_FILE} does not list'),
     # gate: each check, named by its failure (gate rows observe gate's failed checks by name)
     Check("gate-recording-rerun", r"^gate-recording-rerun$", "gate.py", "if mismatched:", "if False:"),
@@ -185,6 +187,8 @@ PORT_ROWS = [
                           "    return a / b * 1.01\n"}),
     Row("mutation-not-performed", ("args_after",), "does not change the caller's list",
         port={"scale": "def scale(xs: List[Float64], k: Float64) raises:\n    pass\n"}),
+    Row("self-not-changed", ("self_after",), "a method that leaves its instance as it was (Words.add returns self, unchanged)",
+        port={"Words.add": "    def add(mut self, word: String) raises:\n        pass\n"}),
     Row("always-raise", ("outcome",), "raises for every input",
         port={n: f"def {sig}:\n    raise Error(\"ValueError: always\")\n" for n, sig in SIGNATURES.items()}),
     Row("wrong-exception", ("exception-type",), "raises another exception class",
@@ -362,7 +366,31 @@ def _link_helper(work: Path) -> None:
     (work / "port" / "helpers").symlink_to(work / "outside")
 
 
+def _shim_returns_copy(work: Path) -> None:
+    # The shim hands back a copy of the instance where the original returns `self` itself; its
+    # hash in build.json updated, so only regenerating the shim can tell.
+    _rewrite(_shim(work), "        _mojo_anything_rt.call(self._mojo_anything_obj.add, _mojo_anything_rt.unwrap(word))\n        return self\n",
+             "        _mojo_anything_rt.call(self._mojo_anything_obj.add, _mojo_anything_rt.unwrap(word))\n"
+             "        return type(self)._from_state(self._state())\n")
+    digest = hashlib.sha256(_shim(work).read_bytes()).hexdigest()
+    _build_info(work, lambda info: info["sources"].update({_shim(work).name: digest}))
+
+
+def _class_default_changed(work: Path) -> None:
+    # bridge.json says Words() starts with "x", and the port is built again from it: the shim
+    # then disagrees with the original, which bridge.check sees by describing the original again.
+    path = work / "port" / bridge.BRIDGE_FILE
+    spec = json.loads(path.read_text())
+    spec["classes"]["Words"]["init"]["params"][0]["default"] = "'x'"
+    path.write_text(json.dumps(spec, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    bridge.build(work / "port")
+
+
 TAMPER_ROWS = [
+    Row("shim-returns-copy", ("build-generated",), "the shim edited to return a copy of the instance where the original returns self",
+        base="correct", setup=_shim_returns_copy, remove=("build-generated", "value")),
+    Row("class-default-changed", ("build-class-signatures",), "bridge.json's class edited (a default) and the port built again from it",
+        base="correct", setup=_class_default_changed, remove=("build-class-signatures", "self_after")),
     Row("edited-recording", ("recording-hash",), "a recorded answer edited to match the wrong port",
         base="off-by-one", setup=_edit_case),
     Row("loosened-tolerance", ("recording-hash",), "a float tolerance raised after recording, hiding a wrong float",
@@ -548,7 +576,15 @@ def port_source(row: Row, work: Path) -> str:
         if name.startswith("+"):  # a function correct.mojo does not have
             text = text.rstrip("\n") + "\n\n\n" + definition
             continue
-        match = re.search(rf"^def {name}\(.*?(?=^def |\Z)", text, re.S | re.M)
+        if "." in name:  # a method of a struct: Class.method, up to the struct's next member
+            cls, _, method = name.partition(".")
+            start = re.search(rf"^struct {cls}\b", text, re.M)
+            match = start and re.compile(rf"^    def {method}\(.*?(?=^    def |^    # |^\S|\Z)", re.S | re.M).search(text, start.end())
+            if not match:
+                raise ValueError(f"row {row.name}: correct.mojo has no method {name}")
+            text = text[: match.start()] + definition + "\n" + text[match.end():]
+            continue
+        match = re.search(rf"^def {name}\(.*?(?=^def |^struct |^# Generated|\Z)", text, re.S | re.M)
         if not match:
             raise ValueError(f"row {row.name}: correct.mojo has no function {name}")
         text = text[: match.start()] + definition + "\n\n" + text[match.end():]

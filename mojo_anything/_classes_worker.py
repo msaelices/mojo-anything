@@ -10,6 +10,7 @@ rebuilt from the recorded state (`rerun`): it must do the same, so the fields ar
 
 from __future__ import annotations
 
+import json
 import contextlib
 import inspect
 import io
@@ -311,6 +312,9 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     except BaseException as e:  # noqa: BLE001 - SystemExit and KeyboardInterrupt are behavior too, as for functions
         line["err"] = {"type": exception_type_name(e), "message": str(e)}
     else:
+        given = [v for v in _instances(classes, [*args, *kwargs.values()]) if v is not obj]
+        if any(v is g for v in _instances(classes, [result]) for g in given):
+            raise NotRecordable(f"{fn} returns an instance it was given, itself: a port gets a copy of it, so the caller would hold another object")
         try:
             line["ok"] = encode_value(classes.to_value(result, me=obj))
         except UnencodableValue as e:
@@ -321,6 +325,9 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
         line["kwargs_after"] = {k: encode_value(classes.to_value(v)) for k, v in kwargs.items()}
     except UnencodableValue as e:
         raise NotRecordable(f"{fn} left an argument record cannot hold: {e}") from None
+    for before_v, after_v in zip([*enc_args, *enc_kwargs.values()], [*line["args_after"], *line["kwargs_after"].values()]):
+        if "$obj" in json.dumps(before_v) and before_v != after_v:
+            raise NotRecordable(f"{fn} changes an instance passed to it: a port gets a copy of it, so the change would not reach the caller")
     if obj is not None:  # a method: the state after, also when it raised
         line["self_after"] = {k: encode_value(v) for k, v in classes.state(obj).items()}
     elif "err" not in line:  # a constructor that returned
@@ -330,6 +337,19 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     line["_opened"] = sorted(opened.paths)
     line["_absent"] = sorted(name for name in opened.imports if name not in sys.modules)
     return line, built
+
+
+def _instances(classes: Classes, values) -> list:
+    """The instances of recorded classes in `values`, at any depth."""
+    out = []
+    for v in values:
+        if type(v) in classes.fields:
+            out.append(v)
+        elif isinstance(v, (list, tuple, set, frozenset)):
+            out += _instances(classes, v)
+        elif isinstance(v, dict):
+            out += _instances(classes, [*v.keys(), *v.values()])
+    return out
 
 
 class _NoOpened:

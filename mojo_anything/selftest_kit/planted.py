@@ -43,3 +43,20 @@ def safe_div(a: float, b: float) -> float:
 
 def shout(s: str) -> str:
     return s.upper() + _END
+
+
+class Words:
+    """Words joined by spaces: a field changed in place, a method returning self, equality."""
+
+    def __init__(self, first: str = ""):
+        self.text: str = first
+
+    def add(self, word: str) -> "Words":
+        self.text = self.text + " " + word if self.text else word
+        return self
+
+    def loud(self) -> str:
+        return self.text.upper()
+
+    def __eq__(self, other: "Words") -> bool:
+        return self.text == other.text

@@ -484,7 +484,7 @@ def test_a_class_gets_a_struct_stub_with_its_fields_and_the_from_state_initializ
     assert "struct FromState(" in port and "struct Counter(Copyable, Movable, Writable):" in port
     assert "    var name: String\n    var count: Int\n" in port
     assert "def __init__(out self, *, from_state: FromState, var name: String, var count: Int):" in port
-    assert "def add(mut self, n: Int) raises:  # returns the instance itself" in port
+    assert "    # Returns the instance itself: the bindings hand back the same Python object.\n    def add(mut self, n: Int) raises:" in port
     spec = json.loads((tmp_path / "bridge.json").read_text())
     assert spec["classes"]["Counter"]["fields"] == [["name", "String"], ["count", "Int"]]
 
@@ -496,7 +496,8 @@ def test_refresh_refuses_a_struct_whose_fields_or_initializer_do_not_match(tmp_p
     port.write_text(text.replace("    var name: String\n    var count: Int\n", "    var count: Int\n    var name: String\n"))
     with pytest.raises(bridge.BridgeFailed, match="keep the same names, in the same order"):
         bridge.refresh(tmp_path)
-    port.write_text(text.replace("        self.count = count^\n", "        self.count = 0\n"))
+    assert "        self.count = count\n" in text
+    port.write_text(text.replace("        self.count = count\n", "        self.count = 0\n"))
     with pytest.raises(bridge.BridgeFailed, match="from-state initializer must be exactly"):
         bridge.refresh(tmp_path)
 
@@ -535,18 +536,20 @@ def test_a_unit_with_an_exception_class_still_bridges_its_functions(tmp_path):
 
 
 @pytest.mark.parametrize("tamper", [
-    lambda t: t.replace("        self.count = count^\n", "        self.count = count^\n        self.count = 42\n"),
+    lambda t: t.replace("        self.count = count\n", "        self.count = count\n        self.count = 42\n"),
     lambda t: t.replace("        self.name = name^\n", "        self.name = name^ + \"x\"\n"),
-    lambda t: t.replace("        self.count = count^\n", "        self.count = 7\n").replace(
+    lambda t: t.replace("        self.count = count\n", "        self.count = 7\n").replace(
         '        raise Error("NotImplementedError: Counter.add is not ported yet")',
-        '        """def __init__(out self, *, from_state: FromState, var name: String, var count: Int):\n        self.count = count^"""'),
+        '        """def __init__(out self, *, from_state: FromState, var name: String, var count: Int):\n        self.count = count"""'),
     lambda t: t.replace("struct FromState(ImplicitlyCopyable, Movable):\n    def __init__(out self):\n        pass\n",
                         "struct FromState(ImplicitlyCopyable, Movable):\n    var n: Int\n\n    def __init__(out self):\n        self.n = 1\n"),
 ])
 def test_the_from_state_initializer_and_its_marker_cannot_be_changed(tmp_path, tamper):
     bridge.new(str(STACK), tmp_path, functions=["Counter"])
     port = tmp_path / "port.mojo"
-    port.write_text(tamper(port.read_text()))
+    tampered = tamper(port.read_text())
+    assert tampered != port.read_text()  # the tamper applies to what bridge writes now
+    port.write_text(tampered)
     with pytest.raises(bridge.BridgeFailed, match="must be exactly"):
         bridge.refresh(tmp_path)
 

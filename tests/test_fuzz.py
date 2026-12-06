@@ -43,7 +43,8 @@ def test_the_correct_port_passes_and_the_seed_is_printed(kit, rec):
     _known_i64(rec)
     result = fuzz.fuzz(rec, kit / "ports" / "correct", str(kit / "unit" / "planted.py"), seed=SEED, examples=60)
     assert result.passed, result.text()
-    assert all(n > 0 for n in result.compared.values()) and set(result.compared) == {"add", "greet", "scale", "safe_div", "shout"}
+    assert all(n > 0 for n in result.compared.values()) and set(result.compared) == {
+        "add", "greet", "scale", "safe_div", "shout", "Words.__init__", "Words.add", "Words.loud", "Words.__eq__"}
     assert result.text().startswith(f"fuzz: seed {SEED},")
 
 
@@ -126,6 +127,7 @@ def test_a_failed_append_leaves_the_recording_as_it_was(kit, rec, monkeypatch):
 
 def test_comparing_nothing_is_a_failure(kit, rec, monkeypatch):
     monkeypatch.setattr(fuzz, "_fuzz_function", lambda fn, *a, result, **k: (result.compared.setdefault(fn, 0), None)[1])
+    monkeypatch.setattr(fuzz, "_fuzz_classes", lambda *a, **k: [])
     with pytest.raises(fuzz.FuzzFailed, match="no input was compared"):
         fuzz.fuzz(rec, kit / "ports" / "correct", str(kit / "unit" / "planted.py"), seed=SEED, examples=5)
 

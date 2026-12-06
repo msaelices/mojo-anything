@@ -745,3 +745,22 @@ def test_a_method_changing_another_instance_is_refused(tmp_path):
     report = analyze.analyze_unit(str(unit), ["Mut"], matrix=MATRIX)
     found = [(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks"]
     assert (7, "attribute x") in found and (10, "field items") in found, found
+
+
+def test_fields_from_arithmetic_on_scalar_fields_or_annotated_are_scalar(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Ring:
+            def __init__(self, n: int):
+                self.n = n
+                self.rear = 0
+                self.label: str = ""
+
+            def step(self):
+                self.rear = (self.rear + 1) % self.n
+
+            def name(self, word: str):
+                self.label = self.label + " " + word if self.label else word
+        """))
+    report = analyze.analyze_unit(str(unit), ["Ring"], matrix=MATRIX)
+    assert not [f for f in report["findings"] if f["kind"] == "blocks"], report["findings"]

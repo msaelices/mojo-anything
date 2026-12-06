@@ -312,6 +312,28 @@ def _fingerprint_of(original: Original) -> dict:
     return answer
 
 
+def _sequence_problem(seq: dict, classes: set[str]) -> str | None:
+    """Why a sequence from --inputs cannot be run: it must reach every state by calls. An instance
+    argument is a constructor call (`{"$new": [Class, args, kwargs]}`) of a class being recorded,
+    never a state (`$obj`) or `$self`."""
+    def walk(value):
+        if isinstance(value, dict):
+            if "$obj" in value or "$self" in value:
+                return "an instance is given as a state ($obj, $self): give it as a constructor call, {\"$new\": [Class, args, kwargs]}"
+            if "$new" in value:
+                new = value["$new"]
+                if not (type(new) is list and len(new) == 3 and type(new[0]) is str and type(new[1]) is list and type(new[2]) is dict):
+                    return '$new is [Class, args, kwargs]'
+                if new[0] not in classes:
+                    return f"$new names {new[0]!r}, which is not a class being recorded"
+                return walk(new[1]) or walk(new[2])
+            return next((p for p in map(walk, value.values()) if p), None)
+        if isinstance(value, list):
+            return next((p for p in map(walk, value) if p), None)
+        return None
+    return walk([seq["init"], [step[1:] for step in seq["steps"]]])
+
+
 def call_original(original: Original, fn: str, args: list, kwargs: dict, self_: dict | None, registered: set) -> tuple[str, Any]:
     """One recorded call again on the original: a function, a constructor, or a method on an
     instance rebuilt from its recorded state (docs/classes.md). (status, line); a line record
@@ -320,9 +342,11 @@ def call_original(original: Original, fn: str, args: list, kwargs: dict, self_: 
     if "." not in fn:
         return original.request(("call", fn, args, kwargs))
     cls, _, method = fn.partition(".")
-    if cls not in registered:
-        original.request(("register_classes", [cls]))
-        registered.add(cls)
+    # The called class, and every class whose instances the call is given (by its qualified name).
+    wanted = {cls} | {q.rpartition(".")[2] for q in re.findall(r'"\$obj": \["([^"]+)"', json.dumps([args, kwargs]))}
+    if wanted - registered:
+        original.request(("register_classes", sorted(wanted - registered)))
+        registered |= wanted
     if method == "__init__":
         status, answer = original.request(("run_seq", {"cls": cls, "init": [args, kwargs], "steps": []}))
         key = "lines"
@@ -515,9 +539,15 @@ def record(
             fingerprint = _fingerprint_of(planner)
             planner.close()
             report.skipped = dict(plan["skipped"]) | dict(class_plan["skipped"])
+            if count == 0:  # only the given calls, as for functions
+                for planned_class in class_plan["classes"].values():
+                    planned_class["sequences"] = []
             for seq in sequences_in:
                 if seq["cls"] not in class_plan["classes"]:
                     raise RecordFailed(f"{inputs}: {seq['cls']} {class_plan['skipped'].get(seq['cls'], 'is not a class of the unit being recorded')}")
+                problem = _sequence_problem(seq, set(class_plan["classes"]))
+                if problem:
+                    raise RecordFailed(f"{inputs}: a sequence on {seq['cls']}: {problem}")
                 class_plan["classes"][seq["cls"]]["sequences"].append({**seq, "src": "inputs"})
             if plan["input_problems"]:
                 raise RecordFailed(f"{inputs}: " + "; ".join(plan["input_problems"]))

@@ -185,4 +185,6 @@ def _returns_self(fn) -> bool:
     returns = [n for n in ast.walk(node) if isinstance(n, ast.Return)]
     # ... and control cannot fall off the end (which would return None).
     ends = bool(node.body) and isinstance(node.body[-1], (ast.Return, ast.Raise))
-    return bool(returns) and ends and all(isinstance(r.value, ast.Name) and r.value.id == selfname for r in returns)
+    # ... and `self` is never bound to something else (`self = Other(...)`, a loop, a walrus).
+    rebound = any(isinstance(n, ast.Name) and n.id == selfname and isinstance(n.ctx, (ast.Store, ast.Del)) for n in ast.walk(node))
+    return bool(returns) and ends and not rebound and all(isinstance(r.value, ast.Name) and r.value.id == selfname for r in returns)

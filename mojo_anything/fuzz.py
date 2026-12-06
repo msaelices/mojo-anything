@@ -32,7 +32,7 @@ from mojo_anything import generate
 from mojo_anything.cases import (Case, RecordingError, UnencodableValue, _call_key, append_fuzz_cases, decode_value, encode_value,
                                  finish_interrupted_append)
 from mojo_anything.diff import (KNOWN_DIFFS_FILE, DiffFailed, Port, _accepted_by, _call_text, compare, denied_paths, preflight,
-                                read_known_diffs, run_on_port)
+                                in_port, read_known_diffs, run_chain, run_on_port)
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed, _comparable, call_original
 
 DEFAULT_EXAMPLES = 100
@@ -163,6 +163,8 @@ class Found:
     def inputs_line(self) -> str:
         if self.sequence is not None:  # a state is reached by calls, never given (docs/classes.md)
             return json.dumps({"seq": self.sequence}, ensure_ascii=False)
+        if self.self_ is not None:
+            return ""  # a recorded state with other arguments: no sequence of calls is known to reach it
         return json.dumps({"fn": self.fn, "args": self.args, "kwargs": self.kwargs}, ensure_ascii=False)
 
 
@@ -224,8 +226,9 @@ class Result:
             if self.undefined.get(fn, 0) > self.compared[fn]:
                 out[-1] += ": the original crashed or timed out on most inputs, so fuzz says little about it"
         for f in self.found:
-            out += ["", f"{f.fn}: {f.channel}", f"  {f.call_text()}", f"    {f.where + ': ' if f.where else ''}{f.how}".rstrip(),
-                    f"  inputs.jsonl: {f.inputs_line()}" + ("  (appended to the recording)" if f.appended else "")]
+            out += ["", f"{f.fn}: {f.channel}", f"  {f.call_text()}", f"    {f.where + ': ' if f.where else ''}{f.how}".rstrip()]
+            if f.inputs_line():
+                out.append(f"  inputs.jsonl: {f.inputs_line()}" + ("  (appended to the recording)" if f.appended else ""))
             if f.not_appended:
                 out.append(f"  not appended: {f.not_appended}")
         for f in self.unstable:
@@ -323,7 +326,7 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
     return None
 
 
-def _fuzz_classes(classes: list[str], original: Original, port: Port, *, seed: int, examples: int, settings: dict, known: list,
+def _fuzz_classes(classes: list[str], spec: dict, original: Original, port: Port, *, seed: int, examples: int, settings: dict, known: list,
                   counter: list[int], result: Result, per_call: float, load_timeout: float) -> list[Found]:
     """Fresh sequences on the original, as record makes them with another seed; each call of each
     sequence on the port, from the state the original was in. Returns the differences, the first
@@ -334,6 +337,11 @@ def _fuzz_classes(classes: list[str], original: Original, port: Port, *, seed: i
         raise FuzzFailed(f"could not plan calls on the classes: {status}: {planned}")
     original.request(("register_classes", classes), load_timeout)
     kinds: set[tuple[str, str]] = set()
+    for name in classes:  # every constructor and method must get compared: "0 compared" fails
+        for fn in [f"{name}.__init__", *(f"{name}.{m}" for m in spec["classes"][name]["methods"])]:
+            result.compared.setdefault(fn, 0)
+            result.undefined.setdefault(fn, 0)
+            result.accepted.setdefault(fn, 0)
     for name in classes:
         if name not in planned["classes"]:
             result.warnings.append(f"{name}: no fresh sequences: {planned['skipped'].get(name, 'not planned')}")
@@ -360,6 +368,26 @@ def _fuzz_classes(classes: list[str], original: Original, port: Port, *, seed: i
                     continue
                 kinds.add((fn, _kind_of(diff[0])))
                 found.append(Found(fn, line["args"], line["kwargs"], *diff, expected=line, self_=line.get("self"), sequence=sequence))
+            # The same calls on one port instance, built by the constructor: state the port keeps
+            # outside its fields, or an instance from `_from_state` behaving otherwise, shows here.
+            lines = answer["lines"]
+            if not all(in_port(spec, ln["fn"]) for ln in lines):
+                continue
+            chained = run_chain(port, counter[0] + 1, [[ln["fn"], ln["args"], ln["kwargs"]] for ln in lines], per_call)
+            counter[0] += len(lines)
+            for line, got in zip(lines, chained):
+                diff = compare(line, got, compare_messages=settings["compare_messages"], tolerance=settings["float_tolerance"])
+                if diff is None:
+                    continue
+                case = Case.from_json({k: v for k, v in line.items() if not k.startswith("_")} | {"src": "fuzz"})
+                if _accepted_by(known, case, got):
+                    break  # the rest of the sequence follows from an accepted difference
+                channel = f"on one instance through the sequence: {diff[0]}"
+                if (line["fn"], _kind_of(channel)) not in kinds:
+                    kinds.add((line["fn"], _kind_of(channel)))
+                    found.append(Found(line["fn"], line["args"], line["kwargs"], channel, *diff[1:], expected=line, self_=line.get("self"),
+                                       sequence=sequence))
+                break
     return found
 
 
@@ -489,7 +517,7 @@ def fuzz(
                     result.unstable.append(found)
                     skip_calls.add(_key(found.args, found.kwargs))
         if classes:
-            for found in _fuzz_classes(classes, original, port, seed=seed, examples=examples, settings=rec.settings, known=known,
+            for found in _fuzz_classes(classes, spec, original, port, seed=seed, examples=examples, settings=rec.settings, known=known,
                                        counter=counter, result=result, per_call=per_call, load_timeout=load_timeout):
                 (result.found if confirm_class(target, found, rec.settings, per_call, load_timeout) else result.unstable).append(found)
     except RecordFailed as e:

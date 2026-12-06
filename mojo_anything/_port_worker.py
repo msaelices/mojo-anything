@@ -270,7 +270,7 @@ class ShimClasses:
         return value
 
 
-def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_enc: dict | None = None) -> dict:
+def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_enc: dict | None = None, held: dict | None = None) -> dict:
     """Run one call of the port; describe it like `_worker.call`, plus `seq` and, when the
     bridge or the port refused it, `refused`. Output is captured from file descriptor 1, where
     Mojo's print writes, with Python's own prints in the order they were made."""
@@ -282,7 +282,10 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_en
         args = [classes.from_value(decode_value(a)) for a in args_enc]
         kwargs = {k: classes.from_value(decode_value(v)) for k, v in kwargs_enc.items()}
         if cls_name and method != "__init__":
-            obj = classes.by_name[cls_name]._from_state({k: decode_value(v) for k, v in (self_enc or {}).items()})
+            if held is not None:  # one instance through a whole sequence, built by its constructor
+                obj = held["obj"]
+            else:
+                obj = classes.by_name[cls_name]._from_state({k: decode_value(v) for k, v in (self_enc or {}).items()})
     except (PortCannotTake, PortError) as e:
         return {"seq": seq, "err": {"type": exception_type_name(e), "message": str(e)}, "refused": type(e).__name__,
                 "stdout": "", "args_after": list(args_enc), "kwargs_after": dict(kwargs_enc)}
@@ -336,7 +339,22 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_en
     reached = reached_since(before)
     if reached:
         line["reached_original"] = reached
+    if held is not None and built is not None:
+        held["obj"] = built
     return line
+
+
+def chain(shim, first_seq: int, steps: list) -> list[dict]:
+    """A sequence's calls on one instance, the one its constructor built (steps: [fn, args,
+    kwargs]); stops after a constructor that raised. Hidden state a port keeps, or behavior
+    that differs on an instance `_from_state` built, shows here."""
+    held: dict = {"obj": None}
+    out = []
+    for i, (fn, args, kwargs) in enumerate(steps):
+        if i and held["obj"] is None:
+            break
+        out.append(call(shim, first_seq + i, fn, args, kwargs, None, held))
+    return out
 
 
 def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed: list[str], hidden: list[str],
@@ -396,6 +414,8 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
                 timed = _timing.time_calls(fn, cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops)
                 timed["python_share"] = PythonTime.share(fn, cases, timed["loops"], fresh) if share else None
                 answer = ("ok", timed)
+            elif request[0] == "chain" and loaded is not None:
+                answer = ("ok", chain(loaded, *request[1:]))
             elif request[0] == "call" and loaded is not None:
                 answer = ("ok", call(loaded, *request[1:]))
             else:

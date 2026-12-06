@@ -60,18 +60,21 @@ SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}
 # Ways Mojo code reaches Python, or native code, other than through a declared PythonObject
 # value. A heuristic: it reads the port's source, so `gate` also runs the port where the
 # original cannot be imported (#8, #11).
-# Special methods no ported class may expose by name to its callers in Mojo: they reach the
-# interpreter's internals, or build and call things.
-INTERNAL_DUNDERS = {"__class__", "__dict__", "__getattr__", "__getattribute__", "__setattr__", "__delattr__", "__globals__",
-                    "__subclasses__", "__init__", "__new__", "__call__", "__import__", "__builtins__", "__code__", "__reduce__",
-                    "__reduce_ex__", "__init_subclass__", "__class_getitem__", "__get__", "__set__", "__del__"}
+# The special methods of a ported class its Mojo code may call by name (`s.__len__()`): operators,
+# comparisons, conversions. Never one that walks to the interpreter (an allowlist).
+PORTED_SPECIAL = {f"__{n}__" for n in ("eq", "ne", "lt", "le", "gt", "ge", "len", "bool", "contains", "hash", "repr", "str", "neg", "pos",
+                                        "abs", "invert", "index", "int", "float")} | {
+    f"__{p}{op}__" for op in ("add", "sub", "mul", "truediv", "floordiv", "mod", "pow", "matmul", "lshift", "rshift", "and", "or", "xor")
+    for p in ("", "r", "i")}
 PYTHON_CALLS = re.compile(
     r"\bPython\s*\.\s*\w+|\bcpython\b|\bCPython\b|\bexternal_call\b|\b(?:Owned)?DLHandle\b"
     r"|\bimport\s+std\.python\b|\bfrom\s+std\.python(?:\.\w+)*\s+import\b(?!\s+PythonObject\s*$)"
     r"|\bfrom\s+std\s+import\b.*\bpython\b|\bstd\s*\.\s*python\s*\.\s*Python\b"
     # Native ways out: starting programs, loading libraries, foreign functions.
     r"|\bstd\s*\.\s*subprocess\b|\bfrom\s+std\s+import\b.*\bsubprocess\b|\bstd\s*\.\s*sys\s*\.\s*ffi\b"
-    r"|\bfrom\s+std\s+import\b.*\bffi\b|\b(?:popen|execv|execvp|execve|fork|system)\s*\("
+    r"|\bfrom\s+std\s+import\b.*\bffi\b|\bstd\s*\.\s*ffi\b|\b(?:popen|execv|execvp|execve|fork|system)\s*\("
+    # State outside the port's values: process-wide globals and the environment.
+    r"|\b(?:setenv|getenv|unsetenv)\s*\(|\b_Global\b"
     # Reading files: data the port reads at run time is read by no check (a table of answers).
     r"|(?<![\w.])open\s*\(|\bFileHandle\b|\bstd\s*\.\s*(?:fs|pathlib|builtin\s*\.\s*file)\b|\bfrom\s+std\s+import\b.*\b(?:fs|pathlib)\b"
     # Any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...): the walks from a
@@ -680,7 +683,7 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
         bridged = set(spec.get("functions", {}))
         # A ported class's own special methods may be called by name (`s.__len__()`); never the
         # ones that walk to the interpreter.
-        own_special = {m for info in spec.get("classes", {}).values() for m in info["methods"] if m.startswith("__")} - INTERNAL_DUNDERS
+        own_special = {m for info in spec.get("classes", {}).values() for m in info["methods"]} & PORTED_SPECIAL
     except (OSError, ValueError, AttributeError, TypeError, KeyError):
         bridged, own_special = set(), set()
     try:
@@ -789,10 +792,17 @@ def check(out: Path, target: str | None = None, *, load_timeout: float = 60.0) -
         return f"{BUILD_FILE} does not list the port's calls into Python as they are; run bridge build"
     if target is not None:
         spec = json.loads((out / BRIDGE_FILE).read_text("utf-8"))
-        answer = describe_unit(target, sorted(spec["functions"]), load_timeout)
+        classes = spec.get("classes", {})
+        answer = describe_unit(target, sorted([*spec["functions"], *classes]), load_timeout)
         if answer["functions"] != spec["functions"]:
             differ = sorted(n for n in set(answer["functions"]) | set(spec["functions"]) if answer["functions"].get(n) != spec["functions"].get(n))
             return f"{BRIDGE_FILE} no longer describes {target} ({', '.join(differ)}): run bridge new again (port.mojo is kept)"
+        # Its classes too: fields, constructor, methods, constants, which return self (the shim and
+        # the bindings are made from them).
+        now = {name: info for name, info in answer.get("classes", {}).items() if name in classes}
+        if json.loads(json.dumps(now)) != classes:
+            differ = sorted(n for n in classes if json.loads(json.dumps(now.get(n))) != classes[n])
+            return f"{BRIDGE_FILE} no longer describes the classes of {target} ({', '.join(differ)}): run bridge new again (port.mojo is kept)"
     return None
 
 
@@ -819,7 +829,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "new":
             result = new(args.target, args.out, functions=args.functions, load_timeout=args.load_timeout)
-            classes = f" and {len(result['classes'])} classes ({', '.join(result['classes'])})" if result["classes"] else ""
+            n = len(result["classes"])
+            classes = f" and {n} class{'es' if n != 1 else ''} ({', '.join(result['classes'])})" if n else ""
             print(f"Bridged {len(result['functions'])} functions{classes} into {args.out}: {', '.join(result['functions'])}")
             print(f"analyze: {result['verdict']} ({command('analyze')} {args.target} for the details)")
             if result["kept_port"]:

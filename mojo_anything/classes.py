@@ -323,7 +323,16 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
     seen: dict[str, set[str]] = {}
     assignments = [(name, stmt, attr, value) for name, fn in methods.items() if name in selfnames
                    for stmt, attr, value in _field_values(fn, selfnames[name])]
-    for _ in range(2):  # a container field may be built from another: settle in two passes
+    # A field annotated with an immutable type (`self.text: str = ...`) holds such a value
+    # whatever expression gives it: record checks that in every state.
+    annotated = {n.target.attr for name, fn in methods.items() if name in selfnames for n in ast.walk(fn)
+                 if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Attribute) and isinstance(n.target.value, ast.Name)
+                 and n.target.value.id == selfnames[name] and _hint_is_immutable(n.annotation)}
+    # Settle by passes: a container field may be built from another, and a scalar field from
+    # arithmetic on scalar fields (`self.rear = (self.rear + 1) % self.n`). Scalars start as every
+    # field and only shrink, so the passes end.
+    scalars = {attr for _, _, attr, _ in assignments} | annotated
+    for _ in range(len(assignments) + 2):
         containers = {f for f, k in seen.items() if "container" in k}
         seen = {}
         for name, stmt, attr, value in assignments:
@@ -335,9 +344,11 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
             elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in unit_classes \
                     or isinstance(value, ast.Name) and value.id in params and _hint_names(params[value.id]) & unit_classes:
                 kind = "instance"
+            elif attr in annotated:
+                kind = "scalar"
             elif _fresh_container(value, selfname, containers):
                 kind = "container"
-            elif _immutable_value(value, params):
+            elif _immutable_value(value, params, selfname=selfname, scalars=scalars):
                 kind = "scalar"
             elif isinstance(value, ast.Name) and value.id in params and (params[value.id] is None or _hint_names(params[value.id]) <= {"Any"}):
                 kind = "untyped"
@@ -346,6 +357,10 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
             else:
                 kind = "unknown"
             seen.setdefault(attr, set()).add(kind)
+        settled = {f for f, k in seen.items() if k == {"scalar"}} | annotated
+        if settled == scalars and _ > 0:
+            break
+        scalars = settled
     for name, stmt, attr, value in assignments:
         kinds = seen.get(attr, set())
         if value is None or not kinds:
@@ -357,7 +372,7 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
             plan.block(stmt, what, f"keeps the caller's `{value.id}` itself: the caller could change it later; store a copy (`list({value.id})`)")
         elif value == "unpacked":
             plan.block(stmt, what, "assigned by unpacking or `:=`: assign each field on its own, so its value can be judged")
-        elif "unknown" in kinds and isinstance(value, ast.expr) and not (_fresh_container(value, selfnames[name], set()) or _immutable_value(value, _params(methods[name]))):
+        elif "unknown" in kinds and attr not in annotated and isinstance(value, ast.expr) and not (_fresh_container(value, selfnames[name], set()) or _immutable_value(value, _params(methods[name]), selfname=selfnames[name], scalars=scalars)):
             plan.block(stmt, what, f"`{ast.unparse(value)}` may be shared with a caller or another object: build the field here (a literal, `list(...)`), or annotate an immutable type")
         elif "container" in kinds and kinds - {"container"}:
             plan.block(stmt, what, "holds a container the class builds and, elsewhere, another value: a field has one kind")
@@ -592,26 +607,30 @@ def _hint_names(hint: ast.expr | None) -> set[str]:
 MUTABLE_HINTS = {"list", "dict", "set", "List", "Dict", "Set", "bytearray", "deque", "defaultdict", "Counter"}
 
 
-def _immutable_value(value: ast.expr, params: dict, operand: bool = False) -> bool:
+def _immutable_value(value: ast.expr, params: dict, operand: bool = False, selfname: str | None = None, scalars=frozenset()) -> bool:
     """Whether a value assigned to a field cannot be changed in place. Unknown means mutable,
     except a parameter used inside arithmetic (`a + b`), taken as a number or a string unless
-    its hint says otherwise."""
+    its hint says otherwise. `scalars`: the fields of `selfname` known to hold immutable values
+    (`self.rear + 1`)."""
+    rec = lambda v, op=operand: _immutable_value(v, params, op, selfname, scalars)  # noqa: E731
     if isinstance(value, (ast.Constant, ast.JoinedStr, ast.Compare)):
         return True
     if isinstance(value, ast.Tuple):
-        return all(_immutable_value(e, params) for e in value.elts)
+        return all(rec(e, False) for e in value.elts)
     if isinstance(value, ast.BinOp):  # `self.items + [x]` is a new list: as mutable as any
-        return _immutable_value(value.left, params, True) and _immutable_value(value.right, params, True)
+        return rec(value.left, True) and rec(value.right, True)
     if isinstance(value, ast.UnaryOp):
-        return _immutable_value(value.operand, params, True)
+        return rec(value.operand, True)
     if isinstance(value, ast.BoolOp):
-        return all(_immutable_value(v, params, operand) for v in value.values)
+        return all(rec(v) for v in value.values)
     if isinstance(value, ast.IfExp):
-        return _immutable_value(value.body, params, operand) and _immutable_value(value.orelse, params, operand)
+        return rec(value.body) and rec(value.orelse)
     if isinstance(value, ast.Name):
         if value.id in params and params[value.id] is not None:
             return _hint_is_immutable(params[value.id]) or (operand and not (_hint_names(params[value.id]) & MUTABLE_HINTS))
         return operand
+    if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id == selfname:
+        return value.attr in scalars
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
         return value.func.id in IMMUTABLE_CALLS
     return False

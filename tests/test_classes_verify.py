@@ -66,3 +66,45 @@ def test_gate_refuses_a_python_object_field(tmp_path):
     assert loose_fields(tmp_path) == ["Stack.items"]
     shutil.copy(CLASSES / "stack_port.mojo", tmp_path / "port.mojo")
     assert loose_fields(tmp_path) == []
+
+
+def test_record_refuses_methods_no_port_can_match(tmp_path):
+    unit = tmp_path / "acc.py"
+    unit.write_text(
+        "class Acc:\n"
+        "    def __init__(self, n: int):\n        self.n = n\n\n"
+        "    def bigger(self, other: \"Acc\") -> \"Acc\":\n"
+        "        return other if other.n > self.n else Acc(self.n)\n\n"
+        "    def take(self, other: \"Acc\"):\n        o = other\n        o.n = 0\n")
+    with pytest.raises(record.RecordFailed, match="returns an instance it was given|changes an instance passed to it"):
+        record.record(str(unit), tmp_path / "rec", count=20, seed=1)
+    unit.write_text(unit.read_text().replace("        return other if other.n > self.n else Acc(self.n)\n", "        return Acc(max(self.n, other.n))\n"))
+    with pytest.raises(record.RecordFailed, match="changes an instance passed to it"):  # through an alias: `o = other`
+        record.record(str(unit), tmp_path / "rec", count=20, seed=1)
+
+
+def test_bridge_check_refuses_a_bridge_json_whose_classes_no_longer_describe_the_original(tmp_path):
+    bridge.new(str(CLASSES / "stack.py"), tmp_path, functions=["Counter"])
+    spec_path = tmp_path / "bridge.json"
+    spec = json.loads(spec_path.read_text())
+    spec["classes"]["Counter"]["constants"]["LIMIT"] = "5"
+    spec_path.write_text(json.dumps(spec, indent=2, sort_keys=True) + "\n")
+    shutil.copy(CLASSES / "counter_port.mojo", tmp_path / "port.mojo")
+    bridge.build(tmp_path)
+    assert "no longer describes the classes" in bridge.check(tmp_path, str(CLASSES / "stack.py"))
+
+
+def test_a_counter_with_int_fields_builds_without_warnings(tmp_path):
+    bridge.new(str(CLASSES / "stack.py"), tmp_path, functions=["Counter"])
+    shutil.copy(CLASSES / "counter_port.mojo", tmp_path / "port.mojo")
+    info = bridge.build(tmp_path)
+    from mojo_anything.gate import fresh_build_warnings
+
+    assert fresh_build_warnings(tmp_path) == [], info
+
+
+def test_fuzz_never_passes_a_method_it_did_not_compare(stack):
+    root, target = stack
+    few = fuzz(root / "rec", root / "wrong", target, seed=2, examples=1)
+    assert not few.passed
+    assert few.found or few.not_compared

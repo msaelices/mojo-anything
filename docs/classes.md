@@ -108,8 +108,9 @@ several calls reach (a `pop` on a non-empty stack).
 - **Where states come from.** Generated cases build an instance from generated constructor
   arguments, then run a random sequence of method calls on it, each call a case. `--from-tests`
   records the calls the tests make, the state snapshotted before each. `--inputs` gives call
-  sequences (`{"seq": [{"fn": "Stack.__init__", ...}, {"fn": "Stack.push", ...}]}`), never a bare
-  `self`: every recorded state is one the constructor and the methods reach, so no case asks the
+  sequences (`{"seq": {"cls": "Stack", "init": [args, kwargs], "steps": [["push", [1], {}]]}}`,
+  an instance argument as a constructor call `{"$new": [Class, args, kwargs]}`), never a bare
+  `self` or `$obj`: every recorded state is one the constructor and the methods reach, so no case asks the
   port to accept a state the original could not be in.
 - **Values a field may hold, checked in every state.** analyze judges fields by their source; what
   source cannot show, record checks on every state it sees (`self` and `self_after` of each call,
@@ -130,9 +131,15 @@ several calls reach (a `pop` on a non-empty stack).
 
 `diff`, `fuzz` and `gate` build the port's instance from `self` (`_from_state`), call the method,
 and compare the outcome, `stdout`, the arguments after the call and `self_after` (`_state()`), by
-the same rules as values. If `_from_state` refuses a recorded state, the recording is at fault and
-record refuses it, so it never counts against the port. The held-out draw runs fresh sequences,
-as record does.
+the same rules as values. A state `_from_state` refuses is the port's refusal, as for an argument
+its types cannot hold (an int beyond 64 bits in a field, say): known-diffs' `int-beyond-i64` sees
+the state's values too. The held-out draw runs fresh sequences, as record does, and replays each
+on one port instance built by its constructor, so state a port keeps outside its fields, or an
+instance from `_from_state` behaving otherwise, shows.
+
+Two kinds of method no port can match are refused by record, with the reason: one that changes
+an instance it was given, and one that returns an instance it was given, itself (the bindings
+hand the port a copy of an instance argument, so the caller would see neither).
 
 ## Identity
 
