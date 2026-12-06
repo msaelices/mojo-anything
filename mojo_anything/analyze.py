@@ -330,6 +330,10 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
         found.append("del")
     elif isinstance(node, ast.For) and node.orelse:
         found.append("for-else")
+    elif isinstance(node, ast.MatchMapping):
+        found.append("match-mapping")
+    elif isinstance(node, ast.MatchClass) and node.patterns:
+        found.append("match-class-positional")
     elif isinstance(node, ast.ClassDef):
         bases = {b.id if isinstance(b, ast.Name) else b.attr if isinstance(b, ast.Attribute) else "" for b in node.bases} - {"object"}
         if bases & EXCEPTION_BASES:

@@ -138,6 +138,26 @@ def test_custom_exceptions_and_enums_are_traps_not_hierarchies(tmp_path):
     assert "custom-exceptions" in found and "enums" in found and "inheritance" not in found, report["findings"]
 
 
+def test_match_patterns_mojo_refuses_are_found(tmp_path):
+    report = _judge(tmp_path, '''
+        def f(x):
+            match x:
+                case {"a": v}:
+                    return v
+                case Point(0, y):
+                    return y
+                case Point(x=0, y=y) | [y, *_]:
+                    return y
+                case 1 | 2:
+                    return 0
+            return -1
+        ''')
+    found = _found(report, "risk")
+    assert ("unit.py", 4, "match-mapping") in found and ("unit.py", 6, "match-class-positional") in found, found
+    whats = [w for _, _, w in found]
+    assert whats.count("match-class-positional") == 1 and "match" not in whats  # keyword and sequence patterns port as is
+
+
 def test_hinted_types_without_a_mojo_form_cross_as_python(tmp_path):
     report = _judge(tmp_path, '''
         from fractions import Fraction

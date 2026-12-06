@@ -51,7 +51,7 @@
       "id": "inheritance",
       "python": "class inheritance",
       "status": "unsupported",
-      "note": "A struct conforms to traits only; share behavior through a trait and generic functions.",
+      "note": "A struct conforms to traits only; share behavior through a trait and generic functions. A closed hierarchy matched by kind can be a tagged union: `__enum` with a payload per case, read with `match` (exhaustiveness is checked). It is undocumented in 1.2, and the nightly spells it `__union` (payload-less cases stay `__enum`); the tools do not port it yet (issue #85).",
       "fallback": "none",
       "probes": [
         {
@@ -95,6 +95,27 @@
           ],
           "builds": true,
           "stdout": "4.0"
+        },
+        {
+          "code": [
+            "__enum Shape:",
+            "    case Circle(Float64)",
+            "    case Square(Float64)",
+            "",
+            "",
+            "def area(s: Shape) -> Float64:",
+            "    match s:",
+            "        case .Circle(r):",
+            "            return 3.0 * r * r",
+            "        case .Square(a):",
+            "            return a * a",
+            "",
+            "",
+            "def main() raises:",
+            "    print(area(Shape.Square(2.0)), area(Shape.Circle(1.0)))"
+          ],
+          "builds": true,
+          "stdout": "4.0 3.0"
         }
       ]
     },
@@ -1358,7 +1379,7 @@
       "id": "match",
       "python": "`match`",
       "status": "supported",
-      "note": "Literal cases probed; structural patterns not checked.",
+      "note": "Literals, `|`, guards (`case n if n > 2`), `as`, captures and `_`; sequence patterns (`case [a, *rest]`) on a `List` or a tuple, not on a `String`; keyword struct patterns (`case Point(x=0, y=y)`); `.Some(v)` and `.None` on an `Optional`. No case matching does nothing, as in Python. A name a case binds lives only in that case: using it after the `match` is refused. Mapping and positional class patterns have their own entries.",
       "probes": [
         {
           "code": [
@@ -1372,6 +1393,130 @@
           ],
           "builds": true,
           "stdout": "one"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 4",
+            "    match x:",
+            "        case 1 | 2:",
+            "            print(\"small\")",
+            "        case (3 | 4) as n if n > 3:",
+            "            print(\"got\", n)",
+            "        case _:",
+            "            print(\"other\")",
+            "    match x:",
+            "        case 9:",
+            "            print(\"nine\")",
+            "    print(\"after\")"
+          ],
+          "builds": true,
+          "stdout": "got 4\nafter"
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Point(Copyable):",
+            "    var x: Int",
+            "    var y: Int",
+            "",
+            "",
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    match xs:",
+            "        case [a, b]:",
+            "            print(\"two\", a, b)",
+            "        case [a, *rest]:",
+            "            print(a, len(rest))",
+            "        case _:",
+            "            print(\"other\")",
+            "    match Point(0, 5):",
+            "        case Point(x=0, y=y):",
+            "            print(\"on the y axis at\", y)",
+            "        case _:",
+            "            print(\"elsewhere\")",
+            "    var o: Optional[Int] = 4",
+            "    match o:",
+            "        case .Some(v):",
+            "            print(\"some\", v)",
+            "        case .None:",
+            "            print(\"none\")"
+          ],
+          "builds": true,
+          "stdout": "1 2\non the y axis at 5\nsome 4"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 5",
+            "    match x:",
+            "        case n:",
+            "            pass",
+            "    print(n)"
+          ],
+          "builds": false,
+          "error": "use of unknown declaration 'n'",
+          "line": 6
+        }
+      ]
+    },
+    {
+      "id": "match-mapping",
+      "python": "mapping patterns in `match` (`case {\"a\": v}`)",
+      "status": "unsupported",
+      "note": "Refused (\"is not a valid match pattern\"): test the keys with `in` and read the values.",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var d: Dict[String, Int] = {\"a\": 1}",
+            "    match d:",
+            "        case {\"a\": v}:",
+            "            print(v)",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": false,
+          "error": "is not a valid match pattern",
+          "line": 4
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var d: Dict[String, Int] = {\"a\": 1}",
+            "    if \"a\" in d:",
+            "        print(d[\"a\"])"
+          ],
+          "builds": true,
+          "stdout": "1"
+        }
+      ]
+    },
+    {
+      "id": "match-class-positional",
+      "python": "class patterns with positional arguments in `match` (`case Point(0, y)`, `case int(n)`)",
+      "status": "trap",
+      "note": "Refused (\"struct patterns do not support positional or unpacked arguments\"): name the fields that `__match_args__` gives (`case Point(x=0, y=y)`). A type check like `case int(n)` has no form: a Mojo value has one type, so the case is the type's own branch.",
+      "probes": [
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Point(Copyable):",
+            "    var x: Int",
+            "    var y: Int",
+            "",
+            "",
+            "def main() raises:",
+            "    match Point(0, 5):",
+            "        case Point(0, y):",
+            "            print(y)",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": false,
+          "error": "struct patterns do not support positional or unpacked arguments",
+          "line": 9
         }
       ]
     },
