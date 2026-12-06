@@ -508,6 +508,13 @@ PASSED = re.compile(r"^\s*PASS\s*\[[^\]]*\]\s*(\w+)\s*$", re.M | re.I)  # "PASS"
 FAILED = re.compile(r"^\s*FAIL\s*\[[^\]]*\]\s*(\w+)\s*$", re.M | re.I)
 
 
+def _test_env() -> dict[str, str]:
+    """The environment for a port's own tests: mojo_anything importable, as from the shim, so a port
+    using bridge_runtime.python_call runs the same in its tests (docs/bridge.md)."""
+    root = str(Path(__file__).resolve().parent.parent)
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH")]))}
+
+
 def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT) -> dict:
     """Run every `test_*.mojo` in the port folder, not trusting its own `main`: each runs from a
     scratch copy where its `main` is replaced by TestSuite's discover-and-run. Each must report
@@ -533,7 +540,7 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
             runnable.write_text("from std.testing import TestSuite\n" + body + GATE_MAIN.format(nonce=nonce))
             try:
                 run = subprocess.run([mojo, "run", *bridge.FP_MODE, "-I", str(copy_dir), str(runnable)], capture_output=True, text=True,
-                                     stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir)
+                                     stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir, env=_test_env())
             except subprocess.TimeoutExpired:
                 total["failures"].append(f"{path.name}: took longer than {timeout}s")
                 continue

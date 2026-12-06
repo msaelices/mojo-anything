@@ -180,14 +180,16 @@ class PythonTime:
             return
         cls.entry = bridge_runtime.call.__code__
         harness = os.path.dirname(bridge_runtime.__file__) + os.sep
+        kept = bridge_runtime.python_call.__code__  # the port's Python code, run through the harness
 
         def start(code, offset):
             if cls.depth:
                 cls.depth += 1
                 return
             caller = sys._getframe(1).f_back
-            # The harness's own helpers, which the generated bindings call, are not the port's.
-            if caller is not None and caller.f_code is cls.entry and not code.co_filename.startswith(harness):
+            # The harness's own helpers, which the generated bindings call, are not the port's;
+            # python_call is, with all it calls (a builtin like operator.getitem included).
+            if caller is not None and caller.f_code is cls.entry and (code is kept or not code.co_filename.startswith(harness)):
                 cls.depth, cls.started = 1, time.perf_counter_ns()
 
         def stop(code, offset, value):

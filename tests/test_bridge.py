@@ -81,7 +81,6 @@ def test_a_python_exception_keeps_its_class_only_through_python_call(ported):
     assert kept.value.args == ("b",)
     with pytest.raises(PortError, match="unsupported operand"):  # x * 2 straight on a PythonObject
         port.anything(None)
-    assert port.lookup({"a": 1}, "a") == 1  # nothing kept from the failed call leaks into the next
 
 
 def test_a_kept_exception_is_raised_only_for_the_same_error():
@@ -100,10 +99,30 @@ def test_a_kept_exception_is_raised_only_for_the_same_error():
             pass
         raise Exception("KeyError: k")
 
+    def port_fails_with_the_same_text():
+        raise Exception("invalid literal for int() with base 10: 'zz'")
+
+    def chained():
+        try:
+            {}["inner"]
+        except KeyError as inner:
+            raise ValueError("outer") from inner
+
+    def port_lets_a_chained_one_through():
+        try:
+            rt.python_call(chained)
+        except ValueError as e:
+            raise Exception(str(e)) from None
+
     with pytest.raises(ValueError, match="invalid literal"):
         rt.call(port_lets_it_through)
     with pytest.raises(KeyError):
         rt.call(port_handles_it_then_fails)
+    with pytest.raises(PortError):  # what an earlier call kept is gone: only this call's own count
+        rt.call(port_fails_with_the_same_text)
+    with pytest.raises(ValueError) as outer:
+        rt.call(port_lets_a_chained_one_through)
+    assert isinstance(outer.value.__cause__, KeyError)  # its own chain, as the original raised it
 
 
 def test_wrong_calls_fail_as_in_the_original(ported):

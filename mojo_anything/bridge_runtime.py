@@ -115,11 +115,12 @@ def call(function, *args):
         return function(*args)
     except Exception as e:  # noqa: BLE001
         kept = getattr(_raised, "exception", None)
-        if kept is not None and str(kept) == str(e):
-            raise kept.with_traceback(None) from None
-        raise exception_for(str(e)) from None
+        if kept is None or str(kept) != str(e):
+            raise exception_for(str(e)) from None
     finally:
         _raised.exception = None  # one the port caught and handled is not kept past the call
+    # Raised outside the except clause, so it keeps its own __cause__ and __context__.
+    raise kept.with_traceback(None)
 
 
 def unwrap(value: Any) -> Any:
