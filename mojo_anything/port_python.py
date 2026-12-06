@@ -6,18 +6,21 @@ is lost. `python_call` keeps the exception, and the shim (`bridge_runtime.call`)
 when the port's error carries the same text.
 """
 
+import itertools as _itertools
 import threading as _threading
 
 _raised = _threading.local()
+_serial = _itertools.count(1)  # next() on it is atomic: two threads never share a number
 
 
-class UnreadableText(Exception):
-    """What `python_call` raises in place of an exception whose text Mojo cannot read whole."""
+class PythonError(Exception):
+    """What `python_call` raises in place of the exception: its text, read once, as Mojo reads it."""
 
 
 def _readable(exception):
     """The exception's text if Mojo reads it whole, else None. Mojo aborts the process on a text
-    `str()` fails to give or that is not valid UTF-8 (a lone surrogate), and stops at a NUL."""
+    `str()` fails to give or that is not valid UTF-8 (a lone surrogate), and the text is cut at a
+    NUL on its way back to Python."""
     try:
         text = str(exception)
         text.encode("utf-8")
@@ -30,11 +33,13 @@ def python_call(function, *args, **kwargs):
     """Call Python code so that an exception it raises reaches the port's caller as itself."""
     try:
         return function(*args, **kwargs)
-    except Exception as e:
+    except BaseException as e:
         text = _readable(e)
         if text is None:
-            text = f"unreadable text of a Python {type(e).__name__}, kept by python_call"
+            # Unique, so two kept exceptions of the same class are never taken for each other.
+            text = f"unreadable text of a Python exception, kept by python_call (#{next(_serial)})"
+        if isinstance(e, Exception):
             _raised.exception, _raised.text = e, text
-            raise UnreadableText(text) from None
-        _raised.exception, _raised.text = e, text
-        raise
+        # Not kept when not an Exception (KeyboardInterrupt, SystemExit): the shim gives PortError.
+        # Mojo reads this text, not str(e) a second time, which could fail where the first did not.
+        raise PythonError(text) from None
