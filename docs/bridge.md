@@ -136,7 +136,7 @@ Let such an error propagate and the shim raises `PortError`. To raise what the o
 call the Python code through `python_call`, which keeps the exception for the shim:
 
 ```mojo
-var rt = Python.import_module("mojo_anything.bridge_runtime")
+var rt = Python.import_module("mojo_anything.port_python")
 var operator = Python.import_module("operator")
 return rt.python_call(operator.getitem, table, key)  # KeyError('b') reaches the caller as is
 ```
@@ -158,7 +158,7 @@ port called back into a shim between the failure and its own error, or when the 
 Each `Python.import_module` the port makes for this is a call into Python that gate requires
 declared (`python-calls.jsonl`), and the declaration covers every `Python.import_module` in the
 file ([gate.md](gate.md#declaring-calls-into-python)). The port's own tests import
-`mojo_anything.bridge_runtime` too: gate runs them with it importable; `mojo run` by hand needs
+`mojo_anything.port_python` too: gate runs them with it importable; `mojo run` by hand needs
 the repository on `PYTHONPATH` (`bin/mojo-anything` sets it).
 
 ## Changing a signature

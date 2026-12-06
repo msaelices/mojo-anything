@@ -77,6 +77,6 @@ def quoted(
 
 def lookup(table: PythonObject, key: PythonObject) raises -> PythonObject:
     # Through python_call, a KeyError or TypeError reaches the caller as itself.
-    var rt = Python.import_module("mojo_anything.bridge_runtime")
+    var rt = Python.import_module("mojo_anything.port_python")
     var operator = Python.import_module("operator")
     return rt.python_call(operator.getitem, table, key)

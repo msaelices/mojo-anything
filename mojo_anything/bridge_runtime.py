@@ -7,7 +7,7 @@ called, and an error the port raises is turned back into the Python exception it
 A port raises a Python exception by raising `Error("ValueError: message")`. An error that names
 no Python exception, or a value the port's types cannot take, raises one of the two classes
 below: they never match a recorded exception. Python code the port calls through `python_call`
-raises its own exception, class and arguments kept.
+raises its own exception, class and arguments kept (`port_python`).
 """
 
 from __future__ import annotations
@@ -17,12 +17,12 @@ from mojo_anything import command
 import builtins
 import importlib.util
 import re
-import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from mojo_anything import mojo_types
+from mojo_anything.port_python import _raised, python_call  # noqa: F401 - python_call for bench
 
 _NAMED = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?::\s?(.*))?$", re.DOTALL)
 
@@ -87,23 +87,6 @@ def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> No
         for j, other in enumerate(values):
             if j != i and other is values[i]:
                 raise PortCannotTake(f"{fn} gets the same list for {name} and {names[j]}; the port changes copies, so it cannot share the change")
-
-
-_raised = threading.local()
-
-
-def python_call(function, *args, **kwargs):
-    """For a port: call Python code so that an exception it raises reaches the caller as itself.
-
-    Mojo turns a Python exception into an `Error` holding only its text (`str(exception)`): the
-    class is lost. This keeps the exception, and `call` raises it again when the port's error
-    carries the same text, so a port that lets it propagate raises what the original raises.
-    """
-    try:
-        return function(*args, **kwargs)
-    except Exception as e:
-        _raised.exception = e
-        raise
 
 
 def call(function, *args):

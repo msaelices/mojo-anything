@@ -113,7 +113,7 @@ class Result:
             out.append(line)
             if t.python_share is not None and self.python_calls:
                 share = "under 1%" if t.python_share < 0.01 else f"about {t.python_share:.0%}"
-                out.append(f"  {'':<{width}}  {share} of the port's time runs Python functions it calls back into (an estimate; built-ins not counted)")
+                out.append(f"  {'':<{width}}  {share} of the port's time runs Python functions it calls back into (an estimate; built-ins count only through python_call)")
             if t.note:
                 out.append(f"  {'':<{width}}  {t.note}")
         for fn, why in self.not_benched.items():

@@ -188,8 +188,8 @@ def test_a_failing_test_is_counted_and_named(tmp_path):
     assert failure.startswith("test_two.mojo: 1 of 2 failed: test_bad") and "AssertionError" in failure, failure
 
 
-def test_a_port_test_can_import_the_bridge_runtime(tmp_path, monkeypatch):
-    """A port using python_call imports mojo_anything.bridge_runtime: its tests find it however
+def test_a_port_test_can_import_port_python(tmp_path, monkeypatch):
+    """A port using python_call imports mojo_anything.port_python: its tests find it however
     gate is started, not only through bin/mojo-anything's PYTHONPATH."""
     monkeypatch.delenv("PYTHONPATH", raising=False)
     port = tmp_path / "port"
@@ -197,7 +197,7 @@ def test_a_port_test_can_import_the_bridge_runtime(tmp_path, monkeypatch):
     (port / "test_kept.mojo").write_text(
         "from std.python import Python\nfrom std.testing import TestSuite, assert_equal\n\n\n"
         "def test_kept() raises:\n"
-        '    var rt = Python.import_module("mojo_anything.bridge_runtime")\n'
+        '    var rt = Python.import_module("mojo_anything.port_python")\n'
         '    var operator = Python.import_module("operator")\n'
         "    assert_equal(Int(py=rt.python_call(operator.add, 1, 2)), 3)\n\n\n"
         "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")

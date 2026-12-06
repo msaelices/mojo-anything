@@ -510,9 +510,11 @@ FAILED = re.compile(r"^\s*FAIL\s*\[[^\]]*\]\s*(\w+)\s*$", re.M | re.I)
 
 def _test_env() -> dict[str, str]:
     """The environment for a port's own tests: mojo_anything importable, as from the shim, so a port
-    using bridge_runtime.python_call runs the same in its tests (docs/bridge.md)."""
+    using port_python.python_call runs the same in its tests (docs/bridge.md)."""
     root = str(Path(__file__).resolve().parent.parent)
-    return {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH")]))}
+    # Only absolute inherited entries, as bin/mojo-anything: an empty or relative one is the port folder.
+    inherited = [e for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(e)]
+    return {**os.environ, "PYTHONPATH": os.pathsep.join([root, *inherited])}
 
 
 def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT) -> dict:
