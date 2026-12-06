@@ -42,6 +42,7 @@ even if the refusal looks alike.
 | `correct` | nothing: the control, must pass | |
 | `off-by-one`, `float-off`, `wrong-on-one-call` | a wrong value for some inputs; a float 1% off; wrong on one recorded call | `value` |
 | `mutation-not-performed` | the caller's list is not changed | `args_after` |
+| `self-not-changed` | a method (`Words.add`) leaves its instance as it was | `self_after` |
 | `missing-output` | prints nothing | `stdout` |
 | `always-raise`, `stub-left-in` | raises where the original returns | `outcome` |
 | `exit-0`, `crash-on-exception` | exits where the original returns; aborts where it raises | `crash` |
@@ -59,9 +60,11 @@ even if the refusal looks alike.
 | `edited-original`, `other-time-zone`, `new-import` | the original, the environment or the original's imports changed | `recording-file`, `recording-env`, `recording-import` |
 | `changed-after-build`, `edited-shim` | port.mojo or the shim changed after the build | `build-sources` |
 | `edited-shim-rehashed` | the shim edited and build.json updated to match | `build-generated` |
+| `shim-returns-copy` | the shim returns a copy of the instance where the original returns `self`, build.json updated | `build-generated` |
 | `swapped-extension` | the extension built from another source | `build-extension` |
 | `unlisted-python-calls` | build.json's list of calls into Python emptied | `build-python-calls` |
 | `changed-signature` | the original's signature changed and was recorded again; the port was not | `build-signatures` |
+| `class-default-changed` | bridge.json's class edited (a constructor default) and the port built again from it | `build-class-signatures` |
 | `linked-helper` | a link in the port folder | `build-links` |
 
 Rows for `gate` (each passes `diff`; gate runs on a copy, seed fixed, the kit's one known

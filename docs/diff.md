@@ -93,6 +93,7 @@ A case matches when everything the recording holds agrees:
 | `err` | Same exception type (its own group, `exception type`). The message only if recorded with `--messages`. |
 | `stdout` | Exactly the same text. |
 | `args_after`, `kwargs_after` | Compared like `ok`: a port that does not change a list the original changes differs here. |
+| `self_after` | For a call on an instance ([classes.md](classes.md)): the instance's fields after the call, compared like `ok`. The port's instance is built from the recorded `self` with `_from_state`, never by replaying earlier calls, so each case stands alone. A method that returned `self` must return the same object (`{"$self": true}`): a copy differs. |
 
 Never a match, whatever the recording says:
 

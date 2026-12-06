@@ -393,12 +393,12 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
 class Scan:
     """The findings for one function: its body and the project code it reaches."""
 
-    def __init__(self, analysis: Analysis, source: Source, name: str, string_params: set[str]):
+    def __init__(self, analysis: Analysis, source: Source, name: str, string_params: set[str], nodes: list[ast.AST] | None = None):
         self.analysis, self.findings, self.seen = analysis, [], set()
         self.string_params = string_params
         self.function = name
         self.enum_body = False  # inside the body of a class whose base is enum's
-        for node in source.defs[name]:
+        for node in nodes if nodes is not None else source.defs[name]:  # a method's node, for a ported class
             self.follow(source, node, None)
 
     def add(self, kind: str, what: str, why: str, source: Source, line: int, via: str | None) -> None:
@@ -664,7 +664,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
     """The verdict for one unit. `described` is `bridge`'s description of it (from the worker),
     when the caller already has one. With `speed`, each function to port is also run on
     generated calls and timed, to say whether a port of it alone could be faster."""
-    report = {"unit": target, "verdict": BLOCKED, "functions": {}, "left_out": {}, "findings": [], "ported": []}
+    report = {"unit": target, "verdict": BLOCKED, "functions": {}, "left_out": {}, "findings": [], "ported": [], "classes": {}, "ported_classes": []}
 
     def refuse(path: Path, line: int, what: str, why: str) -> dict:
         report["findings"].append({"kind": "blocks", "what": what, "why": why, "path": path.name, "line": line, "lines": [line], "functions": []})
@@ -690,16 +690,20 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
         return refuse(path, e.line, e.what, e.why)
     analysis.sources[path.resolve()] = source
 
-    # What `record` can observe: the rule bridge applies, run next to the original.
+    # Classes are judged by their source (docs/classes.md); `--fn` may name them.
+    class_names = [n for n in (functions or []) if n in source.classes]
+    requested = functions
+    functions = [n for n in functions if n not in source.classes] if functions else functions
+    # What `record` can observe: the rule bridge applies, run next to the original (methods too).
     if described is None:
         from mojo_anything.bridge import BridgeFailed, describe_unit
 
         try:
-            described = describe_unit(target, functions, load_timeout)  # as given: a module name keeps its package
+            described = describe_unit(target, requested, load_timeout)  # as given: a module name keeps its package
         except BridgeFailed as e:
             return refuse(path, 0, "import", f"cannot be imported, so nothing can be recorded: {e}")
     unfit = {name: {"kind": "blocks", "what": "record", "path": path.name,
-                    "why": "no such exported function in the unit" if why == "is not an exported function of the unit" else f"record cannot observe it: it {why}",
+                    "why": "no such exported function or class in the unit" if why == "is not an exported function of the unit" else f"record cannot observe it: it {why}",
                     "line": source.functions[name].lineno if name in source.functions else 0, "function": name}
              for name, why in described["skipped"].items()}
 
@@ -717,20 +721,37 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
     for name, finding in unfit.items():
         per_function[name] = [finding]
 
-    chosen = set(functions) if functions else set(per_function)
+    per_class, plans = _judge_classes(analysis, source, path, class_names, explicit=bool(functions or class_names))
+    for name, why in described.get("skipped_classes", {}).items():
+        if name in per_class:
+            per_class[name].insert(0, {"kind": "blocks", "what": "record", "path": path.name, "line": plans[name].line, "function": name,
+                                       "why": f"record cannot observe it: {why}"})
+    chosen_classes = set(class_names) if (functions or class_names) else set(per_class)
+    for name in sorted(per_class):
+        verdict = _verdict(per_class[name])
+        if not class_names and verdict == BLOCKED:
+            first = next(f for f in per_class[name] if f["kind"] == "blocks")
+            report["left_out"][name] = f"{first['path']}:{first['line']}: {first['what']}: {first['why']}"
+            chosen_classes.discard(name)
+        report["classes"][name] = {"verdict": verdict, "line": plans[name].line, "fields": plans[name].fields,
+                                   "kinds": plans[name].kinds, "methods": plans[name].methods}
+
+    chosen = set(functions) if functions else (set() if class_names else set(per_function))
     for name in sorted(per_function):
         verdict = _verdict(per_function[name])
-        if not functions and verdict == BLOCKED:
+        if not functions and not class_names and verdict == BLOCKED:
             first = next(f for f in per_function[name] if f["kind"] == "blocks")
             report["left_out"][name] = f"{first['path']}:{first['line']}: {first['what']}: {first['why']}"
             chosen.discard(name)
         line = source.functions[name].lineno if name in source.functions else 0
         report["functions"][name] = {"verdict": verdict, "line": line}
-    if chosen:
-        report["findings"] = _merge([f for name in sorted(chosen) for f in per_function[name]])
+    if chosen or chosen_classes:
+        report["findings"] = _merge([f for name in sorted(chosen) for f in per_function[name]]
+                                    + [f for name in sorted(chosen_classes) for f in per_class[name]])
         report["verdict"] = _verdict(report["findings"])
     else:  # nothing portable: every blocker counts
-        report["findings"] = _merge([f for name in sorted(per_function) for f in per_function[name]])
+        report["findings"] = _merge([f for name in sorted(per_function) for f in per_function[name]]
+                                    + [f for name in sorted(per_class) for f in per_class[name]])
         report["left_out"] = {}
         if not report["findings"]:
             private = sorted(n for n in source.functions if n.startswith("_") and not n.startswith("__"))
@@ -738,12 +759,38 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
                 f"; its functions are private ({', '.join(private[:6])}): name them with --fn to port them" if private else ""))
         report["verdict"] = BLOCKED
     report["ported"] = sorted(chosen)
+    report["ported_classes"] = sorted(chosen_classes) if (chosen or chosen_classes) else []
     unknown = sorted(set(inputs or {}) - set(source.functions))
     if unknown:
         raise AnalyzeFailed(f"--inputs names functions {path.name} does not define: {', '.join(unknown)}")
     if speed and report["verdict"] != BLOCKED and report["ported"]:
         report["findings"] = _merge(report["findings"] + _speed(target, report["ported"], source, path.name, load_timeout, inputs))
     return report
+
+
+def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[str], *, explicit: bool) -> tuple[dict, dict]:
+    """The findings for each class to judge: the public ones, or those `--fn` names. Structure by
+    `classes.plan_class`, each method's body by `Scan`, as a function's."""
+    from mojo_anything.classes import plan_class
+
+    if explicit:
+        names = named or []
+    else:
+        names = [n for n in source.classes if not n.startswith("_")]
+    per_class, plans = {}, {}
+    for name in names:
+        cls = source.classes[name]
+        plan = plans[name] = plan_class(cls, source.classes, source.tree, source.assigned, source.functions)
+        findings = [{"kind": "blocks", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.blocks]
+        findings += [{"kind": "risk", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.risks]
+        if not plan.blocks:
+            for stmt in cls.body:
+                if isinstance(stmt, ast.FunctionDef):
+                    # The class itself is judged above: not again as a class a method uses.
+                    findings += [f for f in Scan(analysis, source, f"{name}.{stmt.name}", set(), [stmt]).findings
+                                 if f["what"] != f"class (class {name})" and not f["why"].endswith(f"(through {name})")]
+        per_class[name] = findings
+    return per_class, plans
 
 
 def _speed(target: str, names: list[str], source: Source, label: str, load_timeout: float, inputs: dict[str, list] | None) -> list[dict]:
@@ -910,7 +957,11 @@ def expand(targets: list[str]) -> list[str]:
 def render(report: dict) -> str:
     head = f"{report['unit']}: {report['verdict']}"
     if report["verdict"] != BLOCKED:
-        head += f": {len(report['ported'])} function{'s' * (len(report['ported']) != 1)} ({', '.join(report['ported'])})"
+        classes = report.get("ported_classes", [])
+        parts = [f"{len(report['ported'])} function{'s' * (len(report['ported']) != 1)} ({', '.join(report['ported'])})"] if report["ported"] or not classes else []
+        if classes:
+            parts.append(f"{len(classes)} class{'es' * (len(classes) != 1)} ({', '.join(classes)})")
+        head += ": " + ", ".join(parts)
     lines = [head]
     for f in report["findings"]:
         where = f["path"] + (f":{f['line']}" if f["line"] else "") + (f" {', '.join(f['functions'])}" if f["functions"] else "")

@@ -94,3 +94,39 @@ def call(function, *args):
         return function(*args)
     except Exception as e:  # noqa: BLE001
         raise exception_for(str(e)) from None
+
+
+def unwrap(value: Any) -> Any:
+    """A shim instance as the Mojo value it wraps (docs/classes.md); lists and tuples inside too."""
+    obj = getattr(type(value), "__slots__", ())
+    if "_mojo_anything_obj" in obj:
+        return value._mojo_anything_obj
+    if isinstance(value, list):
+        return [unwrap(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(unwrap(v) for v in value)
+    return value
+
+
+def frozen(value: Any) -> Any:
+    """A field read through the shim: a read-only view of a container, so a caller's change fails
+    loudly instead of changing a copy (docs/classes.md, Aliasing)."""
+    import types
+
+    if isinstance(value, list):
+        return FrozenList(value)
+    if isinstance(value, set):
+        return frozenset(value)
+    if isinstance(value, dict):
+        return types.MappingProxyType(value)
+    return value
+
+
+class FrozenList(list):
+    """A list field read through the shim: equal to the list, but a change raises (the port's
+    instance would not see it)."""
+
+    def _refuse(self, *args, **kwargs):
+        raise AttributeError("a list read from a ported instance is a read-only copy: the instance would not see the change")
+
+    append = extend = insert = pop = remove = clear = sort = reverse = __setitem__ = __delitem__ = __iadd__ = __imul__ = _refuse

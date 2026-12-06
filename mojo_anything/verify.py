@@ -74,15 +74,17 @@ def rerun_mismatches(rec: Recording, target: str, load_timeout: float) -> tuple[
 def _rerun(rec: Recording, target: str, load_timeout: float) -> tuple[list[str], int]:
     from mojo_anything.cases import case_line
     from mojo_anything.diff import _call_text
-    from mojo_anything.record import DEFAULT_TIMEOUT, Original, _comparable
+    from mojo_anything.record import DEFAULT_TIMEOUT, Original, _comparable, call_original
 
     per_call = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
     original = Original(target, per_call, load_timeout)
-    mismatched, compared = [], 0
+    mismatched, compared, registered = [], 0, set()
     try:
         for case in rec.cases:
             expected = json.loads(case_line(case))
-            status, line = original.request(("call", case.fn, expected["args"], expected["kwargs"]))
+            status, line = call_original(original, case.fn, expected["args"], expected["kwargs"], expected.get("self"), registered)
+            if status == "ok":
+                line = {k: v for k, v in line.items() if not k.startswith("_")}
             compared += 1
             if case.timeout:
                 if status != "timeout":

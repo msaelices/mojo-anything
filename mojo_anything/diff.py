@@ -32,7 +32,7 @@ from typing import Any
 
 import mojo_anything
 from mojo_anything import _port_worker, bridge, isolate
-from mojo_anything.cases import SIDECAR_FILE, Case, _atomic_write, _call_key, case_line, decode_value
+from mojo_anything.cases import SIDECAR_FILE, Case, Obj, _atomic_write, _call_key, case_line, decode_value
 from mojo_anything.mojo_types import INT_MAX, INT_MIN
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed
 from mojo_anything.verify import Stale, verify
@@ -42,7 +42,7 @@ KNOWN_DIFFS_CAP = 0.10  # at most this share of the cases can be accepted differ
 CONDITIONS = ("int-beyond-i64",)
 EXAMPLES_PER_GROUP = 3
 MAX_ANSWER = 64 * 1024 * 1024
-ANSWER_FIELDS = {"seq", "ok", "err", "stdout", "args_after", "kwargs_after", "refused", "unencodable", "stdout_not_utf8", "reached_original"}
+ANSWER_FIELDS = {"seq", "ok", "err", "stdout", "args_after", "kwargs_after", "self_after", "refused", "unencodable", "stdout_not_utf8", "reached_original"}
 
 
 class DiffFailed(Exception):
@@ -173,6 +173,12 @@ def compare(expected: dict, got: dict, *, compare_messages: bool, tolerance: flo
         where = first_difference(expected[name], got[name], name, tolerance)
         if where:
             return name, where[0], where[1]
+    if "self_after" in expected or "self_after" in got:  # the instance after the call (docs/classes.md)
+        if "self_after" not in got or "self_after" not in expected:
+            return "self_after", "self_after", "the instance's state after the call is missing"
+        where = first_difference(expected["self_after"], got["self_after"], "self_after", tolerance)
+        if where:
+            return "self_after", where[0], where[1]
     return None
 
 
@@ -204,8 +210,11 @@ def answer_problem(answer: Any, seq: int) -> str | None:
         return "a malformed report"
     if "unencodable" in answer and type(answer["unencodable"]) is not str:
         return "a malformed report"
+    if "self_after" in answer and (type(answer["self_after"]) is not dict or not all(type(k) is str for k in answer["self_after"])):
+        return "a malformed instance state"
     try:
-        for value in (answer.get("ok"), *answer.get("args_after", []), *answer.get("kwargs_after", {}).values()):
+        for value in (answer.get("ok"), *answer.get("args_after", []), *answer.get("kwargs_after", {}).values(),
+                      *answer.get("self_after", {}).values()):
             decode_value(value)
     except Exception:  # noqa: BLE001 - anything decode_value refuses
         return "a value that is not a canonical recorded value"
@@ -267,6 +276,8 @@ def _beyond_i64(value: Any) -> bool:
         return any(_beyond_i64(k) or _beyond_i64(v) for k, v in value.items())
     if isinstance(value, (list, tuple, set, frozenset)):
         return any(_beyond_i64(v) for v in value)
+    if isinstance(value, Obj):  # an instance argument: its fields
+        return _beyond_i64(value.state())
     return False
 
 
@@ -283,7 +294,7 @@ def _accepted_by(entries: list[KnownDiff], case: Case, got: dict) -> KnownDiff |
             return entry
         # int-beyond-i64 accepts only the bridge refusing the int, never another difference.
         if (entry.condition == "int-beyond-i64" and got.get("refused") == "PortCannotTake"
-                and "(int-beyond-i64)" in got["err"]["message"] and _beyond_i64([case.args, case.kwargs])):
+                and "(int-beyond-i64)" in got["err"]["message"] and _beyond_i64([case.args, case.kwargs, case.self_ or {}])):
             return entry
     return None
 
@@ -328,11 +339,20 @@ class Port(Original):
         return data[0], data[1]
 
 
-def run_on_port(port: Port, seq: int, fn: str, args: list, kwargs: dict) -> dict:
+def in_port(spec: dict, fn: str) -> bool:
+    """Whether bridge bridged `fn`: a function, or `Class.method` of a bridged class."""
+    if "." not in fn:
+        return fn in spec["functions"]
+    cls, _, method = fn.partition(".")
+    info = spec.get("classes", {}).get(cls)
+    return info is not None and (method == "__init__" or method in info["methods"])
+
+
+def run_on_port(port: Port, seq: int, fn: str, args: list, kwargs: dict, self_: dict | None = None) -> dict:
     """One call on the port, as `compare` reads it: the answer, or {"timeout"}, {"crash"} or
     {"channel"} when the port's process did something else than answer."""
     try:
-        status, answer = port.request(("call", seq, fn, args, kwargs))
+        status, answer = port.request(("call", seq, fn, args, kwargs, self_))
     except RecordFailed as e:
         raise DiffFailed(f"the port cannot be loaded: {e}") from None
     if status == "ok":
@@ -348,6 +368,28 @@ def run_on_port(port: Port, seq: int, fn: str, args: list, kwargs: dict) -> dict
     if status == "channel":
         return {"channel": answer}
     return answer if status == "ok" else ({"timeout": True} if status == "timeout" else {"crash": answer})
+
+
+def run_chain(port: Port, first_seq: int, steps: list, per_call: float) -> list[dict]:
+    """A sequence's calls on one port instance, built by its constructor (`_port_worker.chain`):
+    an answer per step as `run_on_port` gives one, or one {"channel"}/{"timeout"}/{"crash"}."""
+    try:
+        status, answers = port.request(("chain", first_seq, steps), per_call * max(1, len(steps)))
+    except RecordFailed as e:
+        raise DiffFailed(f"the port cannot be loaded: {e}") from None
+    if status == "ok":
+        if type(answers) is not list or not 1 <= len(answers) <= len(steps):
+            status, answers = "channel", "an answer of the wrong shape"
+        else:
+            problem = next((p for i, a in enumerate(answers) if (p := answer_problem(a, first_seq + i))), None)
+            if problem:
+                status, answers = "channel", problem
+    if status == "error":
+        status, answers = "channel", f"an error from its harness: {str(answers).splitlines()[0] if answers else ''}"
+    if status != "ok":
+        port.close()
+        return [{"channel": answers} if status == "channel" else ({"timeout": True} if status == "timeout" else {"crash": answers})]
+    return answers
 
 
 def denied_paths(unit_file: str, fingerprint: dict, recording_dir: Path) -> list[str]:
@@ -457,9 +499,23 @@ def _ranked(groups: dict) -> list:
     return sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))
 
 
+def _shown(value: Any) -> str:
+    """A value for a reader: an instance as `Class(field=...)`."""
+    if isinstance(value, Obj):
+        return f"{value.qualname.rpartition('.')[2]}({', '.join(f'{k}={_shown(v)}' for k, v in value.fields)})"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_shown, value)) + "]"
+    if isinstance(value, tuple):
+        return "(" + ", ".join(map(_shown, value)) + ("," if len(value) == 1 else "") + ")"
+    return repr(value)
+
+
 def _call_text(case: Case) -> str:
-    args = [repr(a) for a in case.args] + [f"{k}={v!r}" for k, v in case.kwargs.items()]
+    args = [_shown(a) for a in case.args] + [f"{k}={_shown(v)}" for k, v in case.kwargs.items()]
     text = f"{case.fn}({', '.join(args)})"
+    if case.self_ is not None:  # on an instance: its state, as the class's fields
+        cls, _, method = case.fn.partition(".")
+        text = f"{cls}({', '.join(f'{k}={_shown(v)}' for k, v in case.self_.items())}).{method}({', '.join(args)})"
     return text if len(text) <= 120 else text[:117] + "..."
 
 
@@ -539,11 +595,12 @@ def diff(
                 result.undefined += 1
                 answered.add(seq)
                 continue
-            if case.fn not in spec["functions"]:
+            if not in_port(spec, case.fn):
                 got = {"missing": True}
-                found = (f"not in the port: {spec['skipped'].get(case.fn, 'bridge new did not include it')}", "", "")
+                owner = case.fn.partition(".")[0] if "." in case.fn else case.fn
+                found = (f"not in the port: {spec['skipped'].get(owner, 'bridge new did not include it')}", "", "")
             else:
-                got = run_on_port(port, seq, case.fn, expected["args"], expected["kwargs"])
+                got = run_on_port(port, seq, case.fn, expected["args"], expected["kwargs"], expected.get("self"))
                 found = compare(expected, got, compare_messages=rec.settings["compare_messages"], tolerance=rec.settings["float_tolerance"])
             answered.add(seq)
             if found is None:

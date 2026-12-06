@@ -554,3 +554,246 @@ def test_names_that_are_mojo_keywords_are_risks(tmp_path):
     assert found == [(1, "mojo-keywords (case)"), (1, "mojo-keywords (out)"), (2, "mojo-keywords (match)"),
                      (3, "mojo-keywords (ref)"), (7, "mojo-keywords (var)")], found  # re.match is not a binding
     assert report["verdict"] == analyze.PORTABLE
+
+
+# ---------------------------------------------------------------------------------------------
+# Classes ported as structs (docs/classes.md)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_plain_classes_are_portable_with_their_fields_and_methods():
+    report = analyze.analyze_unit(str(FIXTURES / "stack.py"), None, matrix=MATRIX, described={"functions": {}, "skipped": {}})
+    assert report["verdict"] == analyze.PORTABLE and report["ported_classes"] == ["Counter", "Stack"]
+    assert report["classes"]["Stack"]["fields"] == ["items"] and report["classes"]["Counter"]["fields"] == ["name", "count"]
+    assert "_Private" not in report["classes"]
+    assert report["classes"]["Stack"]["kinds"] == {"items": "container"}
+    assert report["classes"]["Counter"]["kinds"] == {"name": "scalar", "count": "scalar"}
+    assert not [f for f in report["findings"] if f["what"].startswith("class (class")]  # not judged again as a class used
+
+
+def test_fn_names_a_class():
+    report = analyze.analyze_unit(str(FIXTURES / "stack.py"), ["Stack"], matrix=MATRIX)
+    assert report["ported_classes"] == ["Stack"] and report["ported"] == []
+
+
+@pytest.mark.parametrize(("body", "line", "what"), [
+    ("def __init__(self, items: list):\n        self.items = items\n", 3, "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def all(self):\n        return self.items\n", 6, "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def save(self):\n        keep(self.items)\n", 6, "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def alias(self):\n        xs = self.items\n        return xs\n", 6, "field items"),
+    ("def __init__(self):\n        self.n = 0\n\n    def grow(self):\n        self.extra = 1\n", 6, "attribute extra"),
+    ("def __init__(self, x: int):\n        if x:\n            self.cache = x\n", 4, "field cache"),
+    ("def __init__(self):\n        self.n = 0\n        self.reset()\n\n    def reset(self):\n        self.n = 0\n", 4, "__init__ calls a method"),
+    ("def __init__(self):\n        self.n = 0\n        REGISTRY.append(self)\n", 4, "self escapes __init__"),
+    ("@staticmethod\n    def make():\n        return 1\n", 2, "decorated method"),
+    ("CACHE = []\n", 2, "class attribute CACHE"),
+    ("def __iter__(self):\n        return iter([])\n", 2, "special method __iter__"),
+    ("def __init__(self):\n        self.n = 0\n\n    def show(self):\n        return repr(self)\n", 6, "repr(self)"),
+    ("def __init__(self):\n        self.inner = Other()\n", 3, "field inner"),
+    ("def __init__(self):\n        self.n = 0\n\n    def __eq__(self, o):\n        return True\n\n    def __hash__(self):\n        return hash(self.n)\n", 9, "__hash__ calls hash()"),
+    ("def __init__(self):\n        self.n = 0\n\n    def drop(self):\n        del self.n\n", 6, "del self.n"),
+    ("def __init__(self):\n        self.n = 0\n\n    def d(self):\n        return self.__dict__\n", 6, "__dict__"),
+    ("def same(self, o):\n        return self is o\n", 3, "self is ..."),
+])
+def test_each_rule_refuses_a_class_at_its_line(tmp_path, body, line, what):
+    unit = tmp_path / "unit.py"
+    unit.write_text(f"class Box:\n    {body}\n\nclass Other:\n    pass\n\n\nREGISTRY = []\n\n\ndef keep(x):\n    REGISTRY.append(x)\n")
+    report = analyze.analyze_unit(str(unit), ["Box"], matrix=MATRIX)
+    found = [(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks" and "Box" in f["functions"]]
+    assert (line, what) in found, found
+    assert report["verdict"] == analyze.BLOCKED
+
+
+@pytest.mark.parametrize(("body", "what"), [
+    ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        return {'k': self.items}\n", "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        if (xs := self.items):\n            return xs\n", "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        a, b = self.items, 1\n        return a\n", "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        return map(str, self.items)\n", "field items"),
+    ("def __init__(self):\n        self.d = {}\n\n    def f(self):\n        return self.d.keys()\n", "field d"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        return (x for x in self.items)\n", "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        return lambda: self.items\n", "field items"),
+    ("def __init__(self):\n        self.n = 0\n\n    def f(self):\n        return [self]\n", "self passed on"),
+    ("def __init__(self):\n        self.n = 0\n\n    def f(self):\n        print(self)\n", "self passed on"),
+    ("def __init__(self):\n        self.n = 0\n\n    def f(self):\n        REGISTRY.append(1)\n", "record"),
+    ("def __init__(self):\n        self.n = 0\n\n    def f(self):\n        keep(1)\n", "record"),
+    ("X = 1\n\n    def f(self):\n        Box.X = 2\n", "class attribute X"),
+    ("def __init__(self):\n        self.n = 0\n\n    def f(self, acc=[]):\n        return 1\n", "mutable default"),
+    ("def __init__(self, *args):\n        self.n = 0\n", "*args"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self, x: list):\n        self.items.append(x)\n", "field items"),
+    ("def __init__(self, xs: list):\n        self.items = xs or []\n", "field items"),
+    ("def __init__(self, xs: list):\n        self.items = [xs]\n", "field items"),
+    ("def __init__(self):\n        self.a = []\n        self.b = self.a\n", "field a"),
+    ("def __init__(self):\n        self.n = 0\n\n    def poke(self, other):\n        other.extra = 1\n", "attribute extra"),
+])
+def test_ways_a_field_or_self_could_be_shared_are_refused(tmp_path, body, what):
+    unit = tmp_path / "unit.py"
+    unit.write_text(f"class Box:\n    {body}\n\nREGISTRY = []\n\n\ndef keep(x):\n    REGISTRY.append(x)\n")
+    report = analyze.analyze_unit(str(unit), ["Box"], matrix=MATRIX)
+    found = [f["what"] for f in report["findings"] if f["kind"] == "blocks" and "Box" in f["functions"]]
+    assert what in found, found
+
+
+def test_plain_classes_that_share_nothing_are_accepted(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Point:
+            def __init__(self, x, y):
+                self.x = x
+                self.y = y
+
+            def norm2(self):
+                return self.x * self.x + self.y * self.y
+
+
+        class Bag:
+            def __init__(self):
+                self.items = []
+                self.__n = 0
+
+            def add(self, x: int) -> None:
+                self.items.append(x)
+                self.__n += 1
+
+            def total(self) -> int:
+                return self._sum(self.items)
+
+            def _sum(self, xs) -> int:
+                return sum(xs)
+
+            def biggest(self) -> int:
+                return max(self.items)
+
+            def sorted_copy(self) -> list:
+                return sorted(self.items, key=lambda v: -v)
+        """))
+    report = analyze.analyze_unit(str(unit), ["Point", "Bag"], matrix=MATRIX)
+    assert report["verdict"] != analyze.BLOCKED, report["findings"]
+    assert report["classes"]["Point"]["kinds"] == {"x": "untyped", "y": "untyped"}
+    assert report["classes"]["Bag"]["fields"] == ["items", "_Bag__n"]
+
+
+@pytest.mark.parametrize(("body", "extra", "what"), [
+    ("def __init__(self):\n        self.a = []\n        self.b = []\n\n    def f(self):\n        return max(self.a, self.b)\n", "", "field a"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        return sum([], self.items)\n", "", "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        return sorted(self.items)\n", "def sorted(xs):\n    return xs\n", "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def update(self, xs):\n        return 1\n\n    def leak(self, o):\n        return o.update(self.items)\n", "", "field items"),
+    ("def __init__(self):\n        self.items = []\n\n    def f(self, o):\n        return getattr(o, 'items')\n", "", "getattr()"),
+    ("def __init__(self):\n        self.items = []\n", "def leak(b):\n    return b.items\n", "field items"),
+    ("def __init__(self):\n        self.items = []\n", "def poke(b):\n    setattr(b, 'extra', 1)\n", "setattr()"),
+    ("X = 1\n", "B = Box\n\n\ndef f():\n    B.X = 2\n", "class attribute X"),
+])
+def test_edges_of_the_allowed_positions_are_closed(tmp_path, body, extra, what):
+    unit = tmp_path / "unit.py"
+    unit.write_text(f"class Box:\n    {body}\n\n{extra}")
+    report = analyze.analyze_unit(str(unit), ["Box"], matrix=MATRIX)
+    found = [f["what"] for f in report["findings"] if f["kind"] == "blocks" and "Box" in f["functions"]]
+    assert what in found, found
+
+
+def test_reading_a_container_in_the_usual_ways_is_accepted(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Vec:
+            def __init__(self, xs=None):
+                self.xs = list(xs) if xs is not None else []
+                self.d = {}
+
+            def norm2(self) -> float:
+                return sum(x * x for x in self.xs)
+
+            def empty(self) -> bool:
+                return not self.xs
+
+            def any_big(self) -> bool:
+                return any(x > 10 for x in self.xs)
+
+            def show(self) -> str:
+                return ", ".join(str(x) for x in self.xs) + f" {self.xs}"
+
+            def pairs(self) -> int:
+                total = 0
+                for i, x in enumerate(self.xs):
+                    total += i * x
+                for k, v in self.d.items():
+                    total += v
+                return total + sum(self.d.values())
+
+            def __add__(self, other):
+                return Vec([a + b for a, b in zip(self.xs, other.xs)])
+
+            def first(self):
+                return self.xs[0] if self.xs else None
+        """))
+    report = analyze.analyze_unit(str(unit), ["Vec"], matrix=MATRIX)
+    assert report["verdict"] != analyze.BLOCKED, [(f["line"], f["what"], f["why"]) for f in report["findings"] if f["kind"] == "blocks"]
+
+
+def test_a_method_changing_another_instance_is_refused(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Mut:
+            def __init__(self, x: int):
+                self.x = x
+                self.items = []
+
+            def steal(self, other: "Mut"):
+                other.x = 0
+
+            def take(self, other: "Mut"):
+                other.items.append(1)
+        """))
+    report = analyze.analyze_unit(str(unit), ["Mut"], matrix=MATRIX)
+    found = [(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks"]
+    assert (7, "attribute x") in found and (10, "field items") in found, found
+
+
+def test_fields_from_arithmetic_on_scalar_fields_or_annotated_are_scalar(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Ring:
+            def __init__(self, n: int):
+                self.n = n
+                self.rear = 0
+                self.label: str = ""
+
+            def step(self):
+                self.rear = (self.rear + 1) % self.n
+
+            def name(self, word: str):
+                self.label = self.label + " " + word if self.label else word
+        """))
+    report = analyze.analyze_unit(str(unit), ["Ring"], matrix=MATRIX)
+    assert not [f for f in report["findings"] if f["kind"] == "blocks"], report["findings"]
+
+
+def test_an_immutable_annotation_does_not_make_a_callers_list_the_classs_own(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Bag:
+            def __init__(self, items: list[str]):
+                self.items: tuple[str, ...] = items
+        """))
+    report = analyze.analyze_unit(str(unit), ["Bag"], matrix=MATRIX)
+    assert any(f["kind"] == "blocks" and "keeps the caller's" in f["why"] for f in report["findings"]), report["findings"]
+
+
+def test_a_field_from_a_parameter_rebound_in_the_body_or_handed_to_a_new_instance_is_refused(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class C:
+            def __init__(self, items: None = None):
+                if items is None:
+                    items = []
+                self.items = items
+
+
+        class D:
+            def __init__(self):
+                self.items = []
+
+            def clone(self) -> "D":
+                return D(self.items)
+        """))
+    report = analyze.analyze_unit(str(unit), ["C", "D"], matrix=MATRIX)
+    why = [f["why"] for f in report["findings"] if f["kind"] == "blocks"]
+    assert any("is given another value" in w for w in why) and any("hands the field's container" in w for w in why), why

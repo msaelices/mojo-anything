@@ -424,7 +424,9 @@ def mutated_module_names(module) -> set[str]:
     return mutated & top
 
 
-def params_of(fn) -> list[Param]:
+def params_of(fn, placeholders: frozenset[str] = frozenset()) -> list[Param]:
+    """`placeholders`: parameters given `None` here, for the caller to fill (instances of a class
+    being recorded, docs/classes.md)."""
     sig = inspect.signature(fn)
     try:
         hints = typing.get_type_hints(fn)
@@ -433,17 +435,20 @@ def params_of(fn) -> list[Param]:
     out = []
     for p in sig.parameters.values():
         hint = hints.get(p.name, inspect.Parameter.empty)
-        shape = shape_of(hint) if hint is not inspect.Parameter.empty else infer_shape(fn, p)
+        if p.name in placeholders:
+            shape = "none"
+        else:
+            shape = shape_of(hint) if hint is not inspect.Parameter.empty else infer_shape(fn, p)
         kind = "keyword" if p.kind == p.KEYWORD_ONLY else "positional"
         has_default = p.default is not inspect.Parameter.empty
         out.append(Param(p.name, kind, shape, has_default, p.default if has_default else None))
     return out
 
 
-def calls_for(fn, count: int, seed: int) -> list[tuple[list[Any], dict[str, Any]]]:
+def calls_for(fn, count: int, seed: int, placeholders: frozenset[str] = frozenset()) -> list[tuple[list[Any], dict[str, Any]]]:
     """`count` deterministic calls: (args, kwargs). Parameters with defaults are sometimes left
     out, so the defaults are exercised too."""
-    params = params_of(fn)
+    params = params_of(fn, placeholders)
     gen = Generator(seed)
     calls = []
     optional = [k for k, p in enumerate(params) if p.has_default]

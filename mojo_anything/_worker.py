@@ -23,6 +23,7 @@ import time
 import traceback
 from pathlib import Path
 
+from mojo_anything import _classes_worker as cw
 from mojo_anything import describe, generate
 from mojo_anything.cases import RecordingError, UnencodableValue, decode_value, encode_value, exception_type_name
 
@@ -277,6 +278,7 @@ def _exported(name: str, fn, module, only) -> bool:
 class State:
     module = None
     before: set[str] = set()
+    classes = None  # _classes_worker.Classes, once a class is recorded
 
 
 def handle(state: State, target: str, request) -> object:
@@ -307,6 +309,40 @@ def handle(state: State, target: str, request) -> object:
             "skipped": skipped,
             "input_problems": _check_inputs(module, functions, inputs),
         }
+    if kind == "plan_classes":
+        # Classes (docs/classes.md): sequences of calls for each, or why it cannot be recorded.
+        _, only, count, seed = request
+        module, planned, skipped = state.module, {}, {}
+        for name, obj in vars(module).items():
+            if not (inspect.isclass(obj) and obj.__module__ == module.__name__ and (name in only if only else not name.startswith("_"))):
+                continue
+            try:
+                cw.recordable_class(obj, module)
+                cw.field_kinds(obj, module)  # its fields can be judged: refused here, with the reason, if not
+                planned[name] = cw.plan(obj, count, seed)
+            except (cw.NotRecordable, generate.Unrecordable) as e:
+                skipped[name] = str(e)
+        return {"module": module.__name__, "classes": planned, "skipped": skipped}
+    if kind in ("run_seq", "rerun_step", "register_classes") and state.classes is None:
+        state.classes = cw.Classes(state.module)
+    if kind == "register_classes":
+        for name in request[1]:
+            state.classes.register(getattr(state.module, name))
+        return None
+    if kind == "rerun_step":
+        _, cls_name, method, state_enc, args, kwargs = request
+        try:
+            return {"line": cw.rerun(state.module, state.classes, cls_name, method, state_enc, args, kwargs)}
+        except cw.NotRecordable as e:
+            return {"refused": str(e)}
+    if kind == "run_seq":
+        _, seq = request
+        try:
+            lines = cw.run(state.module, state.classes, seq)
+        except cw.NotRecordable as e:
+            return {"refused": str(e)}
+        fields = {cls.__name__: names for cls, names in state.classes.fields.items() if names is not None}
+        return {"lines": lines, "fields": fields, "qualnames": {cls.__name__: state.classes.qualname(cls) for cls in state.classes.fields}}
     if kind == "bench":
         from mojo_anything import _timing
 
@@ -329,9 +365,38 @@ def handle(state: State, target: str, request) -> object:
                 functions[name] = describe.describe(fn, module)
             except generate.Unrecordable as e:
                 skipped[name] = str(e)
-        for name in sorted(set(only or []) - set(functions) - set(skipped)):
+        # Classes (docs/classes.md): each method gets the rule a function gets.
+        classes, skipped_classes = {}, {}
+        for name, obj in vars(module).items():
+            if not (inspect.isclass(obj) and obj.__module__ == module.__name__ and (name in (only or []) if only else not name.startswith("_"))):
+                continue
+            reason = None
+            for member_name, member in vars(obj).items():
+                fn = member.__func__ if isinstance(member, (staticmethod, classmethod)) else member
+                if inspect.isfunction(fn):
+                    try:
+                        generate.check_recordable(fn, module)
+                    except generate.Unrecordable as e:
+                        reason = f"{member_name} {e}"
+                        break
+            if reason:
+                skipped_classes[name] = reason
+            else:
+                classes[name] = obj
+        for name, obj in list(classes.items()):
+            if obj.__bases__ != (object,):  # exceptions, enums, hierarchies: not ported as structs
+                del classes[name]
+                skipped_classes[name] = f"has bases {[c.__name__ for c in obj.__bases__]}: only classes without a base become structs"
+        structs = {obj: name for name, obj in classes.items()}
+        for name, obj in list(classes.items()):
+            try:
+                classes[name] = describe.describe_class(obj, module, structs)
+            except Exception as e:  # noqa: BLE001 - a class that cannot be described is left out, with why
+                del classes[name]
+                skipped_classes[name] = str(e) if isinstance(e, generate.Unrecordable) else f"cannot be described: {type(e).__name__}: {e}"
+        for name in sorted(set(only or []) - set(functions) - set(skipped) - set(classes) - set(skipped_classes)):
             skipped[name] = "is not an exported function of the unit"
-        return {"module": module.__name__, "functions": functions, "skipped": skipped}
+        return {"module": module.__name__, "functions": functions, "skipped": skipped, "classes": classes, "skipped_classes": skipped_classes}
     if kind == "params":
         # For fuzz: each function's parameters and the shape of their values (generate.shape_of).
         _, names = request
@@ -371,6 +436,9 @@ class Opened:
             path = os.fsdecode(args[0])
             if not path.endswith((".py", ".pyc")):
                 cls.paths.add(os.path.realpath(path))
+
+
+cw._OPENED = Opened  # class calls track files and imports as function calls do
 
 
 def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:

@@ -17,7 +17,7 @@ pixi run python -m mojo_anything.record path/to/unit.py --out recordings/unit --
 | Option | Meaning |
 | --- | --- |
 | `--fn NAME` | Record only this function (repeatable). Default: every public function defined in the unit; a private one (`_crc32`) only when named. |
-| `--inputs FILE` | Extra calls, one per line: `{"fn": name, "args": [...], "kwargs": {...}}`, values encoded as in the schema. `"src": "inputs"`. |
+| `--inputs FILE` | Extra calls, one per line: `{"fn": name, "args": [...], "kwargs": {...}}`, values encoded as in the schema, or a sequence on a class (`{"seq": ...}`, see Classes). `"src": "inputs"`. |
 | `--cases N` | Generated cases per function (default 200). `0`: only `--from-tests` and `--inputs`. |
 | `--from-tests ARGS` | Also record the calls the original's own tests make. Pytest arguments as one string: `tests/`, `'tests/test_x.py -k fast'`. `"src": "tests"`. |
 | `--test-calls N` | Distinct test calls kept per function (default 500), sampled across the run. |
@@ -145,6 +145,28 @@ The fingerprint covers, by content, the unit's file and every module it imported
 standard library (compiled extensions and lazy imports during calls included), plus Python version,
 platform, time zone and locale. Paths are relative to the unit's folder or the Python environment
 (`{python}/...`), so the recording holds no home directory and matches on another clone.
+
+## Classes (#64, docs/classes.md)
+
+A public class (or one `--fn` names) is recorded by **sequences of calls**: a constructor with
+generated arguments, then up to 8 of its public and special methods chosen at random, so methods
+run on states only several calls reach. Each call is a case with the instance's fields before
+(`self`) and after (`self_after`); the recording is `recording@2`, with each class's qualified
+name and fields in `unit.classes`. An argument hinted with the class, or the `other` of a binary
+special method (`__eq__`, `__add__`), is an instance made by a constructor call of the plan.
+
+A class is left out, with why, when:
+- it has a base, `__slots__`, a property or a static or class method, or a method fails the rule a
+  function gets (the environment, the clock, mutable module state, `*args`);
+- a state breaks the rule on fields: each holds a deeply immutable value, or exactly a list, dict
+  or set of them (checked on every state, the instances among the arguments and results too);
+- a call does something else on an instance rebuilt from its recorded fields (without calling
+  `__init__`): its behavior depends on state the fields do not hold;
+- the two runs differ, as for functions.
+
+`--inputs` takes sequences on a class: `{"seq": {"cls": "Stack", "init": [args, kwargs], "steps":
+[["push", [1], {}], ...]}}` (fuzz prints such a line for what it finds); never a bare `self`, so
+every state is one the original reaches. Not yet for classes: `--from-tests`.
 
 ## Limits for now
 

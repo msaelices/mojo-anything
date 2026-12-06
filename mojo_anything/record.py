@@ -156,6 +156,16 @@ def _read_inputs(path: Path) -> list[dict]:
         except json.JSONDecodeError as e:
             raise RecordFailed(f"{path}:{number}: not JSON: {e}") from None
         shape = '{"fn": name, "args": [...], "kwargs": {...}}'
+        if type(data) is dict and set(data) == {"seq"}:  # calls on an instance of a class (docs/classes.md)
+            seq = data["seq"]
+            if not (type(seq) is dict and set(seq) == {"cls", "init", "steps"} and type(seq["cls"]) is str
+                    and type(seq["init"]) is list and len(seq["init"]) == 2 and type(seq["init"][0]) is list and type(seq["init"][1]) is dict
+                    and type(seq["steps"]) is list
+                    and all(type(st) is list and len(st) == 3 and type(st[0]) is str and type(st[1]) is list and type(st[2]) is dict
+                            for st in seq["steps"])):
+                raise RecordFailed(f'{path}:{number}: a sequence is {{"seq": {{"cls": name, "init": [args, kwargs], "steps": [[method, args, kwargs], ...]}}}}')
+            calls.append({"seq": seq})
+            continue
         if type(data) is not dict or set(data) - {"fn", "args", "kwargs"}:
             raise RecordFailed(f"{path}:{number}: each line is {shape}, with no other keys")
         if type(data.get("fn")) is not str or type(data.get("args", [])) is not list or type(data.get("kwargs", {})) is not dict:
@@ -302,6 +312,184 @@ def _fingerprint_of(original: Original) -> dict:
     return answer
 
 
+def _sequence_problem(seq: dict, classes: set[str]) -> str | None:
+    """Why a sequence from --inputs cannot be run: it must reach every state by calls. An instance
+    argument is a constructor call (`{"$new": [Class, args, kwargs]}`) of a class being recorded,
+    never a state (`$obj`) or `$self`."""
+    def walk(value):
+        if isinstance(value, dict):
+            if "$obj" in value or "$self" in value:
+                return "an instance is given as a state ($obj, $self): give it as a constructor call, {\"$new\": [Class, args, kwargs]}"
+            if "$new" in value:
+                new = value["$new"]
+                if not (type(new) is list and len(new) == 3 and type(new[0]) is str and type(new[1]) is list and type(new[2]) is dict):
+                    return '$new is [Class, args, kwargs]'
+                if new[0] not in classes:
+                    return f"$new names {new[0]!r}, which is not a class being recorded"
+                return walk(new[1]) or walk(new[2])
+            return next((p for p in map(walk, value.values()) if p), None)
+        if isinstance(value, list):
+            return next((p for p in map(walk, value) if p), None)
+        return None
+    return walk([seq["init"], [step[1:] for step in seq["steps"]]])
+
+
+def call_original(original: Original, fn: str, args: list, kwargs: dict, self_: dict | None, registered: set) -> tuple[str, Any]:
+    """One recorded call again on the original: a function, a constructor, or a method on an
+    instance rebuilt from its recorded state (docs/classes.md). (status, line); a line record
+    could not hold is `{"dropped": ...}`, as for functions. `registered`: the classes this
+    process knows already, updated."""
+    if "." not in fn:
+        return original.request(("call", fn, args, kwargs))
+    cls, _, method = fn.partition(".")
+    # The called class, and every class whose instances the call is given (by its qualified name).
+    wanted = {cls} | {q.rpartition(".")[2] for q in re.findall(r'"\$obj": \["([^"]+)"', json.dumps([args, kwargs]))}
+    if wanted - registered:
+        original.request(("register_classes", sorted(wanted - registered)))
+        registered |= wanted
+    if method == "__init__":
+        status, answer = original.request(("run_seq", {"cls": cls, "init": [args, kwargs], "steps": []}))
+        key = "lines"
+    else:
+        status, answer = original.request(("rerun_step", cls, method, self_, args, kwargs))
+        key = "line"
+    if status != "ok":
+        return status, answer
+    if key not in answer:
+        return "ok", {"dropped": answer.get("refused", "not recordable")}
+    line = answer["lines"][0] if key == "lines" else answer["line"]
+    return "ok", {k: v for k, v in line.items() if not k.startswith("_") or k in ("_opened", "_absent")}
+
+
+def _record_classes(planned: dict, first: Original, second: Original, target: str, load_timeout: float, timeout: float,
+                    seed: int, compare_messages: bool, report: Report) -> tuple[list[Case], dict, list[str]]:
+    """Record each class (docs/classes.md): its sequences run twice, in two processes and opposite
+    orders (the second makes each sequence twice), and each method call again, in a third
+    process, on an instance rebuilt from its recorded state. A class is kept when every run
+    agrees, every state keeps the rules on fields, and the same call on the same state always has
+    the same outcome. Returns the cases, `unit.classes` and the files the calls opened."""
+    from mojo_anything.cases import _call_key, _outcome_key
+
+    kept: dict[str, list[Case]] = {}
+    unit: dict[str, dict] = {}
+    opened: list[str] = []
+    names = list(planned)
+    rerunner = Original(target, timeout, load_timeout)
+    try:
+        for original in (first, second, rerunner):
+            original.request(("register_classes", names), load_timeout)
+        seen_fields: dict[str, list] = {}  # from every run: a class built only as another's argument
+        seen_qualnames: dict[str, str] = {}
+        deferred = []
+        for name in names:
+            sequences = planned[name]["sequences"]
+            if not sequences:  # --cases 0, and no sequence on it in --inputs
+                deferred.append(name)
+                continue
+            order = list(range(len(sequences)))
+            random.Random(seed).shuffle(order)
+            runs: dict[int, list] = {}
+            refused = None
+            for original, indexes in ((first, list(range(len(sequences)))), (second, [i for i in order for _ in (0, 1)])):
+                for i in indexes:
+                    calls = 1 + len(sequences[i]["steps"])  # --timeout is per call
+                    status, answer = original.request(("run_seq", sequences[i]), timeout * calls)
+                    if status != "ok":
+                        refused = (f"a sequence of {calls} calls did not finish within {timeout}s per call: raise --timeout"
+                                   if status == "timeout" else f"could not be run: {status}: {answer}")
+                    elif "refused" in answer:
+                        refused = answer["refused"]
+                    if refused:
+                        break
+                    runs.setdefault(i, []).append(answer)
+                if refused:
+                    break
+            if not refused and any(len({json.dumps([_comparable(line, compare_messages) for line in a["lines"]]) for a in runs[i]}) > 1 for i in runs):
+                refused = ("gives different results when the same calls run again or after other calls: "
+                           "it reads the clock, random, the environment or state outside its fields")
+            for answers in runs.values():
+                for a in answers:
+                    for other, names_ in a["fields"].items():
+                        seen_fields.setdefault(other, names_)
+                    seen_qualnames.update(a["qualnames"])
+            if not refused:
+                refused = _rerun_rebuilt(rerunner, name, runs, compare_messages, timeout)
+            if refused:
+                report.skipped[name] = refused
+                continue
+            fields = next((a["fields"][name] for answers in runs.values() for a in answers if name in a["fields"]), None)
+            if fields is None:
+                report.skipped[name] = "no generated call built an instance: every constructor call raised"
+                continue
+            mine, seen = [], {}
+            try:
+                for i in sorted(runs):
+                    for line in runs[i][0]["lines"]:
+                        opened += line.get("_opened", []) + ["?" + n for n in line.get("_absent", [])]
+                        data = {k: v for k, v in line.items() if not k.startswith("_")} | {"src": sequences[i].get("src", "generated")}
+                        case = Case.from_json(data)
+                        key, outcome = _call_key(case), _outcome_key(data, compare_messages)
+                        if seen.setdefault(key, outcome) != outcome:
+                            raise RecordingError(f"{case.fn} gives two outcomes for the same call on the same state: "
+                                                 "its behavior depends on state the fields do not hold")
+                        mine.append(case)
+            except RecordingError as e:
+                report.skipped[name] = str(e)
+                continue
+            kept[name] = mine
+            unit[name] = {"qualname": next(a["qualnames"][name] for answers in runs.values() for a in answers), "fields": fields}
+        for name in deferred:  # its instances only as arguments of another class's calls
+            if name in seen_fields:
+                kept[name], unit[name] = [], {"qualname": seen_qualnames[name], "fields": seen_fields[name]}
+            else:
+                report.skipped[name] = "no calls on it: give a sequence on it in --inputs, or record with --cases above 0"
+    finally:
+        rerunner.close()
+    # A class whose cases hold instances of a class left out cannot be recorded either.
+    changed = True
+    while changed:
+        changed = False
+        qualnames = {info["qualname"] for info in unit.values()}
+        for name in list(kept):
+            if any(_holds_other(case, qualnames) for case in kept[name]):
+                report.skipped[name] = "its calls take or return instances of a class that could not be recorded"
+                del kept[name], unit[name]
+                changed = True
+    return [c for cases in kept.values() for c in cases], unit, opened
+
+
+def _rerun_rebuilt(rerunner: Original, name: str, runs: dict, compare_messages: bool, timeout: float) -> str | None:
+    for i in sorted(runs):
+        for line in runs[i][0]["lines"]:
+            if "self" not in line:
+                continue  # a constructor: nothing to rebuild
+            method = line["fn"].partition(".")[2]
+            status, answer = rerunner.request(("rerun_step", name, method, line["self"], line["args"], line["kwargs"]), timeout)
+            if status != "ok":
+                return f"{line['fn']} could not be run again on a rebuilt instance: {status}: {answer}"
+            if "refused" in answer:
+                return answer["refused"]
+            again = {k: v for k, v in answer["line"].items() if not k.startswith("_")}
+            if _comparable(again, compare_messages) != _comparable({k: v for k, v in line.items() if not k.startswith("_")}, compare_messages):
+                return (f"{line['fn']} does something else on an instance rebuilt from its fields: "
+                        "its behavior depends on state the fields do not hold")
+    return None
+
+
+def _holds_other(case: Case, qualnames: set[str]) -> bool:
+    from mojo_anything.cases import Obj
+
+    def walk(v):
+        if isinstance(v, Obj):
+            return v.qualname not in qualnames or any(walk(x) for _, x in v.fields)
+        if isinstance(v, (list, tuple, set, frozenset)):
+            return any(walk(x) for x in v)
+        if isinstance(v, dict):
+            return any(walk(k) or walk(x) for k, x in v.items())
+        return False
+    return any(walk(v) for v in [*case.args, *case.kwargs.values(), *case.args_after, *case.kwargs_after.values(), case.ok])
+
+
 def record(
     target: str,
     out: Path,
@@ -341,6 +529,8 @@ def record(
         if float_tolerance > MAX_TOLERANCE_WITHOUT_FLAG and not allow_large_tolerance:
             raise RecordFailed(f"--float-tolerance above {MAX_TOLERANCE_WITHOUT_FLAG} hides real differences; pass --allow-large-tolerance only if the user decided so")
     extra = _read_inputs(inputs) if inputs is not None else []
+    sequences_in = [c["seq"] for c in extra if "seq" in c]
+    extra = [c for c in extra if "seq" not in c]
     report = Report()
     originals = [Original(target, timeout, load_timeout) for _ in range(3)]
     try:
@@ -350,12 +540,31 @@ def record(
             if from_tests:
                 captured, test_warnings = _capture_from_tests(target, from_tests, test_calls, seed, tests_timeout, functions)
                 report.warnings.extend(test_warnings)
-            status, plan = planner.request(("plan", functions, count, seed, extra), load_timeout)
+            # Classes first (docs/classes.md): the names among `functions` that are classes.
+            status, class_plan = planner.request(("plan_classes", functions, count, seed), load_timeout)
             if status != "ok":
-                raise RecordFailed(f"could not plan {target}: {status}: {plan}")
+                raise RecordFailed(f"could not plan {target}: {status}: {class_plan}")
+            class_names = set(class_plan["classes"]) | set(class_plan["skipped"])
+            only = [n for n in functions if n not in class_names] if functions else None
+            if functions and not only:
+                plan = {"module": class_plan["module"], "functions": {}, "skipped": {}, "input_problems": []}
+            else:
+                status, plan = planner.request(("plan", only, count, seed, extra), load_timeout)
+                if status != "ok":
+                    raise RecordFailed(f"could not plan {target}: {status}: {plan}")
             fingerprint = _fingerprint_of(planner)
             planner.close()
-            report.skipped = dict(plan["skipped"])
+            report.skipped = dict(plan["skipped"]) | dict(class_plan["skipped"])
+            if count == 0:  # only the given calls, as for functions
+                for planned_class in class_plan["classes"].values():
+                    planned_class["sequences"] = []
+            for seq in sequences_in:
+                if seq["cls"] not in class_plan["classes"]:
+                    raise RecordFailed(f"{inputs}: {seq['cls']} {class_plan['skipped'].get(seq['cls'], 'is not a class of the unit being recorded')}")
+                problem = _sequence_problem(seq, set(class_plan["classes"]))
+                if problem:
+                    raise RecordFailed(f"{inputs}: a sequence on {seq['cls']}: {problem}")
+                class_plan["classes"][seq["cls"]]["sequences"].append({**seq, "src": "inputs"})
             if plan["input_problems"]:
                 raise RecordFailed(f"{inputs}: " + "; ".join(plan["input_problems"]))
             calls = [{"fn": fn, "args": a, "kwargs": k, "src": "generated"} for fn, items in plan["functions"].items() for a, k in items]
@@ -376,8 +585,8 @@ def record(
                     "kept": len(wanted),
                 }
             _require_named(functions if require_named else None, report.skipped)
-            if not calls:
-                raise RecordFailed(f"nothing to record in {target}: " + ("; ".join(f"{k} {v}" for k, v in plan["skipped"].items()) or "no exported functions"))
+            if not calls and not class_plan["classes"]:
+                raise RecordFailed(f"nothing to record in {target}: " + ("; ".join(f"{k} {v}" for k, v in report.skipped.items()) or "no exported functions or classes"))
 
             # The second run shuffles the order and makes each call twice in a row, so state left
             # by earlier calls shows up whether its effect depends on order, on count or on both.
@@ -452,12 +661,30 @@ def record(
             for fn in plan["functions"]:
                 if fn not in report.per_fn and fn not in report.skipped:
                     report.skipped[fn] = "has no cases: no generated, test or input call reached it"
-            if not cases:
+            if not cases and not class_plan["classes"]:
                 raise RecordFailed(f"nothing left to record in {target}: " + "; ".join(f"{k} {v}" for k, v in report.skipped.items()))
             if len(cases) != expected:
                 raise RecordFailed(f"recorded {len(cases)} of {expected} calls; nothing was written")
 
             _require_named(functions if require_named else None, report.skipped)
+            class_cases, classes_unit, class_opened = _record_classes(class_plan["classes"], first, second, target, load_timeout, timeout,
+                                                                      seed, compare_messages, report)
+            for path in class_opened:  # as for functions: data next to the unit is fingerprinted, the rest refused
+                if path.startswith("?"):
+                    fingerprint["files"][path] = _worker.ABSENT
+                    continue
+                p = Path(path)
+                if unit_root is not None and p.is_relative_to(unit_root) and p.is_file():
+                    fingerprint["files"][str(p.relative_to(unit_root))] = hashlib.sha256(p.read_bytes()).hexdigest()
+                elif not any(p.is_relative_to(d) for d in python_dirs):
+                    raise RecordFailed(f"a class's method reads a file outside the unit's folder ({p.name}): it depends on the machine; nothing was written")
+            fingerprint["files"] = dict(sorted(fingerprint["files"].items()))
+            cases.extend(class_cases)
+            _require_named(functions if require_named else None, report.skipped)
+            for case in class_cases:
+                report.per_fn[case.fn][case.outcome()] += 1
+            if not cases:
+                raise RecordFailed(f"nothing left to record in {target}: " + "; ".join(f"{k} {v}" for k, v in report.skipped.items()))
             for fn, counts in report.per_fn.items():
                 if counts["timeout"] == sum(counts.values()):
                     raise RecordFailed(f"every call to {fn} timed out: the recording would hold no behavior. Raise --timeout, or check what it does on first use")
@@ -471,7 +698,10 @@ def record(
 
             for fn, counts in report.per_fn.items():
                 total = sum(counts.values())
-                if counts["err"] * 2 > total:
+                if counts["err"] * 2 > total and "." in fn:
+                    report.warnings.append(f"{fn} raised in {counts['err']} of {total} cases, on the states the generated sequences reached "
+                                           "(an empty container, say): type hints on its methods help the sequences reach other states")
+                elif counts["err"] * 2 > total:
                     report.warnings.append(f"{fn} raised in {counts['err']} of {total} cases: the generated inputs may have the wrong types; add type hints or real inputs with --inputs")
                 if counts["timeout"]:
                     report.warnings.append(f"{fn} timed out in {counts['timeout']} cases (limit {timeout}s)")
@@ -481,11 +711,12 @@ def record(
                 "language": "python",
                 "module": plan["module"],
                 "target": target_path.name if target_path.suffix == ".py" else target,
-                "functions": sorted(report.per_fn),
+                "functions": sorted(fn for fn in report.per_fn if "." not in fn),
                 "skipped": report.skipped,
                 "generator": {"cases_per_function": count, "seed": seed},
                 **({"from_tests": {k: v for k, v in report.tests.items() if k != "kept"} | {"calls_per_function": test_calls}} if report.tests else {}),
                 "timeout": timeout,
+                **({"classes": classes_unit} if classes_unit else {}),
             }
             settings = {"compare_messages": compare_messages, "float_tolerance": float_tolerance}
             try:

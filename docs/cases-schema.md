@@ -6,7 +6,7 @@ Two files in the unit's directory, read and written by `mojo_anything/cases.py`:
 - `recording.json`: the sidecar: schema, fingerprint of the original, record-time settings, case
   count and hash.
 
-Schema id: `mojo-anything/recording@1`, bumped by any change to either file's shape.
+Schema id: `mojo-anything/recording@1` for functions, `mojo-anything/recording@2` for a unit with ported classes (see below), bumped by any change to either file's shape.
 
 ## `cases.jsonl`
 
@@ -26,6 +26,7 @@ Schema id: `mojo-anything/recording@1`, bumped by any change to either file's sh
 | `stdout` | What the call printed. Always present. |
 | `args_after`, `kwargs_after` | The arguments after the call, so in-place mutation is checked. After a `timeout` or `crash` they repeat `args` and are not compared. Always present, written by whoever ran the call; no default. `record` must snapshot the arguments *before* the call and pass that as `args`: post-call objects in both would record a mutated input and let a no-op port pass. `Case.returned` and `Case.raised` snapshot every argument when the case is built, so later mutation of the caller's objects cannot leak in. |
 | `src` | Origin: `generated`, `inputs`, `tests` or `fuzz`. |
+| `self`, `self_after` | Only for a call on an instance of a ported class (`recording@2`, [classes.md](classes.md)): the instance's fields before and after the call, by name, in the class's order. `fn` is then `Class.__init__` (no `self`; `self_after` exactly when it returned) or `Class.method` (both always; after a `timeout` or `crash`, `self_after` repeats `self`). |
 
 Exactly one of `ok`, `err`, `crash`, `timeout` is present. A line is refused when a field is
 missing, unknown or mistyped, it has zero or several outcomes, `err` lacks `type` or `message`,
@@ -69,9 +70,14 @@ anything else: `{"$int": 1.9}`, `{"$set": "abc"}`, an unsorted set, a small int 
 | `set`, `frozenset` | `{"$set": [...]}`, `{"$frozenset": [...]}`, items sorted for a deterministic file |
 | `dict` with string keys, none starting with `$` | JSON object, key order kept |
 | any other `dict` | `{"$dict": [[key, value], ...]}`, order kept |
+| an instance of a ported class (`recording@2`) | `{"$obj": ["module.QualName", {"field": value, ...}]}`, fields in the class's order; compared by fields, never by `__eq__` |
+| a method's result that **is** `self` | `{"$self": true}`: identity, which a copy does not match; only as the whole result of a method (not a constructor's, not nested, not in arguments or fields) |
+| `NotImplemented` (`recording@2` only) | `{"$NotImplemented": true}` |
+
+An instance is never a field of another (a field cannot hold an instance, docs/classes.md), a set member or a dict key: such a case is refused and counted, since two distinct instances with equal fields are two members in Python and one here.
 
 - A subclass of `int`, `float` or `str` is recorded as its plain value.
-- Anything else (functions, open files, class instances, `Decimal`, `datetime`, numpy arrays)
+- Anything else (functions, open files, instances of classes that are not ported, `Decimal`, `datetime`, numpy arrays)
   raises `UnencodableValue`. `record` must count and report such cases, never drop them silently.
   New markers can add `Decimal`, `datetime` and dataclasses by value.
 - Ints beyond 2**53 are kept exact. Ints beyond 64 bits are what a Mojo `Int` cannot hold; `diff`
@@ -108,6 +114,14 @@ anything else: `{"$int": 1.9}`, `{"$set": "abc"}`, an unsorted set, a small int 
   the fingerprint afterwards is detected.
 - `appended` accounts, with its own hash, for cases `fuzz` added after the recorded ones
   (`append_fuzz_cases`); a line neither section accounts for is refused.
+- **`recording@2`**, for a unit with ported classes: `unit.classes` maps each class to its
+  qualified name and its field names in order, `{"Stack": {"qualname": "m.Stack", "fields":
+  ["items"]}}`, covered by `cases.sha256` like the rest of the header. Every state a case holds
+  (`self`, `self_after`, each `$obj`) must have exactly its class's fields, in that order, so a
+  port renaming or adding a field is refused when the recording is read. The call key that must
+  have one outcome is `(fn, self, args, kwargs)`: the same method and arguments on two states are
+  two calls. A recording without classes is `recording@1`, byte for byte as before; both are
+  read, and a schema that does not match the unit is refused.
 
 **What the hashes do and do not stop.** Plain, unkeyed SHA-256 catches accidental edits and an
 agent editing `cases.jsonl` or a setting, not one that also rewrites the sidecar with fresh hashes. Deliberate tampering is `gate`'s job ([gate.md](gate.md)): it re-runs the

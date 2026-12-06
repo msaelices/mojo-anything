@@ -1,8 +1,8 @@
 # Porting classes (design, #64)
 
-**Status: proposed.** Nothing here is implemented yet. This page fixes the design before the code:
-what analyze accepts, how a call on an instance is recorded and compared, and what bridge
-generates. Each part lands in its own pull request (order at the end).
+**Status: implemented** for classes without a base (analyze, record, bridge, diff, fuzz, gate).
+This page is the design: what analyze accepts, how a call on an instance is recorded and
+compared, and what bridge generates. Where the code went further than the design, it says so.
 
 Today only module-level functions are ported, and a class stays in Python even when it is plain.
 Mojo writes such a class as a `struct`, and Mojo 1.2 binds a struct to Python as a type
@@ -29,14 +29,17 @@ ported), each reason at `file:line`. It is accepted when:
   instance (in a method, or from elsewhere in the unit), none is deleted, and `__init__` neither
   calls methods of `self` nor lets `self` escape (stores it, passes it on, returns it). A private
   name is keyed by its mangled form (`self.__x` is `_Counter__x`) in the state and the shim.
-- **Fields that cannot be aliased**: each field holds an immutable value (`None`, `bool`, `int`,
-  `float`, `str`, `bytes`, a `tuple` or `frozenset` of these), or a mutable container (`list`,
-  `dict`, `set`) that **never escapes**: built inside the class (`self.items = []`,
-  `self.items = list(items)`; never `self.items = items`), and never returned, yielded, passed to
-  a call other than its own methods and built-ins that do not keep it, or stored elsewhere. Then
-  no caller can hold a reference into the instance, which is what the port cannot reproduce (see
-  Aliasing). A field holding an instance of a class, its own included, is refused (a struct
-  cannot contain itself: Mojo 1.2 refuses `Optional[Node]` in `Node`).
+- **Fields that cannot be aliased**: each field is a *scalar* (immutable values), a *container*
+  the class builds itself (a literal, `list(...)`, `sorted(...)`, `.copy()`; never
+  `self.items = items`), or *untyped* (a parameter kept as given). A container appears only where
+  it cannot be shared: the receiver of a method that does not hand it out, an index's base, an
+  argument of a built-in that keeps nothing, a loop's iterable, a comparison, or an argument of
+  the class's own method that uses it the same way; never returned, stored, captured or put in
+  another value. record checks, in every recorded state, that scalars and untyped fields hold
+  immutable values and containers immutable elements, so no caller can hold a reference into the
+  instance, which is what the port cannot reproduce (see Aliasing). A field holding an instance
+  of a class, its own included, is refused (a struct cannot contain itself: Mojo 1.2 refuses
+  `Optional[Node]` in `Node`).
 - **Class attributes** are immutable values, never assigned or mutated (they become `comptime`
   constants), as F4 asks of module state.
 - **Methods** are instance methods whose bodies are portable, as for functions.
@@ -105,9 +108,20 @@ several calls reach (a `pop` on a non-empty stack).
 - **Where states come from.** Generated cases build an instance from generated constructor
   arguments, then run a random sequence of method calls on it, each call a case. `--from-tests`
   records the calls the tests make, the state snapshotted before each. `--inputs` gives call
-  sequences (`{"seq": [{"fn": "Stack.__init__", ...}, {"fn": "Stack.push", ...}]}`), never a bare
-  `self`: every recorded state is one the constructor and the methods reach, so no case asks the
+  sequences (`{"seq": {"cls": "Stack", "init": [args, kwargs], "steps": [["push", [1], {}]]}}`,
+  an instance argument as a constructor call `{"$new": [Class, args, kwargs]}`), never a bare
+  `self` or `$obj`: every recorded state is one the constructor and the methods reach, so no case asks the
   port to accept a state the original could not be in.
+- **Values a field may hold, checked in every state.** analyze judges fields by their source; what
+  source cannot show, record checks on every state it sees (`self` and `self_after` of each call,
+  each instance among the arguments after the call and in results, fuzz's states too): a scalar or
+  untyped field holds a deeply immutable value (`None`, `bool`, `int`, `float`, `complex`, `str`,
+  `bytes`, and tuples and frozensets of these; not `bytearray`, not an instance, not a callable);
+  a container field is exactly a `list`, `dict` or `set` (not a `defaultdict`, `Counter`, `deque`
+  or a user type a `.copy()` could give) whose elements, keys and members are deeply immutable. A
+  class one recorded state breaks is refused, with the state. Each method also passes the rule
+  record applies to a function (environment, clock, random, callbacks, mutable module state):
+  `describe` checks it next to the original.
 - **The state is the whole state.** record runs each method case a second time, on an instance
   rebuilt from the encoded `self` (`object.__new__` and the fields), and requires the same
   outcome and `self_after`. A class whose behavior depends on something the fields miss (a cache,
@@ -117,9 +131,15 @@ several calls reach (a `pop` on a non-empty stack).
 
 `diff`, `fuzz` and `gate` build the port's instance from `self` (`_from_state`), call the method,
 and compare the outcome, `stdout`, the arguments after the call and `self_after` (`_state()`), by
-the same rules as values. If `_from_state` refuses a recorded state, the recording is at fault and
-record refuses it, so it never counts against the port. The held-out draw runs fresh sequences,
-as record does.
+the same rules as values. A state `_from_state` refuses is the port's refusal, as for an argument
+its types cannot hold (an int beyond 64 bits in a field, say): known-diffs' `int-beyond-i64` sees
+the state's values too. The held-out draw runs fresh sequences, as record does, and replays each
+on one port instance built by its constructor, so state a port keeps outside its fields, or an
+instance from `_from_state` behaving otherwise, shows.
+
+Two kinds of method no port can match are refused by record, with the reason: one that changes
+an instance it was given, and one that returns an instance it was given, itself (the bindings
+hand the port a copy of an instance argument, so the caller would see neither).
 
 ## Identity
 
@@ -132,8 +152,9 @@ selftest row plants a port that returns a copy.
 
 ## What bridge generates
 
-- In `port.mojo`: a `struct` stub per class, its fields typed from `__init__`'s annotations (an
-  untyped field is a `PythonObject`, a declared call into Python), and a stub per method.
+- In `port.mojo`: a `struct` stub per class, its fields typed from `__init__`'s annotations and
+  the recorded values, and a stub per method. A field typed `PythonObject` would let a mutable
+  value through the port's own types, so a class whose field needs one is refused, not bridged.
 - In the bindings: the type (`add_type`), its constructor, each method, and `_from_state` and
   `_state`. These are generated, never written by the agent: `bridge check` already refuses a
   folder whose bindings differ from what bridge generates, and gate runs it.

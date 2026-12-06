@@ -60,13 +60,21 @@ SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}
 # Ways Mojo code reaches Python, or native code, other than through a declared PythonObject
 # value. A heuristic: it reads the port's source, so `gate` also runs the port where the
 # original cannot be imported (#8, #11).
+# The special methods of a ported class its Mojo code may call by name (`s.__len__()`): operators,
+# comparisons, conversions. Never one that walks to the interpreter (an allowlist).
+PORTED_SPECIAL = {f"__{n}__" for n in ("eq", "ne", "lt", "le", "gt", "ge", "len", "bool", "contains", "hash", "repr", "str", "neg", "pos",
+                                        "abs", "invert", "index", "int", "float", "getitem", "setitem")} | {
+    f"__{p}{op}__" for op in ("add", "sub", "mul", "truediv", "floordiv", "mod", "pow", "matmul", "lshift", "rshift", "and", "or", "xor")
+    for p in ("", "r", "i")}
 PYTHON_CALLS = re.compile(
     r"\bPython\s*\.\s*\w+|\bcpython\b|\bCPython\b|\bexternal_call\b|\b(?:Owned)?DLHandle\b"
     r"|\bimport\s+std\.python\b|\bfrom\s+std\.python(?:\.\w+)*\s+import\b(?!\s+PythonObject\s*$)"
     r"|\bfrom\s+std\s+import\b.*\bpython\b|\bstd\s*\.\s*python\s*\.\s*Python\b"
     # Native ways out: starting programs, loading libraries, foreign functions.
     r"|\bstd\s*\.\s*subprocess\b|\bfrom\s+std\s+import\b.*\bsubprocess\b|\bstd\s*\.\s*sys\s*\.\s*ffi\b"
-    r"|\bfrom\s+std\s+import\b.*\bffi\b|\b(?:popen|execv|execvp|execve|fork|system)\s*\("
+    r"|\bfrom\s+std\s+import\b.*\bffi\b|\bstd\s*\.\s*ffi\b|\b(?:popen|execv|execvp|execve|fork|system)\s*\("
+    # State outside the port's values: process-wide globals and the environment.
+    r"|\b(?:setenv|getenv|unsetenv)\b|\b_Global\b"
     # Reading files: data the port reads at run time is read by no check (a table of answers).
     r"|(?<![\w.])open\s*\(|\bFileHandle\b|\bstd\s*\.\s*(?:fs|pathlib|builtin\s*\.\s*file)\b|\bfrom\s+std\s+import\b.*\b(?:fs|pathlib)\b"
     # Any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...): the walks from a
@@ -121,8 +129,12 @@ def stub(name: str, fn: dict) -> str:
     )
 
 
-def port_template(module: str, functions: dict) -> str:
+def port_template(module: str, functions: dict, classes: dict | None = None) -> str:
+    from mojo_anything import bridge_classes
+
+    classes = classes or {}
     uses_python = any("PythonObject" in t for fn in functions.values() for t in [fn["returns"], *(p["mojo"] for p in fn["params"])])
+    uses_python |= any("PythonObject" in str(c) for c in classes.values())
     head = (
         f"# Port of {module}. One function per function of the original, in the same order of\n"
         "# parameters. Bridge typed them from the original's hints; untyped values are PythonObject.\n"
@@ -131,7 +143,11 @@ def port_template(module: str, functions: dict) -> str:
         "# Other .mojo files in this folder can be imported from here.\n"
         + ("from std.python import PythonObject\n" if uses_python else "")
     )
-    return head + "".join("\n\n" + stub(name, fn) for name, fn in functions.items())
+    body = "".join("\n\n" + stub(name, fn) for name, fn in functions.items())
+    if classes:
+        body += "\n\n" + bridge_classes.MARKER_STRUCT
+        body += "".join("\n\n" + bridge_classes.struct_stub(name, info, stub) for name, info in classes.items())
+    return head + body
 
 
 def describe_unit(target: str, functions: list[str] | None, load_timeout: float) -> dict:
@@ -166,7 +182,14 @@ def judge(target: str, functions: list[str] | None, answer: dict, load_timeout: 
         if name in answer["skipped"]:  # record's own reason, already given
             continue
         answer["functions"].pop(name, None)
-        answer["skipped"][name] = f"analyze: {why}"
+        if name in answer.get("classes", {}):
+            answer["classes"].pop(name)
+            answer.setdefault("skipped_classes", {})[name] = f"analyze: {why}"
+        else:
+            answer["skipped"][name] = f"analyze: {why}"
+    for name in list(answer.get("classes", {})):
+        if name not in report["ported_classes"]:
+            answer["classes"].pop(name)
     return report["verdict"]
 
 
@@ -175,14 +198,16 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
     out = Path(out)
     with unit_lock(out):
         answer = describe_unit(target, functions, load_timeout)
-        lost = {fn: why for fn, why in answer["skipped"].items() if functions and fn in functions}
+        if functions:  # only the classes asked for
+            answer["classes"] = {n: c for n, c in answer.get("classes", {}).items() if n in functions}
+        lost = {fn: why for fn, why in {**answer["skipped"], **answer.get("skipped_classes", {})}.items() if functions and fn in functions}
         if lost:
             raise BridgeFailed("cannot bridge the functions asked for: " + "; ".join(f"{fn} {why}" for fn, why in lost.items()))
         clash = [fn for fn in answer["functions"] if fn in SHIM_NAMES or (fn.startswith("__") and fn.endswith("__"))]
         if clash:
             raise BridgeFailed(f"cannot bridge {', '.join(clash)}: the shim uses the name itself, or a module-level dunder would change how Python treats the shim")
-        if not answer["functions"]:
-            raise BridgeFailed(f"nothing to bridge in {target}: " + ("; ".join(f"{k} {v}" for k, v in answer["skipped"].items()) or "no exported functions"))
+        if not answer["functions"] and not answer.get("classes"):
+            raise BridgeFailed(f"nothing to bridge in {target}: " + ("; ".join(f"{k} {v}" for k, v in answer["skipped"].items()) or "no exported functions or classes"))
         verdict = judge(target, functions, answer, load_timeout)
         target_path = Path(target)
         spec = {
@@ -190,15 +215,18 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
             "unit": target_path.name if target_path.suffix == ".py" else target,
             "module": answer["module"],
             "functions": answer["functions"],
-            "skipped": answer["skipped"],
+            "skipped": {**answer["skipped"], **answer.get("skipped_classes", {})},
+            **({"classes": answer["classes"]} if answer.get("classes") else {}),
         }
         _write(out / BRIDGE_FILE, json.dumps(spec, indent=2, sort_keys=True) + "\n")
         port = out / PORT_FILE
         kept = port.exists()
         if not kept:
-            _write(port, port_template(answer["module"], answer["functions"]))
+            _write(port, port_template(answer["module"], answer["functions"], answer.get("classes")))
         warnings = _refresh(out)
-    return {"kept_port": kept, "functions": sorted(answer["functions"]), "skipped": answer["skipped"], "warnings": warnings, "verdict": verdict}
+    skipped = {**answer["skipped"], **answer.get("skipped_classes", {})}
+    return {"kept_port": kept, "functions": sorted(answer["functions"]), "classes": sorted(answer.get("classes", {})),
+            "skipped": skipped, "warnings": warnings, "verdict": verdict}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -287,6 +315,27 @@ def _check_spec(spec: dict) -> None:
     """bridge.json is read as data: refuse anything that would put code into the shim."""
     if spec.get("schema") != SCHEMA:
         raise BridgeFailed(f"{BRIDGE_FILE} is not a {SCHEMA} file: run bridge new again")
+    for cname, info in spec.get("classes", {}).items():
+        from mojo_anything.bridge_classes import RESERVED
+
+        names = [cname, *(f for f, _ in info["fields"]), *info["methods"], *info["returns_self"], *info.get("constants", {})]
+        params = [p for fn in [info["init"], *info["methods"].values()] for p in fn["params"]]
+        if not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) and n not in RESERVED for n in names) \
+                or not all(type(p["name"]) is str and p["name"].isidentifier() and not keyword.iskeyword(p["name"])
+                           and p["name"] not in SHIM_NAMES | RESERVED for p in params):
+            raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r} has a name that cannot be used (or one the shim uses itself)")
+        for literal in info.get("constants", {}).values():
+            try:
+                ast.literal_eval(literal)
+            except (ValueError, SyntaxError):
+                raise BridgeFailed(f"{BRIDGE_FILE}: {cname}: a constant is not a literal") from None
+        for fn in [info["init"], *info["methods"].values()]:
+            for p in fn["params"]:
+                if p["default"] is not None:
+                    try:
+                        ast.literal_eval(p["default"])
+                    except (ValueError, SyntaxError):
+                        raise BridgeFailed(f"{BRIDGE_FILE}: {cname}: the default of {p['name']} is not a literal") from None
     for name, fn in spec["functions"].items():
         if not name.isidentifier() or keyword.iskeyword(name):
             raise BridgeFailed(f"{BRIDGE_FILE}: {name!r} is not a function name")
@@ -343,9 +392,15 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
     return typed, warnings
 
 
-def bindings(module: str, typed: dict) -> str:
+def bindings(module: str, typed: dict, classes: dict | None = None) -> str:
+    from mojo_anything import bridge_classes
+
     needed: set[MojoType] = set()
     wrappers, registrations = [], []
+    if classes:
+        class_wrappers, class_regs, class_needed = bridge_classes.bindings(classes)
+        wrappers += class_wrappers
+        needed |= class_needed
     for name, fn in typed.items():
         needed.update(t for t in fn["types"] + [fn["returns"]] if t.args)
         args = [f"p{i}: PythonObject" for i in range(len(fn["types"]))]
@@ -382,7 +437,7 @@ def bindings(module: str, typed: dict) -> str:
         f'@export\ndef PyInit_{ext}() abi("C") -> PythonObject:\n'
         "    try:\n"
         f'        var m = PythonModuleBuilder("{ext}")\n'
-        + "\n".join(registrations) + "\n"
+        + "\n".join((class_regs if classes else []) + registrations) + "\n"
         "        return m.finalize()\n"
         "    except e:\n"
         '        abort(String("failed to create module: ", e))\n',
@@ -401,7 +456,7 @@ def _python_signature(fn: dict) -> str:
     return ", ".join(out)
 
 
-def shim(spec: dict, typed: dict) -> str:
+def shim(spec: dict, typed: dict, classes: dict | None = None) -> str:
     ext = ext_name(spec["module"])
     lines = [
         f'"""Generated by mojo-anything bridge: the port of {spec["module"]}, with the original\'s signatures.',
@@ -424,20 +479,63 @@ def shim(spec: dict, typed: dict) -> str:
         if mutated and len(names) > 1:
             lines.append(f'    _mojo_anything_rt.distinct(({", ".join(names)},), {mutated!r}, {names!r}, "{name}")')
         lines.append(f"    return _mojo_anything_rt.call(_mojo_anything_ext.{name}{''.join(', ' + n for n in names)})")
+    if classes:
+        from mojo_anything import bridge_classes
+
+        lines += bridge_classes.shim(spec["classes"], classes, _python_signature, spec["module"])
     return "\n".join(lines) + "\n"
 
 
 def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
     """The generated files' contents, from bridge.json and port.mojo; plus warnings."""
+    from mojo_anything import bridge_classes
+
     spec = json.loads((out / BRIDGE_FILE).read_text("utf-8"))
     _check_spec(spec)
-    port = parse_port((out / PORT_FILE).read_text("utf-8"), set(spec["functions"]))
+    raw = (out / PORT_FILE).read_text("utf-8")
+    port = parse_port(raw, set(spec["functions"]))
     typed, warnings = _check_signatures(spec, port)
+    classes_typed = {}
+    if spec.get("classes"):
+        code = _code_only(raw)
+        structs = bridge_classes.parse_structs(code, lambda text: parse_port(text))
+        names = set(spec["classes"])
+        problems = []
+        if not bridge_classes.marker_ok(code):
+            problems.append(f"the `{bridge_classes.MARKER}` struct must be exactly, once:\n" + bridge_classes.MARKER_STRUCT)
+        for name, info in spec["classes"].items():
+            struct = structs.get(name)
+            raw_body = code[struct["span"][0]:struct["span"][1]] if struct else None  # comments and strings blanked
+            classes_typed[name], more, warn = bridge_classes.check_class(name, info, struct, raw_body, _check_method, names)
+            problems += more
+            warnings += warn
+        if problems:
+            raise BridgeFailed(f"{PORT_FILE} does not match the original's classes:\n  " + "\n  ".join(problems))
     files = {
-        f"{ext_name(spec['module'])}.mojo": bindings(spec["module"], typed),
-        f"{shim_name(spec['module'])}.py": shim(spec, typed),
+        f"{ext_name(spec['module'])}.mojo": bindings(spec["module"], typed, classes_typed),
+        f"{shim_name(spec['module'])}.py": shim(spec, typed, classes_typed),
     }
     return files, warnings
+
+
+def _check_method(label: str, fn: dict, sig: dict, struct_names: set[str], is_init: bool = False) -> tuple[dict, list[str]]:
+    """A method or constructor of a struct against the original's, without `self`."""
+    problems = []
+    params = [p for p in sig["params"] if p[0] != "self"]
+    if any(t is None for _, _, t in params):
+        return {}, [f"{label}: write every parameter with a type (no *args, / or *)"]
+    if len(params) != len(fn["params"]):
+        return {}, [f"{label}: the original takes {len(fn['params'])} parameters ({', '.join(p['name'] for p in fn['params'])}), the port takes {len(params)}; keep them in the same order"]
+
+    def parse(text):
+        return ("instance", text) if text in struct_names else mojo_types.parse(text)
+
+    try:
+        types = [parse(t) for _, _, t in params]
+        returns = mojo_types.parse("NoneType") if is_init or fn.get("returns") == "Self" else parse(sig["returns"])
+    except UnsupportedType as e:
+        return {}, [f"{label}: {e}"]
+    return {"params": params, "types": types, "returns": returns}, problems
 
 
 def _refresh(out: Path) -> list[str]:
@@ -581,9 +679,13 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
     `Python.evaluate`, a `PythonObject` it builds, ...): calls back into Python no type
     declares. `gate` refuses them."""
     try:
-        bridged = set(json.loads((Path(out) / BRIDGE_FILE).read_text("utf-8")).get("functions", {}))
-    except (OSError, ValueError, AttributeError):
-        bridged = set()
+        spec = json.loads((Path(out) / BRIDGE_FILE).read_text("utf-8"))
+        bridged = set(spec.get("functions", {}))
+        # A ported class's own special methods may be called by name (`s.__len__()`); never the
+        # ones that walk to the interpreter.
+        own_special = {m for info in spec.get("classes", {}).values() for m in info["methods"]} & PORTED_SPECIAL
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
+        bridged, own_special = set(), set()
     try:
         declared = _declared_functions(_code_only((Path(out) / PORT_FILE).read_text("utf-8")), bridged)
     except OSError:
@@ -603,6 +705,8 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
         code = _code_only(path.read_text("utf-8"))
         for number, line in enumerate(code.splitlines(), start=1):
             for match in PYTHON_CALLS.finditer(line.strip()):
+                if re.fullmatch(r"\.\s*(__\w+__)", match.group(0)) and match.group(0).lstrip(". ") in own_special:
+                    continue
                 hits.append(f"{rel}:{number}: {' '.join(match.group(0).split())}")
         hits += _python_objects(rel, code, declared, own=rel == PORT_FILE)
         if not Path(rel).name.startswith("test_"):
@@ -688,10 +792,17 @@ def check(out: Path, target: str | None = None, *, load_timeout: float = 60.0) -
         return f"{BUILD_FILE} does not list the port's calls into Python as they are; run bridge build"
     if target is not None:
         spec = json.loads((out / BRIDGE_FILE).read_text("utf-8"))
-        answer = describe_unit(target, sorted(spec["functions"]), load_timeout)
+        classes = spec.get("classes", {})
+        answer = describe_unit(target, sorted([*spec["functions"], *classes]), load_timeout)
         if answer["functions"] != spec["functions"]:
             differ = sorted(n for n in set(answer["functions"]) | set(spec["functions"]) if answer["functions"].get(n) != spec["functions"].get(n))
             return f"{BRIDGE_FILE} no longer describes {target} ({', '.join(differ)}): run bridge new again (port.mojo is kept)"
+        # Its classes too: fields, constructor, methods, constants, which return self (the shim and
+        # the bindings are made from them).
+        now = {name: info for name, info in answer.get("classes", {}).items() if name in classes}
+        if json.loads(json.dumps(now)) != classes:
+            differ = sorted(n for n in classes if json.loads(json.dumps(now.get(n))) != classes[n])
+            return f"{BRIDGE_FILE} no longer describes the classes of {target} ({', '.join(differ)}): run bridge new again (port.mojo is kept)"
     return None
 
 
@@ -718,7 +829,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "new":
             result = new(args.target, args.out, functions=args.functions, load_timeout=args.load_timeout)
-            print(f"Bridged {len(result['functions'])} functions into {args.out}: {', '.join(result['functions'])}")
+            n = len(result["classes"])
+            classes = f" and {n} class{'es' if n != 1 else ''} ({', '.join(result['classes'])})" if n else ""
+            print(f"Bridged {len(result['functions'])} functions{classes} into {args.out}: {', '.join(result['functions'])}")
             print(f"analyze: {result['verdict']} ({command('analyze')} {args.target} for the details)")
             if result["kept_port"]:
                 print(f"kept the existing {PORT_FILE}; bindings and shim regenerated from it")
