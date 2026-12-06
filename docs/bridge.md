@@ -128,9 +128,38 @@ the colon, with the rest as its only argument (`Error("ZeroDivisionError")` give
 argument; `Error("KeyError: k")` gives `KeyError("k")`). Only `Exception` subclasses built from one
 message can be raised this way. Anything else raises `PortError`, which never matches a recorded
 exception: an error naming no builtin exception, `SystemExit`, `KeyboardInterrupt`, and exceptions
-built from several arguments such as `UnicodeDecodeError`. An exception from Python code the port
-called (through a `PythonObject`) reaches the shim as a Mojo error without its type, so it also
-raises `PortError`: catch it in the port and re-raise it with its name.
+built from several arguments such as `UnicodeDecodeError`.
+
+An exception from Python code the port runs through a `PythonObject` reaches the port as an
+`Error` holding only `str(exception)`: Mojo's standard library drops the exception and its class.
+Let such an error propagate and the shim raises `PortError`. To raise what the original raises,
+call the Python code through `python_call`, which keeps the exception for the shim:
+
+```mojo
+var rt = Python.import_module("mojo_anything.port_python")
+var operator = Python.import_module("operator")
+return rt.python_call(operator.getitem, table, key)  # KeyError('b') reaches the caller as is
+```
+
+When the port's error has the kept exception's text, the shim raises that exception itself,
+with its class, arguments and cause (so `KeyError` and `UnicodeDecodeError` match too). The match
+is by text: if the port catches a kept exception and later fails with an error of the same text,
+the shim raises the kept one. An error the port raises in its place, with other text, is read by
+its name as above. An operator on `PythonObject` values (`a * b`) is kept when written as its
+`operator` function (`operator.mul`), which raises the same error; a conversion such as
+`Float64(py=x)` has no Python call that fails the same way (`float("abc")` raises `ValueError`
+where `Float64(py="abc")` gives a `TypeError`'s text), so it is not kept.
+
+The shim still raises `PortError` when the exception is a `BaseException` other than an
+`Exception` (`KeyboardInterrupt`, `SystemExit`), when `python_call` ran on another thread, when the
+port called back into a shim between the failure and its own error, or when the text holds a NUL
+(Mojo's error ends there).
+
+Each `Python.import_module` the port makes for this is a call into Python that gate requires
+declared (`python-calls.jsonl`), and the declaration covers every `Python.import_module` in the
+file ([gate.md](gate.md#declaring-calls-into-python)). The port's own tests import
+`mojo_anything.port_python` too: gate runs them with it importable; `mojo run` by hand needs
+the repository on `PYTHONPATH` (`bin/mojo-anything` sets it).
 
 ## Changing a signature
 

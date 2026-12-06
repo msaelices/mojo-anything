@@ -12,16 +12,22 @@ PYJSON = selftest.Row("pyjson", (), "calls a Python function from shout",
                       port={"shout": f"def {selftest.SIGNATURES['shout']}:\n    var json = Python.import_module(\"json\")\n"
                                      "    _ = json.dumps(PythonObject(s))\n    return s.upper() + \"!\"\n"})
 
+PYCALL = selftest.Row("pycall", (), "calls a Python function from shout through python_call",
+                      port={"shout": f"def {selftest.SIGNATURES['shout']}:\n    var json = Python.import_module(\"json\")\n"
+                                     "    var rt = Python.import_module(\"mojo_anything.port_python\")\n"
+                                     "    _ = rt.python_call(json.dumps, PythonObject(s))\n    return s.upper() + \"!\"\n"})
+
 
 @pytest.fixture(scope="module")
 def kit(tmp_path_factory):
     work = tmp_path_factory.mktemp("bench")
     selftest.prepare(work, [selftest.BY_NAME["correct"], selftest.BY_NAME["off-by-one"]])
-    out = work / "ports" / "pyjson"
-    out.mkdir(parents=True)
-    (out / "port.mojo").write_text(selftest.port_source(PYJSON, work))
-    bridge.new(str(work / "unit" / "planted.py"), out)
-    bridge.build(out)
+    for row in (PYJSON, PYCALL):
+        out = work / "ports" / row.name
+        out.mkdir(parents=True)
+        (out / "port.mojo").write_text(selftest.port_source(row, work))
+        bridge.new(str(work / "unit" / "planted.py"), out)
+        bridge.build(out)
     return work
 
 
@@ -53,10 +59,11 @@ def test_only_functions_that_pass_diff_are_timed(kit):
     assert {t.fn for t in result.timings} == {"greet", "safe_div", "scale", "shout"}
 
 
-def test_time_in_python_the_port_calls_back_into_is_reported(kit):
-    result = _bench(kit, "pyjson")
+@pytest.mark.parametrize("port", ["pyjson", "pycall"])
+def test_time_in_python_the_port_calls_back_into_is_reported(kit, port):
+    result = _bench(kit, port)
     shares = {t.fn: t.python_share for t in result.timings}
-    assert shares["shout"] > 0.02, result.text()
+    assert shares["shout"] > 0.02, result.text()  # python_call runs the port's Python, not the harness's
     assert all(shares[fn] < 0.01 for fn in ("add", "greet", "safe_div", "scale")), shares  # no Python there
     assert "runs Python functions it calls back into" in result.text()
     assert "calls back into Python in" in result.first_line()

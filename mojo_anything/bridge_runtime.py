@@ -6,7 +6,8 @@ called, and an error the port raises is turned back into the Python exception it
 
 A port raises a Python exception by raising `Error("ValueError: message")`. An error that names
 no Python exception, or a value the port's types cannot take, raises one of the two classes
-below: they never match a recorded exception.
+below: they never match a recorded exception. Python code the port calls through `python_call`
+raises its own exception, class and arguments kept (`port_python`).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from mojo_anything import mojo_types
+from mojo_anything.port_python import _raised, python_call  # noqa: F401 - python_call for bench
 
 _NAMED = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?::\s?(.*))?$", re.DOTALL)
 
@@ -88,12 +90,20 @@ def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> No
 
 
 def call(function, *args):
-    """Call the port; turn the error it raised into the exception it names. Every exception from
-    the extension arrives as a plain Exception carrying the Mojo error's text."""
+    """Call the port; turn the error it raised into the exception it names, or into the Python
+    exception it let through from `python_call`. Every exception from the extension arrives as a
+    plain Exception carrying the Mojo error's text."""
+    _raised.exception = None
     try:
         return function(*args)
     except Exception as e:  # noqa: BLE001
-        raise exception_for(str(e)) from None
+        kept = getattr(_raised, "exception", None)
+        if kept is None or str(kept) != str(e):
+            raise exception_for(str(e)) from None
+    finally:
+        _raised.exception = None  # one the port caught and handled is not kept past the call
+    # Raised outside the except clause, so it keeps its own __cause__ and __context__.
+    raise kept.with_traceback(None)
 
 
 def unwrap(value: Any) -> Any:

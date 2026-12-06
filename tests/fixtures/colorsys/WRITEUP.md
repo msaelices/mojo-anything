@@ -110,4 +110,4 @@ first port for checking the loop (rust-anything used it too), the wrong one for 
 | **`std.math` has no `fmod`** in Mojo 1.2, and `Int(py=...)` truncates a float instead of refusing it. | Written around in the port (an exact `x - trunc(x)`, and `bit_length`). |
 | **`analyze` flags `/` as `int-division` everywhere**, also in code dividing only floats. | Known limit (docs/analyze.md: the scan reads code, not types). |
 | **Tiny functions do not gain**, and only bench said so, at the end. | Issue #46: analyze now warns before porting (PR #47). |
-| **A Python exception raised inside the port's `PythonObject` code loses its class** (`PortError`). | Issue #48. |
+| **A Python exception raised inside the port's `PythonObject` code loses its class** (`PortError`). | Issue #48: Mojo keeps only the exception's text. Python code a port calls through `port_python.python_call` now raises its own class (docs/bridge.md); this port does its arithmetic on `PythonObject`s directly, so it still gives `PortError` there. |

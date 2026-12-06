@@ -54,3 +54,7 @@ def main(x: int) -> int:
 def quoted(s: str) -> str:
     '''Return "x"'''
     return "x"
+
+
+def lookup(table, key):
+    return table[key]

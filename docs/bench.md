@@ -87,7 +87,8 @@ also estimates the share of the port's time spent in Python functions it called:
 code entered, timed with `sys.monitoring` in a separate pass. It can be low (built-in functions
 called from Mojo run no Python frame, so are not seen) or high (monitoring's own cost inside
 those frames counts, which matters when that code makes many small calls). The harness's own
-helpers are not counted. Monitoring is set up only in bench's port processes, never in diff's.
+helpers are not counted, except `python_call` (docs/bridge.md): a call through it counts whole,
+built-in functions included. Monitoring is set up only in bench's port processes, never in diff's.
 
 ## What bench does not guard against
 
