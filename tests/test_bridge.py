@@ -114,11 +114,9 @@ def test_an_exception_mojo_cannot_read_still_reaches_the_caller_as_itself(ported
 class _ReadOnce(ValueError):
     """A text that reads once: Mojo must not read it a second time."""
 
-    reads = 0
-
     def __str__(self):
-        _ReadOnce.reads += 1
-        if _ReadOnce.reads > 1:
+        self.reads = getattr(self, "reads", 0) + 1
+        if self.reads > 1:
             raise RuntimeError("read twice")
         return "once"
 
@@ -149,6 +147,23 @@ def test_two_unreadable_exceptions_are_not_taken_for_each_other():
 
     with pytest.raises(PortError):  # the second one is kept; the first one's text is its own
         rt.call(port_lets_the_first_through)
+
+    def port_handles_one_then_lets_an_interrupt_through():
+        try:
+            rt.python_call(int, "zz")
+        except Exception as handled:
+            text = str(handled)
+
+        def interrupt():
+            raise KeyboardInterrupt(text)  # same text as the handled one
+
+        try:
+            rt.python_call(interrupt)
+        except Exception as e:
+            raise Exception(str(e)) from None
+
+    with pytest.raises(PortError):
+        rt.call(port_handles_one_then_lets_an_interrupt_through)
 
 
 def test_a_kept_exception_is_raised_only_for_the_same_error():

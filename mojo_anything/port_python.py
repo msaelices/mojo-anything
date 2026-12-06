@@ -40,6 +40,7 @@ def python_call(function, *args, **kwargs):
             text = f"unreadable text of a Python exception, kept by python_call (#{next(_serial)})"
         if isinstance(e, Exception):
             _raised.exception, _raised.text = e, text
-        # Not kept when not an Exception (KeyboardInterrupt, SystemExit): the shim gives PortError.
+        else:  # not kept (KeyboardInterrupt, SystemExit): the shim gives PortError, not an older one
+            _raised.exception = None
         # Mojo reads this text, not str(e) a second time, which could fail where the first did not.
         raise PythonError(text) from None
