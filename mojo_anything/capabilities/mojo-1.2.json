@@ -51,7 +51,7 @@
       "id": "inheritance",
       "python": "class inheritance",
       "status": "unsupported",
-      "note": "A struct conforms to traits only; share behavior through a trait and generic functions.",
+      "note": "A struct conforms to traits only; share behavior through a trait and generic functions. A closed hierarchy matched by kind can be a tagged union: `__enum` with a payload per case, read with `match` (a missing case is warned about, not refused). It is undocumented in 1.2, and the nightly spells it `__union` (payload-less cases stay `__enum`); the tools do not port it yet (issue #85).",
       "fallback": "none",
       "probes": [
         {
@@ -95,6 +95,27 @@
           ],
           "builds": true,
           "stdout": "4.0"
+        },
+        {
+          "code": [
+            "__enum Shape:",
+            "    case Circle(Float64)",
+            "    case Square(Float64)",
+            "",
+            "",
+            "def area(s: Shape) -> Float64:",
+            "    match s:",
+            "        case .Circle(r):",
+            "            return 3.0 * r * r",
+            "        case .Square(a):",
+            "            return a * a",
+            "",
+            "",
+            "def main() raises:",
+            "    print(area(Shape.Square(2.0)), area(Shape.Circle(1.0)))"
+          ],
+          "builds": true,
+          "stdout": "4.0 3.0"
         }
       ]
     },
@@ -1357,8 +1378,8 @@
     {
       "id": "match",
       "python": "`match`",
-      "status": "supported",
-      "note": "Literal cases probed; structural patterns not checked.",
+      "status": "trap",
+      "note": "Works as in Python: literal cases on ints, floats and strings, `|`, guards, `as`, captures, `_`, dotted constants (`Color.RED`), keyword struct patterns (`case Point(x=0, y=y)`, fields compared, not `__eq__`), `.Some(v)` and `.None` on an `Optional`; no case matching does nothing. Two differences build without an error: a capture is a new name for that case only, so an outer variable of the same name keeps its old value (Python overwrites it, even when the guard fails), and `*rest` is a `Span` of the matched list, writable when the subject is, so changing it changes the subject; `*var rest`, documented as a copy, is the same view (copy it with `List(rest)`). Refused, with a rewrite: `case -1` (`case == -1`), `case None` (`.None`), `case True` on an `Int` (`case 1`), `case 1.0` on an `Int` (`case 1`); sequence patterns on a `String` or a `PythonObject`, `*rest` in a tuple (fixed-length tuple patterns work), patterns nested inside a list pattern. A new name a case binds cannot be used after the `match`. Mapping and class patterns have their own entries.",
       "probes": [
         {
           "code": [
@@ -1372,6 +1393,220 @@
           ],
           "builds": true,
           "stdout": "one"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 4",
+            "    match x:",
+            "        case 1 | 2:",
+            "            print(\"small\")",
+            "        case (3 | 4) as n if n > 3:",
+            "            print(\"got\", n)",
+            "        case _:",
+            "            print(\"other\")",
+            "    match x:",
+            "        case 9:",
+            "            print(\"nine\")",
+            "    print(\"after\")"
+          ],
+          "builds": true,
+          "stdout": "got 4\nafter"
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Point(Copyable):",
+            "    var x: Int",
+            "    var y: Int",
+            "",
+            "",
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    match xs:",
+            "        case [a, b]:",
+            "            print(\"two\", a, b)",
+            "        case [a, *rest]:",
+            "            print(a, len(rest))",
+            "        case _:",
+            "            print(\"other\")",
+            "    match Point(0, 5):",
+            "        case Point(x=0, y=y):",
+            "            print(\"on the y axis at\", y)",
+            "        case _:",
+            "            print(\"elsewhere\")",
+            "    var o: Optional[Int] = 4",
+            "    match o:",
+            "        case .Some(v):",
+            "            print(\"some\", v)",
+            "        case .None:",
+            "            print(\"none\")"
+          ],
+          "builds": true,
+          "stdout": "1 2\non the y axis at 5\nsome 4"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 5",
+            "    match x:",
+            "        case n:",
+            "            pass",
+            "    print(n)"
+          ],
+          "builds": false,
+          "error": "use of unknown declaration 'n'",
+          "line": 6
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var n = 0",
+            "    match 5:",
+            "        case n if n > 10:",
+            "            print(\"big\")",
+            "        case _:",
+            "            pass",
+            "    match 5:",
+            "        case n:",
+            "            print(\"in case\", n)",
+            "    print(\"after\", n)"
+          ],
+          "builds": true,
+          "stdout": "in case 5\nafter 0"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    match xs:",
+            "        case [a, *rest]:",
+            "            rest[0] = 99",
+            "        case _:",
+            "            pass",
+            "    print(xs[0], xs[1], xs[2])"
+          ],
+          "builds": true,
+          "stdout": "1 99 3"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    match 3:",
+            "        case -1:",
+            "            print(\"minus one\")",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": false,
+          "error": "is not a valid match pattern",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var t = (1, 2, 3)",
+            "    match t:",
+            "        case (a, *rest):",
+            "            print(a)",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": false,
+          "error": "cannot match value of 'Tuple[Int, Int, Int]' of 3 elements against a pattern with 2 elements",
+          "line": 4
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    match xs:",
+            "        case [_, *var rest]:",
+            "            rest[0] = 99",
+            "        case _:",
+            "            pass",
+            "    match 3:",
+            "        case == -1:",
+            "            print(\"minus one\")",
+            "        case _:",
+            "            print(xs[0], xs[1], xs[2])"
+          ],
+          "builds": true,
+          "stdout": "1 99 3"
+        }
+      ]
+    },
+    {
+      "id": "match-mapping",
+      "python": "mapping patterns in `match` (`case {\"a\": v}`)",
+      "status": "unsupported",
+      "note": "Refused (\"is not a valid match pattern\"): test the keys with `in` and read the values.",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var d: Dict[String, Int] = {\"a\": 1}",
+            "    match d:",
+            "        case {\"a\": v}:",
+            "            print(v)",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": false,
+          "error": "is not a valid match pattern",
+          "line": 4
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var d: Dict[String, Int] = {\"a\": 1}",
+            "    if \"a\" in d:",
+            "        print(d[\"a\"])"
+          ],
+          "builds": true,
+          "stdout": "1"
+        }
+      ]
+    },
+    {
+      "id": "match-class-pattern",
+      "python": "class patterns in `match` with positional arguments (`case Point(0, y)`) or as a type test (`case str()`, `case int(n)`)",
+      "status": "unsupported",
+      "note": "Positional arguments are refused (\"struct patterns do not support positional or unpacked arguments\"): name the fields that `__match_args__` gives (`case Point(x=0, y=y)`). A type test has no form: a Mojo value has one type, so `case Int()` on an `Int` always matches (with a warning) and `case String()` on an `Int` is refused; dispatch on type is a `Variant` (`isa[T]()`) or a tagged union (inheritance).",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Point(Copyable):",
+            "    var x: Int",
+            "    var y: Int",
+            "",
+            "",
+            "def main() raises:",
+            "    match Point(0, 5):",
+            "        case Point(0, y):",
+            "            print(y)",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": false,
+          "error": "struct patterns do not support positional or unpacked arguments",
+          "line": 9
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 5",
+            "    match x:",
+            "        case Int():",
+            "            print(\"an int\")",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": true,
+          "stdout": "an int"
         }
       ]
     },
