@@ -83,6 +83,32 @@ def test_a_python_exception_keeps_its_class_only_through_python_call(ported):
         port.anything(None)
 
 
+class _BadStr(ValueError):
+    def __str__(self):
+        raise RuntimeError("no text")
+
+
+class _Raising:
+    """A table whose lookup raises the exception it was given."""
+
+    def __init__(self, exception):
+        self.exception = exception
+
+    def __getitem__(self, key):
+        raise self.exception
+
+
+@pytest.mark.parametrize("exception", [ValueError("lone \ud800 surrogate"), _BadStr("x"), ValueError("a\0b")],
+                         ids=["surrogate", "str-raises", "nul"])
+def test_an_exception_mojo_cannot_read_still_reaches_the_caller_as_itself(ported, exception):
+    """Mojo aborts on the first two and cuts the third at the NUL (#89): python_call hands Mojo a
+    text it reads whole, and the shim raises the original."""
+    _, _, port, _ = ported
+    with pytest.raises(type(exception)) as raised:
+        port.lookup(_Raising(exception), 0)
+    assert raised.value is exception
+
+
 def test_a_kept_exception_is_raised_only_for_the_same_error():
     from mojo_anything import bridge_runtime as rt
 
