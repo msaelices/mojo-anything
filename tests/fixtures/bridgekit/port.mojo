@@ -1,5 +1,5 @@
 # A correct port of bridgekit, for bridge's tests.
-from std.python import PythonObject
+from std.python import Python, PythonObject
 
 
 def describe(name: String, sep: String, times: Optional[Int]) raises -> String:
@@ -73,3 +73,10 @@ def quoted(
     s: String,  # a signature over several lines, with comments: "def fake(" inside a string
 ) raises -> String:
     return "x"
+
+
+def lookup(table: PythonObject, key: PythonObject) raises -> PythonObject:
+    # Through python_call, a KeyError or TypeError reaches the caller as itself.
+    var rt = Python.import_module("mojo_anything.bridge_runtime")
+    var operator = Python.import_module("operator")
+    return rt.python_call(operator.getitem, table, key)

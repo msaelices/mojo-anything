@@ -62,6 +62,9 @@ CALLS = [
     ("only_pos", (5, 1), {}),
     ("main", (1,), {}),
     ("quoted", ("a",), {}),
+    ("lookup", ({"a": 1}, "a"), {}),
+    ("lookup", ({"a": 1}, "b"), {}),  # KeyError('b'), through python_call
+    ("lookup", ({}, []), {}),  # TypeError: unhashable type
 ]
 
 
@@ -69,6 +72,38 @@ CALLS = [
 def test_the_port_behaves_as_the_original_through_the_bridge(ported, fn, args, kwargs):
     _, _, port, original = ported
     assert outcome(getattr(port, fn), *args, **kwargs) == outcome(getattr(original, fn), *args, **kwargs)
+
+
+def test_a_python_exception_keeps_its_class_only_through_python_call(ported):
+    _, _, port, _ = ported
+    with pytest.raises(KeyError) as kept:
+        port.lookup({"a": 1}, "b")
+    assert kept.value.args == ("b",)
+    with pytest.raises(PortError, match="unsupported operand"):  # x * 2 straight on a PythonObject
+        port.anything(None)
+    assert port.lookup({"a": 1}, "a") == 1  # nothing kept from the failed call leaks into the next
+
+
+def test_a_kept_exception_is_raised_only_for_the_same_error():
+    from mojo_anything import bridge_runtime as rt
+
+    def port_lets_it_through():
+        try:
+            rt.python_call(int, "zz")
+        except ValueError as e:
+            raise Exception(str(e)) from None  # what the extension raises: the Mojo error's text
+
+    def port_handles_it_then_fails():
+        try:
+            rt.python_call(int, "zz")
+        except ValueError:
+            pass
+        raise Exception("KeyError: k")
+
+    with pytest.raises(ValueError, match="invalid literal"):
+        rt.call(port_lets_it_through)
+    with pytest.raises(KeyError):
+        rt.call(port_handles_it_then_fails)
 
 
 def test_wrong_calls_fail_as_in_the_original(ported):

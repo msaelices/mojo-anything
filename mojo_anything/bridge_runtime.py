@@ -6,7 +6,8 @@ called, and an error the port raises is turned back into the Python exception it
 
 A port raises a Python exception by raising `Error("ValueError: message")`. An error that names
 no Python exception, or a value the port's types cannot take, raises one of the two classes
-below: they never match a recorded exception.
+below: they never match a recorded exception. Python code the port calls through `python_call`
+raises its own exception, class and arguments kept.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from mojo_anything import command
 import builtins
 import importlib.util
 import re
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -87,13 +89,37 @@ def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> No
                 raise PortCannotTake(f"{fn} gets the same list for {name} and {names[j]}; the port changes copies, so it cannot share the change")
 
 
+_raised = threading.local()
+
+
+def python_call(function, *args, **kwargs):
+    """For a port: call Python code so that an exception it raises reaches the caller as itself.
+
+    Mojo turns a Python exception into an `Error` holding only its text (`str(exception)`): the
+    class is lost. This keeps the exception, and `call` raises it again when the port's error
+    carries the same text, so a port that lets it propagate raises what the original raises.
+    """
+    try:
+        return function(*args, **kwargs)
+    except Exception as e:
+        _raised.exception = e
+        raise
+
+
 def call(function, *args):
-    """Call the port; turn the error it raised into the exception it names. Every exception from
-    the extension arrives as a plain Exception carrying the Mojo error's text."""
+    """Call the port; turn the error it raised into the exception it names, or into the Python
+    exception it let through from `python_call`. Every exception from the extension arrives as a
+    plain Exception carrying the Mojo error's text."""
+    _raised.exception = None
     try:
         return function(*args)
     except Exception as e:  # noqa: BLE001
+        kept = getattr(_raised, "exception", None)
+        if kept is not None and str(kept) == str(e):
+            raise kept.with_traceback(None) from None
         raise exception_for(str(e)) from None
+    finally:
+        _raised.exception = None  # one the port caught and handled is not kept past the call
 
 
 def unwrap(value: Any) -> Any:

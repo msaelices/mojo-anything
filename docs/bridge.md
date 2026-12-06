@@ -128,9 +128,24 @@ the colon, with the rest as its only argument (`Error("ZeroDivisionError")` give
 argument; `Error("KeyError: k")` gives `KeyError("k")`). Only `Exception` subclasses built from one
 message can be raised this way. Anything else raises `PortError`, which never matches a recorded
 exception: an error naming no builtin exception, `SystemExit`, `KeyboardInterrupt`, and exceptions
-built from several arguments such as `UnicodeDecodeError`. An exception from Python code the port
-called (through a `PythonObject`) reaches the shim as a Mojo error without its type, so it also
-raises `PortError`: catch it in the port and re-raise it with its name.
+built from several arguments such as `UnicodeDecodeError`.
+
+An exception from Python code the port runs through a `PythonObject` reaches the port as an
+`Error` holding only `str(exception)`: Mojo's standard library drops the exception and its class.
+Let such an error propagate and the shim raises `PortError`. To raise what the original raises,
+call the Python code through `python_call`, which keeps the exception for the shim:
+
+```mojo
+var rt = Python.import_module("mojo_anything.bridge_runtime")
+var operator = Python.import_module("operator")
+return rt.python_call(operator.getitem, table, key)  # KeyError('b') reaches the caller as is
+```
+
+When the port's error has the kept exception's text, the shim raises that exception itself,
+class and arguments included (so `KeyError` and `UnicodeDecodeError` match too). An error the
+port raises in its place, with other text, is read by its name as above. Operators on
+`PythonObject` values (`a * b`, `x.__float__()`) go through `operator.mul` and the like to be
+kept.
 
 ## Changing a signature
 
