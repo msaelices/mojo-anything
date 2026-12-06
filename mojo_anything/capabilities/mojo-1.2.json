@@ -1379,7 +1379,7 @@
       "id": "match",
       "python": "`match`",
       "status": "trap",
-      "note": "Works as in Python: literal cases on ints, floats and strings, `|`, guards, `as`, captures, `_`, dotted constants (`Color.RED`), keyword struct patterns (`case Point(x=0, y=y)`, fields compared, not `__eq__`), `.Some(v)` and `.None` on an `Optional`; no case matching does nothing. Two differences build without an error: a capture is a new name for that case only, so an outer variable of the same name keeps its old value (Python overwrites it, even when the guard fails), and `*rest` is a view of the matched list, so changing it changes the subject (copy it with `List(rest)`). Refused, with a rewrite: `case -1` and `case None` (`case n if n == -1`, `.None`), `case True` on an `Int`; sequence patterns on a `String` or a `PythonObject`, `*rest` in a tuple (fixed-length tuple patterns work), patterns nested inside a list pattern. A new name a case binds cannot be used after the `match`. Mapping and class patterns have their own entries.",
+      "note": "Works as in Python: literal cases on ints, floats and strings, `|`, guards, `as`, captures, `_`, dotted constants (`Color.RED`), keyword struct patterns (`case Point(x=0, y=y)`, fields compared, not `__eq__`), `.Some(v)` and `.None` on an `Optional`; no case matching does nothing. Two differences build without an error: a capture is a new name for that case only, so an outer variable of the same name keeps its old value (Python overwrites it, even when the guard fails), and `*rest` is a `Span` of the matched list, writable when the subject is, so changing it changes the subject; `*var rest`, documented as a copy, is the same view (copy it with `List(rest)`). Refused, with a rewrite: `case -1` (`case == -1`), `case None` (`.None`), `case True` on an `Int` (`case 1`), `case 1.0` on an `Int` (`case 1`); sequence patterns on a `String` or a `PythonObject`, `*rest` in a tuple (fixed-length tuple patterns work), patterns nested inside a list pattern. A new name a case binds cannot be used after the `match`. Mapping and class patterns have their own entries.",
       "probes": [
         {
           "code": [
@@ -1515,6 +1515,24 @@
           "builds": false,
           "error": "cannot match value of 'Tuple[Int, Int, Int]' of 3 elements against a pattern with 2 elements",
           "line": 4
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    match xs:",
+            "        case [_, *var rest]:",
+            "            rest[0] = 99",
+            "        case _:",
+            "            pass",
+            "    match 3:",
+            "        case == -1:",
+            "            print(\"minus one\")",
+            "        case _:",
+            "            print(xs[0], xs[1], xs[2])"
+          ],
+          "builds": true,
+          "stdout": "1 99 3"
         }
       ]
     },
