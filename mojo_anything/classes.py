@@ -339,8 +339,11 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
             selfname, params = selfnames[name], _params(methods[name])
             if value is None:
                 continue
+            rebound = {n.id for n in ast.walk(methods[name]) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
             if value == "unpacked":
                 kind = "unknown"
+            elif isinstance(value, ast.Name) and value.id in params and value.id in rebound:
+                kind = "unknown"  # a parameter given another value in the body: its hint no longer says what it holds
             elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in unit_classes \
                     or isinstance(value, ast.Name) and value.id in params and _hint_names(params[value.id]) & unit_classes:
                 kind = "instance"
@@ -372,6 +375,10 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
             plan.block(stmt, what, f"keeps the caller's `{value.id}` itself: the caller could change it later; store a copy (`list({value.id})`)")
         elif value == "unpacked":
             plan.block(stmt, what, "assigned by unpacking or `:=`: assign each field on its own, so its value can be judged")
+        elif "unknown" in kinds and isinstance(value, ast.Name) and value.id in _params(methods[name]) and any(
+                isinstance(n, ast.Name) and n.id == value.id and isinstance(n.ctx, ast.Store) for n in ast.walk(methods[name])):
+            plan.block(stmt, what, f"`{value.id}` is given another value in {name} before it becomes the field, so its hint no longer says "
+                                   f"what it holds: assign the field itself (`self.{attr} = []`)")
         elif "unknown" in kinds and isinstance(value, ast.expr) and not (_fresh_container(value, selfnames[name], set()) or _immutable_value(value, _params(methods[name]), selfname=selfnames[name], scalars=scalars)):
             plan.block(stmt, what, f"`{ast.unparse(value)}` may be shared with a caller or another object: build the field here (a literal, `list(...)`), or annotate an immutable type")
         elif "container" in kinds and kinds - {"container"}:
@@ -381,6 +388,30 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
         plan.kinds[f] = "container" if "container" in kinds else "untyped" if "untyped" in kinds else "scalar"
         if plan.kinds[f] == "untyped":
             plan.risks.append((plan.line, f"untyped field {f}", f"kept as the caller passed it: record checks that it holds an immutable value in every state (annotate it to say so)"))
+    # A container field handed to a new instance of a class of the unit: the two would share it.
+    for name, fn in methods.items():
+        selfname = selfnames.get(name)
+        for call in ast.walk(fn):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in unit_classes):
+                continue
+            for arg in [*call.args, *(k.value for k in call.keywords)]:
+                for n in _handed(arg):
+                    if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == selfname \
+                            and plan.kinds.get(n.attr) == "container":
+                        plan.block(call, f"field {n.attr}", f"`{ast.unparse(call)}` hands the field's container to a new instance: the two would share it, "
+                                                            "and a port gives each its own copy")
+
+
+def _handed(arg: ast.expr) -> list[ast.expr]:
+    """What an argument hands over as is: itself, or the items of a literal holding it (not what a
+    comprehension or a call only reads)."""
+    if isinstance(arg, (ast.Tuple, ast.List, ast.Set)):
+        return [n for e in arg.elts for n in _handed(e)]
+    if isinstance(arg, ast.Dict):
+        return [n for e in [*arg.keys, *arg.values] if e is not None for n in _handed(e)]
+    if isinstance(arg, ast.Starred):
+        return _handed(arg.value)
+    return [arg]
 
 
 def _parents(fn: ast.AST) -> dict[int, ast.AST]:

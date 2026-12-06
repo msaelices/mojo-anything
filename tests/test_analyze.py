@@ -775,3 +775,25 @@ def test_an_immutable_annotation_does_not_make_a_callers_list_the_classs_own(tmp
         """))
     report = analyze.analyze_unit(str(unit), ["Bag"], matrix=MATRIX)
     assert any(f["kind"] == "blocks" and "keeps the caller's" in f["why"] for f in report["findings"]), report["findings"]
+
+
+def test_a_field_from_a_parameter_rebound_in_the_body_or_handed_to_a_new_instance_is_refused(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class C:
+            def __init__(self, items: None = None):
+                if items is None:
+                    items = []
+                self.items = items
+
+
+        class D:
+            def __init__(self):
+                self.items = []
+
+            def clone(self) -> "D":
+                return D(self.items)
+        """))
+    report = analyze.analyze_unit(str(unit), ["C", "D"], matrix=MATRIX)
+    why = [f["why"] for f in report["findings"] if f["kind"] == "blocks"]
+    assert any("is given another value" in w for w in why) and any("hands the field's container" in w for w in why), why

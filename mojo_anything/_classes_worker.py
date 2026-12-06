@@ -17,6 +17,7 @@ import random
 import sys
 from typing import Any, get_type_hints
 
+from mojo_anything import classes as class_rules
 from mojo_anything import generate
 from mojo_anything.cases import SELF, Obj, UnencodableValue, decode_value, encode_value, exception_type_name
 
@@ -39,10 +40,29 @@ def _immutable(value: Any) -> bool:
     return False
 
 
-def check_field(cls: type, name: str, value: Any) -> None:
-    """A field holds a deeply immutable value, or exactly a list, dict or set of them."""
+def field_kinds(cls: type, module) -> dict[str, str]:
+    """analyze's kind of each field of `cls`, from the unit's source ({} when it cannot be read):
+    record then holds every state to it."""
+    import ast
+
+    try:
+        tree = ast.parse(inspect.getsource(module))
+    except (OSError, TypeError, SyntaxError):
+        return {}
+    defs = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+    if cls.__name__ not in defs:
+        return {}
+    return dict(class_rules.plan_class(defs[cls.__name__], defs, tree).kinds)
+
+
+def check_field(cls: type, name: str, value: Any, kind: str | None = None) -> None:
+    """A field holds a deeply immutable value, or exactly a list, dict or set of them; one analyze
+    judged a scalar or untyped field (not a container) holds an immutable value only."""
     if _immutable(value):
         return
+    if kind in ("scalar", "untyped"):
+        raise NotRecordable(f"field {name} of a {cls.__name__} held {_describe(value)}: analyze judged it to hold an immutable value "
+                            "(its annotation or its source says so), and a port relies on that")
     if type(value) in (list, set) and all(_immutable(v) for v in value):
         return
     if type(value) is dict and all(_immutable(k) and _immutable(v) for k, v in value.items()):
@@ -63,9 +83,12 @@ class Classes:
     def __init__(self, module):
         self.module = module
         self.fields: dict[type, list[str] | None] = {}  # None until a first instance shows them
+        self.kinds: dict[type, dict[str, str]] = {}  # analyze's kind of each field: scalar, untyped, container
 
     def register(self, cls: type) -> None:
         self.fields.setdefault(cls, None)
+        if cls not in self.kinds:
+            self.kinds[cls] = field_kinds(cls, self.module)
 
     def qualname(self, cls: type) -> str:
         return f"{self.module.__name__}.{cls.__qualname__}"
@@ -84,7 +107,7 @@ class Classes:
         if set(names) != set(self.fields[cls]):
             raise NotRecordable(f"a {cls.__name__} has fields {sorted(names)}, another had {sorted(self.fields[cls])}: every instance has the same fields")
         for name in names:
-            check_field(cls, name, vars(obj)[name])
+            check_field(cls, name, vars(obj)[name], self.kinds.get(cls, {}).get(name))
         # A snapshot, in the class's first order: the instance's own containers change later.
         return _fresh({name: vars(obj)[name] for name in self.fields[cls]})
 
@@ -365,7 +388,7 @@ def _shared_containers(classes: Classes, obj, given: list, result) -> str | None
     in every recorded call, whatever the source hides (an annotation, an alias)."""
     mine = _containers(classes, list(vars(obj).values()), {}) if obj is not None and type(obj) in classes.fields else {}
     theirs = {}
-    for other in _instances(classes, given):
+    for other in _instances(classes, [*given, result]):  # instances given, and instances in the result
         if other is not obj:
             _containers(classes, list(vars(other).values()), theirs)
     outside = _containers(classes, [*given, result], {})

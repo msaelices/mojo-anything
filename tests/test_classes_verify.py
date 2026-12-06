@@ -92,11 +92,19 @@ def test_record_refuses_methods_no_port_can_match(tmp_path, method, refusal):
     # another instance's list returned
     "class Bag:\n    def __init__(self):\n        self.items: tuple[str, ...] = []\n\n"
     "    def theirs(self, other: \"Bag\") -> list:\n        return other.items\n",
+    # a new instance in the result, given this one's list
+    "class Bag:\n    def __init__(self):\n        self.items = []\n\n"
+    "    def add(self, x: str) -> int:\n        self.items.append(x)\n        return len(self.items)\n\n"
+    "    def clone(self) -> \"Bag\":\n        b = Bag()\n        b.items = self.items\n        return b\n",
+    # a field from a parameter given a list in the body, whatever its hint says
+    "class Bag:\n    def __init__(self, items: None = None):\n        if items is None:\n            items = []\n        self.items = items\n\n"
+    "    def add(self, x: str) -> int:\n        self.items.append(x)\n        return len(self.items)\n\n"
+    "    def clone(self) -> \"Bag\":\n        return Bag(self.items)\n",
 ])
 def test_a_container_shared_with_a_caller_is_refused_whatever_the_source_says(tmp_path, source):
     unit = tmp_path / "bag.py"
     unit.write_text(source)
-    with pytest.raises(record.RecordFailed, match="list, dict or set|changes an instance"):
+    with pytest.raises(record.RecordFailed, match="list, dict or set|changes an instance|judged it to hold an immutable value"):
         record.record(str(unit), tmp_path / "rec", count=20, seed=1)
 
 
@@ -133,7 +141,7 @@ def test_a_recorded_call_taking_another_class_reruns_on_the_original(tmp_path):
     assert status == "ok" and "dropped" not in line and line["ok"] == 6, line
 
 
-def test_rebinding_self_is_not_a_self_return():
+def test_rebinding_self_is_not_a_self_return(tmp_path):
     import textwrap
 
     from mojo_anything import describe
@@ -152,13 +160,10 @@ def test_rebinding_self_is_not_a_self_return():
                     pass
                 return self
         """)
-    path = Path(__file__).parent / "_rebind_tmp.py"
+    path = tmp_path / "rebind.py"
     path.write_text(src)
-    try:
-        exec(compile(src, str(path), "exec"), ns)
-        assert not describe._returns_self(ns["R"].grown) and not describe._returns_self(ns["R"].caught)
-    finally:
-        path.unlink()
+    exec(compile(src, str(path), "exec"), ns)
+    assert not describe._returns_self(ns["R"].grown) and not describe._returns_self(ns["R"].caught)
 
 
 @pytest.mark.parametrize("line, flagged", [
