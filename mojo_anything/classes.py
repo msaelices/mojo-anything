@@ -331,7 +331,7 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
     # Settle by passes: a container field may be built from another, and a scalar field from
     # arithmetic on scalar fields (`self.rear = (self.rear + 1) % self.n`). Scalars start as every
     # field and only shrink, so the passes end.
-    scalars = {attr for _, _, attr, _ in assignments} | annotated
+    scalars = {attr for _, _, attr, _ in assignments}
     for _ in range(len(assignments) + 2):
         containers = {f for f, k in seen.items() if "container" in k}
         seen = {}
@@ -344,8 +344,6 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
             elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in unit_classes \
                     or isinstance(value, ast.Name) and value.id in params and _hint_names(params[value.id]) & unit_classes:
                 kind = "instance"
-            elif attr in annotated:
-                kind = "scalar"
             elif _fresh_container(value, selfname, containers):
                 kind = "container"
             elif _immutable_value(value, params, selfname=selfname, scalars=scalars):
@@ -354,10 +352,12 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
                 kind = "untyped"
             elif isinstance(value, ast.Name) and value.id in params and _hint_names(params[value.id]) & MUTABLE_HINTS:
                 kind = "caller"
+            elif attr in annotated:  # an expression analyze cannot judge, on a field annotated immutable
+                kind = "scalar"
             else:
                 kind = "unknown"
             seen.setdefault(attr, set()).add(kind)
-        settled = {f for f, k in seen.items() if k == {"scalar"}} | annotated
+        settled = {f for f, k in seen.items() if k == {"scalar"}}
         if settled == scalars and _ > 0:
             break
         scalars = settled
@@ -372,7 +372,7 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
             plan.block(stmt, what, f"keeps the caller's `{value.id}` itself: the caller could change it later; store a copy (`list({value.id})`)")
         elif value == "unpacked":
             plan.block(stmt, what, "assigned by unpacking or `:=`: assign each field on its own, so its value can be judged")
-        elif "unknown" in kinds and attr not in annotated and isinstance(value, ast.expr) and not (_fresh_container(value, selfnames[name], set()) or _immutable_value(value, _params(methods[name]), selfname=selfnames[name], scalars=scalars)):
+        elif "unknown" in kinds and isinstance(value, ast.expr) and not (_fresh_container(value, selfnames[name], set()) or _immutable_value(value, _params(methods[name]), selfname=selfnames[name], scalars=scalars)):
             plan.block(stmt, what, f"`{ast.unparse(value)}` may be shared with a caller or another object: build the field here (a literal, `list(...)`), or annotate an immutable type")
         elif "container" in kinds and kinds - {"container"}:
             plan.block(stmt, what, "holds a container the class builds and, elsewhere, another value: a field has one kind")

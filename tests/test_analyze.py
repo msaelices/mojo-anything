@@ -764,3 +764,14 @@ def test_fields_from_arithmetic_on_scalar_fields_or_annotated_are_scalar(tmp_pat
         """))
     report = analyze.analyze_unit(str(unit), ["Ring"], matrix=MATRIX)
     assert not [f for f in report["findings"] if f["kind"] == "blocks"], report["findings"]
+
+
+def test_an_immutable_annotation_does_not_make_a_callers_list_the_classs_own(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Bag:
+            def __init__(self, items: list[str]):
+                self.items: tuple[str, ...] = items
+        """))
+    report = analyze.analyze_unit(str(unit), ["Bag"], matrix=MATRIX)
+    assert any(f["kind"] == "blocks" and "keeps the caller's" in f["why"] for f in report["findings"]), report["findings"]

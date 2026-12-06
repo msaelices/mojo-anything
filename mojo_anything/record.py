@@ -378,8 +378,14 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
     try:
         for original in (first, second, rerunner):
             original.request(("register_classes", names), load_timeout)
+        seen_fields: dict[str, list] = {}  # from every run: a class built only as another's argument
+        seen_qualnames: dict[str, str] = {}
+        deferred = []
         for name in names:
             sequences = planned[name]["sequences"]
+            if not sequences:  # --cases 0, and no sequence on it in --inputs
+                deferred.append(name)
+                continue
             order = list(range(len(sequences)))
             random.Random(seed).shuffle(order)
             runs: dict[int, list] = {}
@@ -401,6 +407,11 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
             if not refused and any(len({json.dumps([_comparable(line, compare_messages) for line in a["lines"]]) for a in runs[i]}) > 1 for i in runs):
                 refused = ("gives different results when the same calls run again or after other calls: "
                            "it reads the clock, random, the environment or state outside its fields")
+            for answers in runs.values():
+                for a in answers:
+                    for other, names_ in a["fields"].items():
+                        seen_fields.setdefault(other, names_)
+                    seen_qualnames.update(a["qualnames"])
             if not refused:
                 refused = _rerun_rebuilt(rerunner, name, runs, compare_messages, timeout)
             if refused:
@@ -427,6 +438,11 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
                 continue
             kept[name] = mine
             unit[name] = {"qualname": next(a["qualnames"][name] for answers in runs.values() for a in answers), "fields": fields}
+        for name in deferred:  # its instances only as arguments of another class's calls
+            if name in seen_fields:
+                kept[name], unit[name] = [], {"qualname": seen_qualnames[name], "fields": seen_fields[name]}
+            else:
+                report.skipped[name] = "no calls on it: give a sequence on it in --inputs, or record with --cases above 0"
     finally:
         rerunner.close()
     # A class whose cases hold instances of a class left out cannot be recorded either.

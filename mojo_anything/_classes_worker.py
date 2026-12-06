@@ -10,7 +10,6 @@ rebuilt from the recorded state (`rerun`): it must do the same, so the fields ar
 
 from __future__ import annotations
 
-import json
 import contextlib
 import inspect
 import io
@@ -325,9 +324,13 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
         line["kwargs_after"] = {k: encode_value(classes.to_value(v)) for k, v in kwargs.items()}
     except UnencodableValue as e:
         raise NotRecordable(f"{fn} left an argument record cannot hold: {e}") from None
-    for before_v, after_v in zip([*enc_args, *enc_kwargs.values()], [*line["args_after"], *line["kwargs_after"].values()]):
-        if "$obj" in json.dumps(before_v) and before_v != after_v:
+    for value, before_v, after_v in zip([*args, *kwargs.values()], [*enc_args, *enc_kwargs.values()],
+                                        [*line["args_after"], *line["kwargs_after"].values()]):
+        if _instances(classes, [value]) and before_v != after_v:
             raise NotRecordable(f"{fn} changes an instance passed to it: a port gets a copy of it, so the change would not reach the caller")
+    shared = _shared_containers(classes, obj if obj is not None else built, [*args, *kwargs.values()], result if "err" not in line else None)
+    if shared:
+        raise NotRecordable(f"{fn}: {shared}: a port holds its own copies, so the two would come apart")
     if obj is not None:  # a method: the state after, also when it raised
         line["self_after"] = {k: encode_value(v) for k, v in classes.state(obj).items()}
     elif "err" not in line:  # a constructor that returned
@@ -337,6 +340,42 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     line["_opened"] = sorted(opened.paths)
     line["_absent"] = sorted(name for name in opened.imports if name not in sys.modules)
     return line, built
+
+
+def _containers(classes: Classes, values, out: dict) -> dict:
+    """The lists, dicts and sets in `values` at any depth, by id, without entering instances of
+    recorded classes (their fields are theirs)."""
+    for v in values:
+        if type(v) in classes.fields:
+            continue
+        if type(v) in (list, dict, set):
+            if id(v) in out:
+                continue
+            out[id(v)] = v
+        if isinstance(v, (list, tuple, set, frozenset)):
+            _containers(classes, v, out)
+        elif isinstance(v, dict):
+            _containers(classes, [*v.keys(), *v.values()], out)
+    return out
+
+
+def _shared_containers(classes: Classes, obj, given: list, result) -> str | None:
+    """Why a container is held by two of: the instance's fields, a given instance's fields, the
+    arguments and the result; None when none is. analyze judges this from source; this sees it
+    in every recorded call, whatever the source hides (an annotation, an alias)."""
+    mine = _containers(classes, list(vars(obj).values()), {}) if obj is not None and type(obj) in classes.fields else {}
+    theirs = {}
+    for other in _instances(classes, given):
+        if other is not obj:
+            _containers(classes, list(vars(other).values()), theirs)
+    outside = _containers(classes, [*given, result], {})
+    if mine.keys() & outside.keys():
+        return "a field holds a list, dict or set that is also an argument or the result"
+    if mine.keys() & theirs.keys():
+        return "a field holds a list, dict or set of another instance"
+    if theirs.keys() & outside.keys():
+        return "the result holds a list, dict or set of an instance it was given"
+    return None
 
 
 def _instances(classes: Classes, values) -> list:

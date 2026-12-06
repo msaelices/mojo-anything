@@ -165,20 +165,43 @@ def _code_lines(text: str) -> list[str]:
     return [line.rstrip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
 
 
+def _normal(code: str) -> str:
+    """Code with its layout dropped: what `mojo format` may change (line breaks inside brackets,
+    a trailing comma, spacing) does not count."""
+    text = " ".join(_code_lines(code))
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"\s*([(),:\[\]])\s*", r"\1", text)
+    return text.replace(",)", ")")
+
+
 def _one_exact_init(code_body: str, expected: str) -> bool:
     """`code_body` (the struct's text, comments and strings blanked) holds exactly one definition
-    taking `from_state`, and it is `expected`, statement for statement, to its last line."""
-    lines = code_body.splitlines()
-    starts = [i for i, line in enumerate(lines) if re.match(r"\s*def\s+\w+\s*\(", line) and "from_state" in line]
-    if len(starts) != 1 or code_body.count("from_state") != 1:
+    taking `from_state`, and it is `expected`, statement for statement, to its last line (however
+    `mojo format` lays it out)."""
+    if code_body.count("from_state") != 1:
         return False
-    i = starts[0]
-    block = [lines[i]]
-    for line in lines[i + 1:]:
+    at = code_body.index("from_state")
+    start = code_body.rfind("\n    def ", 0, at)
+    if start < 0:
+        return False
+    start += 1
+    depth, k = 0, code_body.index("(", start)
+    while k < len(code_body):  # the end of the signature: the colon after its brackets close
+        ch = code_body[k]
+        depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(ch, 0)
+        if ch == ":" and depth == 0:
+            break
+        k += 1
+    if not start < at < k:
+        return False
+    lines = code_body[start:].splitlines()
+    head = code_body[start:k + 1].count("\n") + 1
+    block = lines[:head]
+    for line in lines[head:]:
         if line.strip() and len(line) - len(line.lstrip()) <= 4:
             break
         block.append(line)
-    return _code_lines("\n".join(block)) == _code_lines(expected)
+    return _normal("\n".join(block)) == _normal(expected)
 
 
 def marker_ok(code: str) -> bool:

@@ -63,7 +63,7 @@ SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}
 # The special methods of a ported class its Mojo code may call by name (`s.__len__()`): operators,
 # comparisons, conversions. Never one that walks to the interpreter (an allowlist).
 PORTED_SPECIAL = {f"__{n}__" for n in ("eq", "ne", "lt", "le", "gt", "ge", "len", "bool", "contains", "hash", "repr", "str", "neg", "pos",
-                                        "abs", "invert", "index", "int", "float")} | {
+                                        "abs", "invert", "index", "int", "float", "getitem", "setitem")} | {
     f"__{p}{op}__" for op in ("add", "sub", "mul", "truediv", "floordiv", "mod", "pow", "matmul", "lshift", "rshift", "and", "or", "xor")
     for p in ("", "r", "i")}
 PYTHON_CALLS = re.compile(
@@ -74,7 +74,7 @@ PYTHON_CALLS = re.compile(
     r"|\bstd\s*\.\s*subprocess\b|\bfrom\s+std\s+import\b.*\bsubprocess\b|\bstd\s*\.\s*sys\s*\.\s*ffi\b"
     r"|\bfrom\s+std\s+import\b.*\bffi\b|\bstd\s*\.\s*ffi\b|\b(?:popen|execv|execvp|execve|fork|system)\s*\("
     # State outside the port's values: process-wide globals and the environment.
-    r"|\b(?:setenv|getenv|unsetenv)\s*\(|\b_Global\b"
+    r"|\b(?:setenv|getenv|unsetenv)\b|\b_Global\b"
     # Reading files: data the port reads at run time is read by no check (a table of answers).
     r"|(?<![\w.])open\s*\(|\bFileHandle\b|\bstd\s*\.\s*(?:fs|pathlib|builtin\s*\.\s*file)\b|\bfrom\s+std\s+import\b.*\b(?:fs|pathlib)\b"
     # Any dunder attribute (`.__class__`, `.__getattr__`, `.__globals__`, ...): the walks from a
