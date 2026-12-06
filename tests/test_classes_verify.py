@@ -96,6 +96,9 @@ def test_record_refuses_methods_no_port_can_match(tmp_path, method, refusal):
     "class Bag:\n    def __init__(self):\n        self.items = []\n\n"
     "    def add(self, x: str) -> int:\n        self.items.append(x)\n        return len(self.items)\n\n"
     "    def clone(self) -> \"Bag\":\n        b = Bag()\n        b.items = self.items\n        return b\n",
+    # two new instances in the result, sharing one list
+    "class Bag:\n    def __init__(self, items: list):\n        self.items = list(items)\n\n"
+    "    def pair(self) -> list:\n        a, b = Bag([]), Bag([])\n        b.items = a.items\n        return [a, b]\n",
     # a field from a parameter given a list in the body, whatever its hint says
     "class Bag:\n    def __init__(self, items: None = None):\n        if items is None:\n            items = []\n        self.items = items\n\n"
     "    def add(self, x: str) -> int:\n        self.items.append(x)\n        return len(self.items)\n\n"

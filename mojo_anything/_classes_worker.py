@@ -41,17 +41,17 @@ def _immutable(value: Any) -> bool:
 
 
 def field_kinds(cls: type, module) -> dict[str, str]:
-    """analyze's kind of each field of `cls`, from the unit's source ({} when it cannot be read):
-    record then holds every state to it."""
+    """analyze's kind of each field of `cls`, from the unit's source: record then holds every
+    state to it. A class whose source cannot be read is not recorded."""
     import ast
 
     try:
         tree = ast.parse(inspect.getsource(module))
-    except (OSError, TypeError, SyntaxError):
-        return {}
+    except (OSError, TypeError, SyntaxError) as e:
+        raise NotRecordable(f"its source cannot be read ({type(e).__name__}), so its fields cannot be judged") from None
     defs = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
     if cls.__name__ not in defs:
-        return {}
+        raise NotRecordable("it is not a class at the top level of the unit's source, so its fields cannot be judged")
     return dict(class_rules.plan_class(defs[cls.__name__], defs, tree).kinds)
 
 
@@ -387,10 +387,16 @@ def _shared_containers(classes: Classes, obj, given: list, result) -> str | None
     arguments and the result; None when none is. analyze judges this from source; this sees it
     in every recorded call, whatever the source hides (an annotation, an alias)."""
     mine = _containers(classes, list(vars(obj).values()), {}) if obj is not None and type(obj) in classes.fields else {}
-    theirs = {}
+    theirs: dict = {}
+    seen: set[int] = set()
     for other in _instances(classes, [*given, result]):  # instances given, and instances in the result
-        if other is not obj:
-            _containers(classes, list(vars(other).values()), theirs)
+        if other is obj or id(other) in seen:
+            continue
+        seen.add(id(other))
+        held = _containers(classes, list(vars(other).values()), {})
+        if held.keys() & theirs.keys():
+            return "two instances hold the same list, dict or set"
+        theirs.update(held)
     outside = _containers(classes, [*given, result], {})
     if mine.keys() & outside.keys():
         return "a field holds a list, dict or set that is also an argument or the result"

@@ -318,6 +318,7 @@ def handle(state: State, target: str, request) -> object:
                 continue
             try:
                 cw.recordable_class(obj, module)
+                cw.field_kinds(obj, module)  # its fields can be judged: refused here, with the reason, if not
                 planned[name] = cw.plan(obj, count, seed)
             except (cw.NotRecordable, generate.Unrecordable) as e:
                 skipped[name] = str(e)
