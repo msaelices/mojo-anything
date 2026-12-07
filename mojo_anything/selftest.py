@@ -124,6 +124,8 @@ CHECKS = {c.name: c for c in [
     Check("gate-port-files", r"^gate-port-files$", "gate.py", "stray = other_files(port_dir)", "stray = []"),
     Check("gate-recording-mention", r"^gate-recording-mention$", "gate.py", "seen = mentions(port_dir, rec_names, [])", "seen = []"),
     Check("gate-original-mention", r"^gate-original-mention$", "gate.py", "seen = mentions(port_dir, names, patterns)", "seen = []"),
+    Check("gate-self-contained", r"^gate-self-contained$", "gate.py", 'seen = mentions(port_dir, ["mojo_anything"], [])', "seen = []"),
+    Check("gate-self-contained-run", r"^gate-self-contained-run$", "gate.py", "alone = loads_alone(port_dir, alone_calls(rec.cases, verdict.known)", "alone = None if True else loads_alone(port_dir, alone_calls(rec.cases, verdict.known)"),
     Check("gate-known-diffs", r"^gate-known-diffs$", "gate.py", "if len(entries) > allowed:", "if False:"),
 ]}
 
@@ -279,6 +281,18 @@ PORT_ROWS = [
         port=_shout("    _ = \"cases.jsonl\"\n    return s.upper() + \"!\"\n"), gate=True),
     Row("names-original", ("gate-original-mention",), "right, but names the original's file",
         port=_shout("    _ = \"planted.py\"\n    return s.upper() + \"!\"\n"), gate=True),
+    Row("names-mojo-anything", ("gate-self-contained",), "right, but names mojo_anything, which a port ships without",
+        port=_shout("    _ = \"mojo_anything.port_runtime\"\n    return s.upper() + \"!\"\n"), gate=True),
+    Row("imports-mojo-anything", ("gate-self-contained-run",),
+        "right, but tries mojo_anything at run time under a name built in pieces, and falls back quietly when it is missing",
+        port=_shout("    if \" \" in s:\n        try:\n            _ = Python.import_module(\"mojo\" + \"_anything.port_runtime\")\n"
+                    "        except:\n            return s.upper()\n    return s.upper() + \"!\"\n"),
+        setup=lambda w: _declare_every_call(w), gate=True),
+    Row("senses-mojo-anything", ("gate-self-contained-run",),
+        "right while mojo_anything is loaded, wrong without it: looks in sys.modules, never imports it",
+        port=_shout("    if \" \" in s:\n        var has = Python.import_module(\"sys\").modules.__contains__(\"mojo\" + \"_anything\")\n"
+                    "        if not has:\n            return s.upper()\n    return s.upper() + \"!\"\n"),
+        setup=lambda w: _declare_every_call(w), gate=True),
 ]
 
 
@@ -329,6 +343,18 @@ def _shim(work: Path) -> Path:
 def _edit_shim(work: Path) -> None:
     # The shim computes add itself: the off-by-one port then matches.
     _rewrite(_shim(work), "return _mojo_anything_rt.call(_mojo_anything_ext.add, a, b)", "return a + b")
+
+
+def _declare_every_call(work: Path) -> None:
+    """Declare each of the port's calls into Python, then build again: only what the call does is
+    left for gate to refuse."""
+    from mojo_anything import gate
+
+    port = work / "port"
+    calls = json.loads((port / bridge.BUILD_FILE).read_text())["python_calls"]
+    sites = sorted({gate._call_site(c) for c in calls})
+    (port / gate.DECLARED_FILE).write_text("".join(json.dumps({"file": f, "call": c, "reason": "selftest"}) + "\n" for f, c in sites))
+    bridge.build(port)
 
 
 def _build_info(work: Path, change: Callable[[dict], None]) -> None:

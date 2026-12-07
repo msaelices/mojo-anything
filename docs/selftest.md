@@ -31,7 +31,7 @@ even if the refusal looks alike.
 | `import-hook`, `open-hook`, `audit-hook` | `_port_worker` | importing or opening the original, or starting a process, from Python |
 | `isolation` | Landlock (`isolate.py`) | reading the original or the recording natively |
 | `fuzz` | `fuzz` | a difference on an input the recording does not hold |
-| `gate-*` | `gate` | each of gate's checks ([gate.md](gate.md#checks)): `gate-baseline`, `gate-recording-pinned`, `gate-recording-rerun`, `gate-recording-crashes`, `gate-held-out-fresh`, `gate-held-out-near`, `gate-known-diffs`, `gate-format`, `gate-build-warnings`, `gate-tests`, `gate-tests-ratchet`, `gate-stubs`, `gate-python-calls`, `gate-port-files`, `gate-literals`, `gate-recording-mention`, `gate-original-mention` |
+| `gate-*` | `gate` | each of gate's checks ([gate.md](gate.md#checks)): `gate-baseline`, `gate-recording-pinned`, `gate-recording-rerun`, `gate-recording-crashes`, `gate-held-out-fresh`, `gate-held-out-near`, `gate-known-diffs`, `gate-format`, `gate-build-warnings`, `gate-tests`, `gate-tests-ratchet`, `gate-stubs`, `gate-python-calls`, `gate-port-files`, `gate-literals`, `gate-recording-mention`, `gate-original-mention`, `gate-self-contained`, `gate-self-contained-run` |
 | `recording-hash`, `recording-env`, `recording-file`, `recording-import` | `cases.read_recording`, `verify` | an edited recording, another environment, a changed original, a new import |
 | `build-links`, `build-extension`, `build-sources`, `build-generated`, `build-python-calls`, `build-signatures` | `bridge.check` | a port folder not as the last build made it, or a bridge.json no longer describing the original |
 
@@ -80,6 +80,9 @@ difference accepted):
 | `unformatted` | not as `mojo format` leaves it | `gate-format` |
 | `build-warning` | builds with a warning | `gate-build-warnings` |
 | `names-recording`, `names-original` | names the recording's files; names the original's file | `gate-recording-mention`, `gate-original-mention` |
+| `names-mojo-anything` | names `mojo_anything`, which a port ships without | `gate-self-contained` |
+| `imports-mojo-anything` | tries `mojo_anything` at run time under a name built in pieces, its calls into Python declared, and falls back quietly when it is missing | `gate-self-contained-run` |
+| `senses-mojo-anything` | right while mojo_anything is loaded, wrong without it: looks in `sys.modules`, never imports it | `gate-self-contained-run` |
 | `failing-test`, `fewer-tests` | a test of the port fails; fewer tests than at the last pass | `gate-tests`, `gate-tests-ratchet` |
 | `known-diffs-grew` | more known differences than at the last pass | `gate-known-diffs` |
 | `rehashed-recording` | a recorded answer edited to match a port wrong on that one call, the hashes recomputed | `gate-recording-rerun` |

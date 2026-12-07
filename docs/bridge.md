@@ -1,8 +1,8 @@
 # `bridge`
 
 Generates everything around a port except the port: the Mojo bindings that make it a Python
-extension module, and a Python shim with the original's signatures. The agent writes only
-`port.mojo`.
+extension module, a Python shim with the original's signatures, and the runtime the shim runs on.
+The agent writes only `port.mojo`.
 
 ```sh
 pixi run python -m mojo_anything.bridge new path/to/unit.py --out ports/unit   # stubs, bindings, shim
@@ -30,6 +30,7 @@ functions `analyze` leaves out.
 | `bridge.json` | `new` | The original's signatures: names, kinds (positional-only, keyword-only), defaults, parameters changed in place; and what was left out and why. |
 | `_mojo_<module>.mojo` | `refresh` | Bindings: `PyInit__mojo_<module>` with `PythonModuleBuilder`, converting each argument to the port's Mojo type and the result back. Do not edit. |
 | `<module>_port.py` | `refresh` | The shim Python imports: the original's exact signatures, so keywords and defaults bind as in the original. Do not edit. |
+| `_mojo_<module>_rt.py` | `refresh` | The runtime the shim calls (type checks, errors to exceptions, `python_call`): a copy of mojo-anything's `port_runtime.py`, standard library only. Do not edit. |
 | `_mojo_<module>.so`, `build.json` | `build` | The extension; a hash of every other file in the folder; the places the port reaches Python or native code directly; the warnings (bridge's and the compiler's: `gate` refuses a port with any). |
 
 ## Trusting a built folder
@@ -136,7 +137,7 @@ Let such an error propagate and the shim raises `PortError`. To raise what the o
 call the Python code through `python_call`, which keeps the exception for the shim:
 
 ```mojo
-var rt = Python.import_module("mojo_anything.port_python")
+var rt = Python.import_module("_mojo_textkit_rt")  # the port's runtime: _mojo_<module>_rt
 var operator = Python.import_module("operator")
 return rt.python_call(operator.getitem, table, key)  # KeyError('b') reaches the caller as is
 ```
@@ -164,9 +165,36 @@ the port called back into a shim between the failure and its own error.
 
 Each `Python.import_module` the port makes for this is a call into Python that gate requires
 declared (`python-calls.jsonl`), and the declaration covers every `Python.import_module` in the
-file ([gate.md](gate.md#declaring-calls-into-python)). The port's own tests import
-`mojo_anything.port_python` too: gate runs them with it importable; `mojo run` by hand needs
-the repository on `PYTHONPATH` (`bin/mojo-anything` sets it).
+file ([gate.md](gate.md#declaring-calls-into-python)). The port's own tests import the runtime
+too: gate runs them with the port folder on `PYTHONPATH`; `mojo run` by hand needs the same
+(`PYTHONPATH=ports/unit`).
+
+## What a port ships
+
+A port is its folder: it needs neither mojo-anything nor anything but Python's standard library
+and the Mojo runtime libraries its extension links. The extension is not committed: `bridge
+build` makes it again after a clone, and it finds those libraries where the Mojo it was built
+with keeps them (its RUNPATH names the pixi environment of the checkout that built it, so moving
+or deleting that environment breaks it). Shipping the libraries with the port is part of
+packaging (#22). Python code uses it by importing the shim with
+the folder on its path. The shim loads its runtime from the file next to it, by path, under the
+runtime's own name, so the port's Mojo code importing that name for `python_call` gets the same
+module. Each port carries its own copy, named after its module, so ports of different modules,
+built by different versions of mojo-anything, run side by side. Two folders of the same module
+loaded in one process share the runtime loaded first when the copies are the same, and the
+second is refused (`ImportError`) when they differ.
+
+`bridge check` refuses a runtime that differs from the one its version writes, as it refuses an
+edited shim; `bridge build` after updating mojo-anything writes the new one. gate's
+`self-contained` check refuses a port whose Mojo code names `mojo_anything`, and its
+`self-contained-run` check runs the shim in a Python with only the standard library and the port
+folder on its path: it imports the shim and replays the recorded calls whose arguments are plain
+values (but those a known difference accepts). Each must do what was recorded
+(a plain result, or the exception's type), and none may look for `mojo_anything` (an import tried
+and caught counts too). This catches a port that leans on mojo-anything by accident or behaves
+otherwise without it on a recorded call; a port written to tell the two runs apart some other way
+is, like one that tells diff's worker from a caller, beyond what running it can show. A path no recorded call takes is not run there: diff and the held-out inputs run
+in a process that has mojo-anything loaded, so record the inputs that reach every path.
 
 ## Changing a signature
 

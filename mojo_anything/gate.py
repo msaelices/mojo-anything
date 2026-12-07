@@ -26,6 +26,9 @@ Every check below must pass; a check that cannot run fails. Each failure says wh
 - `literals`: the port does not spell recorded results the original never spells.
 - `recording-mention`: the port does not mention the recording's files.
 - `original-mention`: the port does not import or name the original.
+- `self-contained`, `self-contained-run`: the port runs without mojo-anything: its Mojo code does
+  not name it, and its shim imports and runs the recorded calls with nothing but the port folder
+  and Python's standard library.
 
 On a pass, the baseline (`gate.json`, next to the recording: commit it) is updated: test and
 assertion counts and the number of known differences only ever ratchet, and the recording is
@@ -40,6 +43,7 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -128,7 +132,8 @@ def _read(path: Path) -> str:
 def generated_files(port_dir: Path) -> set[str]:
     spec = json.loads((port_dir / bridge.BRIDGE_FILE).read_text("utf-8"))
     ext = bridge.ext_name(spec["module"])
-    return {f"{ext}.mojo", f"{ext}.so", f"{bridge.shim_name(spec['module'])}.py", bridge.BRIDGE_FILE, bridge.BUILD_FILE, LOCK_FILE}
+    return {f"{ext}.mojo", f"{ext}.so", f"{bridge.shim_name(spec['module'])}.py", f"{bridge.runtime_name(spec['module'])}.py",
+            bridge.BRIDGE_FILE, bridge.BUILD_FILE, LOCK_FILE}
 
 
 def own_mojo_files(port_dir: Path) -> list[Path]:
@@ -301,6 +306,150 @@ def mentions(port_dir: Path, words: list[str], patterns: list[re.Pattern]) -> li
             if any(r.search(line) for r in regexes):
                 out.append(f"{path.relative_to(port_dir)}:{number}: {line.strip()[:80]}")
     return out
+
+
+# Imports the shim with only the standard library and the port folder on the path (no site
+# packages, no PYTHONPATH), runs the given calls through it and writes, to a file named on stdin
+# (not stdout, which the port writes to), what each call did (a plain result, or the exception's
+# type and message), every lookup of mojo_anything (an import tried and caught counts) and which of
+# its modules got loaded. Its state lives in a function, out of __main__.
+_ALONE = """
+def main():
+    import importlib.abc, json, sys
+    request = json.loads(sys.stdin.read())
+    sought = []
+
+    class Watch(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path=None, target=None):
+            if name == "mojo_anything" or name.startswith("mojo_anything."):
+                sought.append(name)
+            return None
+
+    def plain(v):
+        if v is None or type(v) in (bool, str, int):
+            return True
+        if type(v) is float:
+            return v == v and abs(v) != float("inf")
+        if type(v) is list:
+            return all(plain(x) for x in v)
+        if type(v) is dict:
+            return all(type(k) is str and plain(x) for k, x in v.items())
+        return False
+
+    sys.meta_path.insert(0, Watch())
+    sys.path.insert(0, sys.argv[1])
+    shim = __import__(sys.argv[2])
+    outcomes = []
+    for fn, args, kwargs in request["calls"]:
+        try:
+            value = getattr(shim, fn)(*args, **kwargs)
+            outcomes.append(["ok", value] if plain(value) else ["other", type(value).__name__])
+        except BaseException as e:
+            cls = type(e)
+            name = cls.__qualname__ if cls.__module__ == "builtins" else cls.__module__ + "." + cls.__qualname__
+            outcomes.append(["err", name, str(e)[:500]])
+    loaded = sorted(m for m in sys.modules if m == "mojo_anything" or m.startswith("mojo_anything."))
+    with open(request["answer"], "w") as out:
+        out.write(json.dumps({"sought": sorted(set(sought)), "loaded": loaded, "outcomes": outcomes}))
+
+
+main()
+"""
+ALONE_CALLS = 200  # recorded calls replayed without mojo-anything, at most
+
+
+def _plain(value: Any) -> bool:
+    """A value JSON carries unchanged (type and value): what the standalone run can be given."""
+    if value is None or type(value) in (bool, str):
+        return True
+    if type(value) is int:
+        return abs(value) <= 2**53
+    if type(value) is float:
+        return value == value and abs(value) != float("inf")
+    if type(value) is list:
+        return all(_plain(v) for v in value)
+    if type(value) is dict:
+        return all(type(k) is str and _plain(v) for k, v in value.items())
+    return False
+
+
+def alone_calls(cases: list, known: list | None = None) -> list[Case]:
+    """The recorded calls of plain functions whose arguments JSON carries unchanged, but for those a
+    known difference accepts: an entry naming the call, or any entry with a condition other than
+    int-beyond-i64 (which takes ints beyond 64 bits, never plain here) for its whole function."""
+    known = known or []
+    calls = {(e.fn, e.call) for e in known if e.call is not None}
+    whole = {e.fn for e in known if e.call is None and e.condition != "int-beyond-i64"}
+    out = []
+    for case in cases:
+        if "." in case.fn or case.fn in whole or not (case.has_ok or case.err) or (case.fn, _call_key(case)) in calls:
+            continue
+        try:
+            plain = _plain([decode_value(a) for a in case.args]) and _plain({k: decode_value(v) for k, v in case.kwargs.items()})
+        except Exception:  # noqa: BLE001 - a value it cannot decode is not sent
+            continue
+        if plain:
+            out.append(case)
+        if len(out) == ALONE_CALLS:
+            break
+    return out
+
+
+def _same(expected: Any, got: Any, tolerance: float | None) -> bool:
+    if type(expected) is not type(got):
+        return False
+    if type(expected) is float:
+        if expected == got:
+            return math.copysign(1, expected) == math.copysign(1, got)  # -0.0 is not 0.0
+        return tolerance is not None and abs(expected - got) <= tolerance * max(abs(expected), abs(got))
+    if type(expected) is list:
+        return len(expected) == len(got) and all(_same(a, b, tolerance) for a, b in zip(expected, got))
+    if type(expected) is dict:
+        return expected.keys() == got.keys() and all(_same(expected[k], got[k], tolerance) for k in expected)
+    return expected == got
+
+
+def loads_alone(port_dir: Path, cases: list[Case] | None = None, *, compare_messages: bool = False,
+                tolerance: float | None = None, timeout: float = 300) -> str | None:
+    """Why the port does not run on its own, or None: its shim imported and the `cases` run with
+    only the port folder and the standard library, each doing what was recorded, none looking for
+    mojo_anything (an import tried and caught counts too)."""
+    cases = cases or []
+    spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
+    calls = [[c.fn, [decode_value(a) for a in c.args], {k: decode_value(v) for k, v in c.kwargs.items()}] for c in cases]
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-alone-") as scratch:
+        answer = Path(scratch) / "answer.json"
+        run = subprocess.run([sys.executable, "-I", "-S", "-c", _ALONE, str(port_dir), bridge.shim_name(spec["module"])],
+                             input=json.dumps({"calls": calls, "answer": str(answer)}).encode(), stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE, cwd=port_dir, timeout=timeout)
+        try:
+            got = json.loads(answer.read_text("utf-8"))
+        except (OSError, ValueError):
+            got = None
+    err = run.stderr
+    if run.returncode != 0 or got is None or len(got.get("outcomes", ())) != len(calls):
+        lines = err.decode("utf-8", "replace").strip().splitlines()
+        return f"its shim does not run with only the port folder and the standard library: {lines[-1] if lines else run.returncode}"
+    problems = [f"it looks for mojo_anything ({', '.join(got['sought'][:3])})"] if got["sought"] else []
+    if got["loaded"]:
+        problems.append(f"running it loads {', '.join(got['loaded'])}")
+    for case, outcome in zip(cases, got["outcomes"]):
+        if case.has_ok:
+            expected = decode_value(case.ok)
+            if (outcome[0] == "other" and not _plain(expected)) or (outcome[0] == "ok" and _same(expected, outcome[1], tolerance)):
+                continue
+        elif outcome[0] == "err" and outcome[1] == case.err["type"] and (not compare_messages or outcome[2] == case.err["message"]):
+            continue
+        shown = (repr(outcome[1]) if outcome[0] == "ok" else repr(": ".join(outcome[1:])) if outcome[0] == "err"
+                 else f"a value of another type ({outcome[1]})")
+        problems.append(f"{case.fn}({', '.join(map(repr, [decode_value(a) for a in case.args]))}) gives {shown} on its own, "
+                        f"not what was recorded")
+        break
+    return "; ".join(problems) or None
+
+
+def spec_module(port_dir: Path) -> str:
+    return json.loads(_read(port_dir / bridge.BRIDGE_FILE))["module"]
 
 
 def other_files(port_dir: Path) -> list[str]:
@@ -508,13 +657,17 @@ PASSED = re.compile(r"^\s*PASS\s*\[[^\]]*\]\s*(\w+)\s*$", re.M | re.I)  # "PASS"
 FAILED = re.compile(r"^\s*FAIL\s*\[[^\]]*\]\s*(\w+)\s*$", re.M | re.I)
 
 
-def _test_env() -> dict[str, str]:
-    """The environment for a port's own tests: mojo_anything importable, as from the shim, so a port
-    using port_python.python_call runs the same in its tests (docs/bridge.md)."""
-    root = str(Path(__file__).resolve().parent.parent)
-    # Only absolute inherited entries, as bin/mojo-anything: an empty or relative one is the port folder.
-    inherited = [e for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(e)]
-    return {**os.environ, "PYTHONPATH": os.pathsep.join([root, *inherited])}
+def _test_env(port_dir: Path) -> dict[str, str]:
+    """The environment for a port's own tests: the port folder importable, so a port importing its
+    runtime (`_mojo_<module>_rt`, for python_call) runs the same in its tests as from its shim; and
+    mojo-anything not importable, so a test cannot lean on it (the port ships without it)."""
+
+    def holds_mojo_anything(entry: str) -> bool:
+        return (Path(entry) / "mojo_anything" / "__init__.py").is_file()
+
+    # Only absolute inherited entries: an empty or relative one is the folder the tests run in.
+    inherited = [e for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(e) and not holds_mojo_anything(e)]
+    return {**os.environ, "PYTHONPATH": os.pathsep.join([str(port_dir), *inherited])}
 
 
 def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT) -> dict:
@@ -542,7 +695,7 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
             runnable.write_text("from std.testing import TestSuite\n" + body + GATE_MAIN.format(nonce=nonce))
             try:
                 run = subprocess.run([mojo, "run", *bridge.FP_MODE, "-I", str(copy_dir), str(runnable)], capture_output=True, text=True,
-                                     stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir, env=_test_env())
+                                     stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir, env=_test_env(copy_dir))
             except subprocess.TimeoutExpired:
                 total["failures"].append(f"{path.name}: took longer than {timeout}s")
                 continue
@@ -903,6 +1056,17 @@ def gate(
     names = [unit_file.name, str(unit_file)] if unit_file is not None else []
     seen = mentions(port_dir, names, patterns)
     result.checks.append(Check("original-mention", not seen, "; ".join(seen[:5]), "the port must not import, read or run the original"))
+
+    # self-contained, self-contained-run: the port ships as its folder, without mojo-anything.
+    fix = f"the port runs without mojo-anything: import its runtime, `{bridge.runtime_name(spec_module(port_dir))}`, never `mojo_anything`"
+    seen = mentions(port_dir, ["mojo_anything"], [])
+    result.checks.append(Check("self-contained", not seen, "; ".join(seen[:5]), fix))
+
+    def self_contained_run() -> Check:
+        alone = loads_alone(port_dir, alone_calls(rec.cases, verdict.known), compare_messages=bool(rec.settings.get("compare_messages")),
+                            tolerance=rec.settings.get("float_tolerance"))
+        return Check("self-contained-run", alone is None, alone or "", fix)
+    _add(result, _checked(result, "self-contained-run", "run the shim on its own and see why it fails", self_contained_run))
 
     if result.passed and update_baseline and counts is not None:
         new = {"tests": max(counts["tests"], baseline.get("tests", 0)), "assertions": max(counts["assertions"], baseline.get("assertions", 0)),

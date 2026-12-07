@@ -14,7 +14,7 @@ PYJSON = selftest.Row("pyjson", (), "calls a Python function from shout",
 
 PYCALL = selftest.Row("pycall", (), "calls a Python function from shout through python_call",
                       port={"shout": f"def {selftest.SIGNATURES['shout']}:\n    var json = Python.import_module(\"json\")\n"
-                                     "    var rt = Python.import_module(\"mojo_anything.port_python\")\n"
+                                     "    var rt = Python.import_module(\"_mojo_planted_rt\")\n"
                                      "    _ = rt.python_call(json.dumps, PythonObject(s))\n    return s.upper() + \"!\"\n"})
 
 

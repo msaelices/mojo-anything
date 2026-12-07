@@ -14,6 +14,8 @@
 - `<module>_port.py`: a generated Python shim with the original's exact signature, so keywords
   and defaults bind as in the original; it checks each value against the port's types and
   turns the port's errors back into Python exceptions.
+- `_mojo_<module>_rt.py`: the runtime the shim and `python_call` use, a copy of
+  `port_runtime.py`, so the port needs nothing from mojo-anything to run.
 
 `build` compiles the bindings and the port with `mojo build --emit shared-lib --fp-mode contract=off`
 (Python never fuses `a * b + c` into one FMA; Mojo does by default) and writes
@@ -91,6 +93,14 @@ class BridgeFailed(Exception):
 
 def ext_name(module: str) -> str:
     return "_mojo_" + re.sub(r"\W", "_", module)
+
+
+def runtime_name(module: str) -> str:
+    """The port's copy of the runtime (`port_runtime.py`), which its shim and its Mojo code import."""
+    return ext_name(module) + "_rt"
+
+
+RUNTIME_SOURCE = Path(__file__).with_name("port_runtime.py")
 
 
 def shim_name(module: str) -> str:
@@ -465,8 +475,40 @@ def shim(spec: dict, typed: dict, classes: dict | None = None) -> str:
         "`bridge check` refuses a folder whose shim differs from what bridge generates.",
         '"""',
         "",
-        "import mojo_anything.bridge_runtime as _mojo_anything_rt",
         "",
+        "def _mojo_anything_runtime():",
+        '    """The runtime next to this file (bridge copies it into the port), registered under its',
+        "    own name, so the port's Mojo code imports this same module for python_call. Another",
+        "    port of the same module, loaded first, shares its runtime when the copies are the same.\"\"\"",
+        "    import importlib.util",
+        "    import os",
+        "    import sys",
+        "",
+        f'    name = "{runtime_name(spec["module"])}"',
+        '    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")',
+        "    module = sys.modules.get(name)",
+        "    if module is not None:",
+        "        try:",
+        '            with open(path, "rb") as mine, open(getattr(module, "__file__", None) or "", "rb") as theirs:',
+        "                same = mine.read() == theirs.read()",
+        "        except OSError:  # the other port's folder is gone (or no file): this one takes the name,",
+        "            same = None  # and that port's python_call no longer reaches its shim",
+        "        if same:",
+        "            return module",
+        "        if same is False:",
+        '            raise ImportError(f"{path} differs from {module.__file__}, already loaded as {name}: build both ports with one mojo-anything")',
+        "    spec = importlib.util.spec_from_file_location(name, path)",
+        "    module = importlib.util.module_from_spec(spec)",
+        "    sys.modules[name] = module",
+        "    try:",
+        "        spec.loader.exec_module(module)",
+        "    except BaseException:",
+        "        del sys.modules[name]",
+        "        raise",
+        "    return module",
+        "",
+        "",
+        "_mojo_anything_rt = _mojo_anything_runtime()",
         f'_mojo_anything_ext = _mojo_anything_rt.load_extension(__file__, "{ext}.so")',
     ]
     for name, fn in spec["functions"].items():
@@ -514,6 +556,7 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
     files = {
         f"{ext_name(spec['module'])}.mojo": bindings(spec["module"], typed, classes_typed),
         f"{shim_name(spec['module'])}.py": shim(spec, typed, classes_typed),
+        f"{runtime_name(spec['module'])}.py": RUNTIME_SOURCE.read_text("utf-8"),
     }
     return files, warnings
 
@@ -759,8 +802,8 @@ def check(out: Path, target: str | None = None, *, load_timeout: float = 60.0) -
     """Why the folder cannot be trusted as built, or None. Checks that:
 
     - the extension is the one the last build made, and nothing in the folder changed since;
-    - the bindings and the shim are exactly what bridge generates from port.mojo and bridge.json
-      (a hand-edited shim could call the original);
+    - the bindings, the shim and the runtime are exactly what bridge generates from port.mojo and
+      bridge.json (a hand-edited shim could call the original);
     - with `target`, bridge.json still describes the original (signatures, defaults).
     """
     out = Path(out)
@@ -785,7 +828,7 @@ def check(out: Path, target: str | None = None, *, load_timeout: float = 60.0) -
     except BridgeFailed as e:
         return str(e)
     for name, text in files.items():
-        if (out / name).read_text("utf-8") != text:
+        if not (out / name).is_file() or (out / name).read_text("utf-8") != text:
             return f"{name} is not what bridge generates; run bridge build"
     spec_module = json.loads((out / BRIDGE_FILE).read_text("utf-8"))["module"]
     if python_calls(out, {f"{ext_name(spec_module)}.mojo"}) != info.get("python_calls"):
@@ -834,7 +877,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Bridged {len(result['functions'])} functions{classes} into {args.out}: {', '.join(result['functions'])}")
             print(f"analyze: {result['verdict']} ({command('analyze')} {args.target} for the details)")
             if result["kept_port"]:
-                print(f"kept the existing {PORT_FILE}; bindings and shim regenerated from it")
+                print(f"kept the existing {PORT_FILE}; bindings, shim and runtime regenerated from it")
             for fn, why in sorted(result["skipped"].items()):
                 print(f"  left out {fn}: {why}")
             for w in result["warnings"]:
@@ -842,7 +885,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "refresh":
             for w in refresh(args.dir):
                 print(f"warning: {w}")
-            print(f"Regenerated the bindings and shim in {args.dir}")
+            print(f"Regenerated the bindings, shim and runtime in {args.dir}")
         elif args.command == "build":
             info = build(args.dir)
             for w in info["warnings"]:

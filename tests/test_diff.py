@@ -68,10 +68,10 @@ def test_a_timeout_matches_only_a_timeout():
 
 
 def test_a_refusal_of_the_bridge_never_matches_a_recorded_type_error():
-    refused = line(err={"type": "mojo_anything.bridge_runtime.PortCannotTake", "message": "x"}, refused="PortCannotTake")
+    refused = line(err={"type": "_mojo_planted_rt.PortCannotTake", "message": "x"}, refused="PortCannotTake")
     found = compare(line(err={"type": "TypeError", "message": "x"}), refused, compare_messages=False, tolerance=None)
     assert found is not None and found[0] == "port refused (PortCannotTake)"
-    error = line(err={"type": "mojo_anything.bridge_runtime.PortError", "message": "TypeError"}, refused="PortError")
+    error = line(err={"type": "_mojo_planted_rt.PortError", "message": "TypeError"}, refused="PortError")
     assert compare(line(err={"type": "TypeError", "message": ""}), error, compare_messages=False, tolerance=None) is not None
 
 
