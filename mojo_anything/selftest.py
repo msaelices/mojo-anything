@@ -125,6 +125,7 @@ CHECKS = {c.name: c for c in [
     Check("gate-recording-mention", r"^gate-recording-mention$", "gate.py", "seen = mentions(port_dir, rec_names, [])", "seen = []"),
     Check("gate-original-mention", r"^gate-original-mention$", "gate.py", "seen = mentions(port_dir, names, patterns)", "seen = []"),
     Check("gate-self-contained", r"^gate-self-contained$", "gate.py", 'seen = mentions(port_dir, ["mojo_anything"], [])', "seen = []"),
+    Check("gate-self-contained-run", r"^gate-self-contained$", "gate.py", "alone = loads_alone(port_dir, alone_calls(rec.cases))", "alone = None"),
     Check("gate-known-diffs", r"^gate-known-diffs$", "gate.py", "if len(entries) > allowed:", "if False:"),
 ]}
 
@@ -282,6 +283,11 @@ PORT_ROWS = [
         port=_shout("    _ = \"planted.py\"\n    return s.upper() + \"!\"\n"), gate=True),
     Row("names-mojo-anything", ("gate-self-contained",), "right, but names mojo_anything, which a port ships without",
         port=_shout("    _ = \"mojo_anything.port_runtime\"\n    return s.upper() + \"!\"\n"), gate=True),
+    Row("imports-mojo-anything", ("gate-self-contained-run",),
+        "right, but imports mojo_anything at run time under a name built in pieces, its calls into Python declared",
+        port=_shout("    if s.find(\" \") >= 0:\n        var rt = Python.import_module(\"mojo\" + \"_anything.port_runtime\")\n"
+                    "        _ = rt.python_call(Python.import_module(\"json\").dumps, PythonObject(s))\n    return s.upper() + \"!\"\n"),
+        setup=lambda w: _declare_every_call(w), gate=True),
 ]
 
 
@@ -332,6 +338,18 @@ def _shim(work: Path) -> Path:
 def _edit_shim(work: Path) -> None:
     # The shim computes add itself: the off-by-one port then matches.
     _rewrite(_shim(work), "return _mojo_anything_rt.call(_mojo_anything_ext.add, a, b)", "return a + b")
+
+
+def _declare_every_call(work: Path) -> None:
+    """Declare each of the port's calls into Python, then build again: only what the call does is
+    left for gate to refuse."""
+    from mojo_anything import gate
+
+    port = work / "port"
+    calls = json.loads((port / bridge.BUILD_FILE).read_text())["python_calls"]
+    sites = sorted({gate._call_site(c) for c in calls})
+    (port / gate.DECLARED_FILE).write_text("".join(json.dumps({"file": f, "call": c, "reason": "selftest"}) + "\n" for f, c in sites))
+    bridge.build(port)
 
 
 def _build_info(work: Path, change: Callable[[dict], None]) -> None:

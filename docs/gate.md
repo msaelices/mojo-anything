@@ -48,7 +48,7 @@ gate stops there.
 | `literals` | the port's code (not its tests) neither spells a recorded result (returned value, output line) the original's source never spells, nor imports a test file |
 | `recording-mention` | the port's code does not name the recording's files (comments not read) |
 | `original-mention` | the port's code does not import or name the original (comments not read) |
-| `self-contained` | the port runs without mojo-anything ([bridge.md](bridge.md#what-a-port-ships)): its Mojo code, tests included, does not name `mojo_anything` (comments not read), and its shim imports in a Python with only the standard library and the port folder on its path (`-I -S`, no `PYTHONPATH`), loading no `mojo_anything` module. The port's tests run with the port folder on `PYTHONPATH` and without mojo-anything |
+| `self-contained` | the port runs without mojo-anything ([bridge.md](bridge.md#what-a-port-ships)): its Mojo code, tests included, does not name `mojo_anything` (comments not read), and its shim, in a Python with only the standard library and the port folder on its path (`-I -S`, no `PYTHONPATH`), imports and runs up to 200 recorded calls of functions whose arguments are plain values (results not compared) without reaching for or loading `mojo_anything`. The port's tests run with the port folder on `PYTHONPATH` and without mojo-anything |
 
 The held-out inputs come from the original as it is now, so a port that memorized the recording
 fails them. Their seed is random unless `--seed` is given, and always on the first line.

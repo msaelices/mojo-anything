@@ -225,8 +225,8 @@ Tell the user, plainly:
 - the calls into Python the port makes, and the packages it needs;
 - bench's numbers per function (and, after step 8, each kept change with its numbers);
 - how Python code now uses the port: import the shim, `ports/<unit>/<module>_port.py`, instead
-  of the original; the port folder is all it needs, not mojo-anything (docs/bridge.md, What a
-  port ships) (which stays the source of truth until the user swaps it). The built
+  of the original (which stays the source of truth until the user swaps it). The port folder is
+  all the shim needs, not mojo-anything (docs/bridge.md, What a port ships). The built
   extension is not committed: after a clone, `bridge build` makes it again.
 
 One unit at a time: finish (or stop) this one before analyzing the next.

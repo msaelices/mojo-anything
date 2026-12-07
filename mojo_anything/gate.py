@@ -307,27 +307,75 @@ def mentions(port_dir: Path, words: list[str], patterns: list[re.Pattern]) -> li
 
 
 # Imports the shim with only the standard library and the port folder on the path (no site
-# packages, no PYTHONPATH), then says which mojo_anything modules got loaded: none, for a port that
-# ships as its folder.
+# packages, no PYTHONPATH), runs the given calls through it, then says which calls reached for
+# mojo_anything and which of its modules got loaded: none, for a port that ships as its folder.
+# The calls run in the order recorded; their results are not compared (diff does that).
 _ALONE = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
-__import__(sys.argv[2])
-print(json.dumps(sorted(m for m in sys.modules if m == "mojo_anything" or m.startswith("mojo_anything."))))
+shim = __import__(sys.argv[2])
+calls = json.loads(sys.stdin.read())
+reached = []
+for fn, args, kwargs in calls:
+    try:
+        getattr(shim, fn)(*args, **kwargs)
+    except BaseException as e:
+        if "mojo_anything" in str(e) or "mojo_anything" in type(e).__module__:
+            reached.append(fn + ": " + type(e).__name__ + ": " + str(e)[:120])
+loaded = sorted(m for m in sys.modules if m == "mojo_anything" or m.startswith("mojo_anything."))
+print("\\n@mojo-anything-alone " + json.dumps({"reached": reached, "loaded": loaded, "calls": len(calls)}))
 """
+ALONE_CALLS = 200  # recorded calls replayed without mojo-anything, at most
 
 
-def loads_alone(port_dir: Path, timeout: float = 120) -> str | None:
-    """Why the port's shim does not import on its own, or None."""
+def _plain(value: Any) -> bool:
+    """A value JSON carries unchanged (type and value): what the standalone run can be given."""
+    if value is None or type(value) in (bool, str):
+        return True
+    if type(value) is int:
+        return abs(value) <= 2**53
+    if type(value) is float:
+        return value == value and abs(value) != float("inf")
+    if type(value) is list:
+        return all(_plain(v) for v in value)
+    if type(value) is dict:
+        return all(type(k) is str and _plain(v) for k, v in value.items())
+    return False
+
+
+def alone_calls(cases: list) -> list:
+    """The recorded calls of plain functions whose arguments JSON carries unchanged."""
+    out = []
+    for case in cases:
+        if "." in case.fn:
+            continue
+        try:
+            args = [decode_value(a) for a in case.args]
+            kwargs = {k: decode_value(v) for k, v in case.kwargs.items()}
+        except Exception:  # noqa: BLE001 - a value it cannot decode is not sent
+            continue
+        if _plain(args) and _plain(kwargs):
+            out.append([case.fn, args, kwargs])
+        if len(out) == ALONE_CALLS:
+            break
+    return out
+
+
+def loads_alone(port_dir: Path, calls: list | None = None, timeout: float = 300) -> str | None:
+    """Why the port does not run on its own, or None: its shim imported and `calls` run with only
+    the port folder and the standard library, none reaching for mojo_anything."""
     spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
     run = subprocess.run([sys.executable, "-I", "-S", "-c", _ALONE, str(port_dir), bridge.shim_name(spec["module"])],
-                         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd=port_dir, env=env)
-    if run.returncode != 0:
+                         input=json.dumps(calls or []), capture_output=True, text=True, errors="replace", timeout=timeout, cwd=port_dir)
+    marker = [line for line in run.stdout.splitlines() if line.startswith("@mojo-anything-alone ")]
+    if run.returncode != 0 or not marker:
         lines = run.stderr.strip().splitlines()
-        return f"its shim does not import with only the port folder and the standard library: {lines[-1] if lines else run.returncode}"
-    loaded = json.loads(run.stdout.strip().splitlines()[-1])
-    return f"importing its shim loads {', '.join(loaded)}" if loaded else None
+        return f"its shim does not run with only the port folder and the standard library: {lines[-1] if lines else run.returncode}"
+    got = json.loads(marker[-1].removeprefix("@mojo-anything-alone "))
+    problems = [f"a call reaches for mojo_anything ({r})" for r in got["reached"][:3]]
+    if got["loaded"]:
+        problems.append(f"running it loads {', '.join(got['loaded'])}")
+    return "; ".join(problems) or None
 
 
 def spec_module(port_dir: Path) -> str:
@@ -942,7 +990,7 @@ def gate(
     # self-contained: the port ships as its folder, without mojo-anything.
     def self_contained() -> Check:
         seen = mentions(port_dir, ["mojo_anything"], [])
-        alone = loads_alone(port_dir)
+        alone = loads_alone(port_dir, alone_calls(rec.cases))
         return Check("self-contained", not seen and alone is None, "; ".join([*seen[:5], *([alone] if alone else [])]),
                      f"the port runs without mojo-anything: import its runtime, `{bridge.runtime_name(spec_module(port_dir))}`, "
                      f"never `mojo_anything`; then `bridge build {port_dir}`")

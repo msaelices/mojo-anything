@@ -158,6 +158,27 @@ def test_a_port_folder_copied_anywhere_runs_without_mojo_anything(ported, tmp_pa
     assert run.returncode == 0 and run.stdout.strip() == "alone", run.stdout + run.stderr
 
 
+def test_two_copies_of_one_port_share_one_runtime(ported, tmp_path):
+    """Two folders of the same port in one process, or one whose extension is not built, leave the
+    first one's python_call working; a copy with another runtime is refused, not mixed in."""
+    out, _, port, _ = ported
+    for name in ("b", "unbuilt", "other"):
+        shutil.copytree(out, tmp_path / name, ignore=shutil.ignore_patterns("__pycache__"))
+    other = load(tmp_path / "b" / "bridgekit_port.py", "bridgekit_port_b")
+    (tmp_path / "unbuilt" / "_mojo_bridgekit.so").unlink()
+    with pytest.raises(ImportError, match="not built"):
+        load(tmp_path / "unbuilt" / "bridgekit_port.py", "bridgekit_port_unbuilt")
+    for shim in (port, other):
+        with pytest.raises(KeyError):
+            shim.lookup({"a": 1}, "b")
+    runtime = tmp_path / "other" / "_mojo_bridgekit_rt.py"
+    runtime.write_text(runtime.read_text() + "\n# another version\n")
+    with pytest.raises(ImportError, match="differs from"):
+        load(tmp_path / "other" / "bridgekit_port.py", "bridgekit_port_other")
+    with pytest.raises(KeyError):
+        port.lookup({"a": 1}, "b")
+
+
 def test_two_unreadable_exceptions_are_not_taken_for_each_other():
     from mojo_anything import port_runtime as rt
 

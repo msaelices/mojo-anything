@@ -172,16 +172,25 @@ too: gate runs them with the port folder on `PYTHONPATH`; `mojo run` by hand nee
 ## What a port ships
 
 A port is its folder: it needs neither mojo-anything nor anything but Python's standard library
-and the Mojo runtime libraries its extension links. Python code uses it by importing the shim with
+and the Mojo runtime libraries its extension links. The extension is not committed: `bridge
+build` makes it again after a clone, and it finds those libraries where the Mojo it was built
+with keeps them (its RUNPATH names the pixi environment of the checkout that built it, so moving
+or deleting that environment breaks it). Shipping the libraries with the port is part of
+packaging (#22). Python code uses it by importing the shim with
 the folder on its path. The shim loads its runtime from the file next to it, by path, under the
 runtime's own name, so the port's Mojo code importing that name for `python_call` gets the same
-module. Each port carries its own copy, named after its module, so ports built by different
-versions of mojo-anything run side by side.
+module. Each port carries its own copy, named after its module, so ports of different modules,
+built by different versions of mojo-anything, run side by side. Two folders of the same module
+loaded in one process share the runtime loaded first when the copies are the same, and the
+second is refused (`ImportError`) when they differ.
 
 `bridge check` refuses a runtime that differs from the one its version writes, as it refuses an
 edited shim; `bridge build` after updating mojo-anything writes the new one. gate's
-`self-contained` check refuses a port whose Mojo code names `mojo_anything`, and imports the shim
-in a Python with only the standard library and the port folder on its path.
+`self-contained` check refuses a port whose Mojo code names `mojo_anything`, and runs the shim in
+a Python with only the standard library and the port folder on its path: it imports the shim and
+replays the recorded calls whose arguments are plain values, none of which may reach for
+`mojo_anything`. A path no recorded call takes is not run there: diff and the held-out inputs run
+in a process that has mojo-anything loaded, so record the inputs that reach every path.
 
 ## Changing a signature
 
