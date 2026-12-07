@@ -62,5 +62,11 @@ def test_both_methods_agree() raises:
             assert_true(e.min_dist_top_down(a, b) == e.min_dist_bottom_up(a, b))
 
 
+def test_long_words_do_not_overflow_the_stack() raises:
+    # The original's recursion goes one level per code point; the port keeps its own stack.
+    var e = EditDistance()
+    assert_equal(e.min_dist_top_down(String("a") * 50000, "b"), 50000)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
