@@ -40,6 +40,21 @@ def _immutable(value: Any) -> bool:
     return False
 
 
+def _rows(value: Any, seen: set[int]) -> bool:
+    """A list of lists (at any depth) of immutable values, no inner list twice: what a
+    `List[List[T]]` field holds. A row appearing twice would be one object in the original and
+    two in the port, which a recorded state cannot tell apart."""
+    if type(value) is not list or not value or not all(type(v) is list for v in value):
+        return False
+    for row in value:
+        if id(row) in seen:
+            return False
+        seen.add(id(row))
+        if not (all(_immutable(v) for v in row) or _rows(row, seen)):
+            return False
+    return True
+
+
 def field_kinds(cls: type, module) -> dict[str, str]:
     """analyze's kind of each field of `cls`, from the unit's source: record then holds every
     state to it. A class whose source cannot be read is not recorded."""
@@ -56,8 +71,9 @@ def field_kinds(cls: type, module) -> dict[str, str]:
 
 
 def check_field(cls: type, name: str, value: Any, kind: str | None = None) -> None:
-    """A field holds a deeply immutable value, or exactly a list, dict or set of them; one analyze
-    judged a scalar or untyped field (not a container) holds an immutable value only."""
+    """A field holds a deeply immutable value, exactly a list, dict or set of them, or a list of
+    such lists (`_rows`); one analyze judged a scalar or untyped field (not a container) holds an
+    immutable value only."""
     if _immutable(value):
         return
     if kind in ("scalar", "untyped"):
@@ -65,10 +81,12 @@ def check_field(cls: type, name: str, value: Any, kind: str | None = None) -> No
                             "(its annotation or its source says so), and a port relies on that")
     if type(value) in (list, set) and all(_immutable(v) for v in value):
         return
+    if _rows(value, set()):
+        return
     if type(value) is dict and all(_immutable(k) and _immutable(v) for k, v in value.items()):
         return
     raise NotRecordable(f"field {name} of a {cls.__name__} held {_describe(value)}: a field holds an immutable value, "
-                        "or a list, dict or set of them (a caller could share anything else with the instance)")
+                        "a list, dict or set of them, or a list of such lists, no row twice (a caller could share anything else with the instance)")
 
 
 def _describe(value: Any) -> str:

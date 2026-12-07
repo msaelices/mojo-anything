@@ -577,7 +577,7 @@ def test_a_class_whose_state_is_not_in_its_fields_is_refused(tmp_path):
         record(unit, tmp_path / "rec", functions=["Tally"], count=20)
 
 
-def test_a_field_holding_a_list_of_lists_is_refused(tmp_path):
+def test_a_field_holding_a_list_of_lists_is_recorded(tmp_path):
     unit = _unit(tmp_path, """\
         class Grid:
             def __init__(self, n: int):
@@ -586,7 +586,36 @@ def test_a_field_holding_a_list_of_lists_is_refused(tmp_path):
             def width(self) -> int:
                 return len(self.rows[0])
         """)
-    with pytest.raises(RecordFailed, match="field rows of a Grid held a list"):
+    record(unit, tmp_path / "rec", functions=["Grid"], count=20)
+
+
+@pytest.mark.parametrize(("rows", "why"), [
+    ("[[0] * 2] * 2", "list of such lists, no row twice"),  # one row object, twice
+    ("[[0, [1]]]", "list of such lists"),  # a row that is neither values nor rows
+])
+def test_a_field_whose_rows_a_state_cannot_hold_is_refused(tmp_path, rows, why):
+    unit = _unit(tmp_path, f"""\
+        class Grid:
+            def __init__(self, n: int):
+                self.rows = {rows}
+
+            def width(self) -> int:
+                return len(self.rows[0])
+        """)
+    with pytest.raises(RecordFailed, match=why):
+        record(unit, tmp_path / "rec", functions=["Grid"], count=20)
+
+
+def test_a_row_of_a_field_returned_to_the_caller_is_refused(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Grid:
+            def __init__(self, n: int):
+                self.rows = [[0] * 2 for _ in range(abs(n) % 3 + 1)]
+
+            def first(self) -> list[int]:
+                return self.rows[0]
+        """)
+    with pytest.raises(RecordFailed, match="also an argument or the result"):
         record(unit, tmp_path / "rec", functions=["Grid"], count=20)
 
 
