@@ -220,3 +220,29 @@ def test_the_first_line_names_what_loosened_the_verdict(kit, rec):
 def test_a_known_diffs_file_that_does_not_exist_is_refused(kit, rec, tmp_path):
     with pytest.raises(fuzz.FuzzFailed, match="does not exist"):
         fuzz.fuzz(rec, kit / "ports" / "correct", str(kit / "unit" / "planted.py"), seed=SEED, examples=5, known_diffs=tmp_path / "nope.jsonl")
+
+
+HEAD = '''def head(g: list[list[bool]]) -> list[list[bool]]:
+    if len(g) > 6:
+        return g[:7]  # the caller's own rows, only on more rows than record draws
+    return [list(r) for r in g]
+'''
+HEAD_PORT = '''def head(g: List[List[Bool]]) raises -> List[List[Bool]]:
+    var out = List[List[Bool]]()
+    for i in range(min(len(g), 7)):
+        out.append(g[i].copy())
+    return out^
+'''
+
+
+def test_an_input_where_the_original_shares_a_row_is_a_finding_not_a_skip(tmp_path):
+    unit = tmp_path / "rows.py"
+    unit.write_text(HEAD)
+    bridge.new(str(unit), tmp_path / "port")
+    (tmp_path / "port" / "port.mojo").write_text(HEAD_PORT)
+    bridge.build(tmp_path / "port")
+    record.record(str(unit), tmp_path / "rec", count=60, seed=1)  # at most 6 rows: no row shared
+    result = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=SEED, examples=100)
+    assert not result.passed and result.shared and not result.found, result.text()
+    assert "share a list the port copies" in result.first_line()
+    assert result.shares == ["head: returned a list that is also inside an argument: the port would return a copy"]

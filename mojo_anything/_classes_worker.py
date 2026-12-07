@@ -32,6 +32,11 @@ class NotRecordable(Exception):
     """A class whose behavior a recording of its states cannot capture."""
 
 
+class SharesRows(NotRecordable):
+    """A call whose result shares a list the port would copy (`shared_rows`): on a fresh input
+    (fuzz, gate's held-out draws) a difference, not an input to skip."""
+
+
 def _immutable(value: Any) -> bool:
     if type(value) in SCALARS:
         return True
@@ -375,7 +380,7 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
         raise NotRecordable(f"{fn}: {shared}: a port holds its own copies, so the two would come apart")
     shared = shared_rows(result, [*args, *kwargs.values()]) if "err" not in line else None
     if shared:
-        raise NotRecordable(f"{fn} {shared}")
+        raise SharesRows(f"{fn} {shared}")
     if obj is not None:  # a method: the state after, also when it raised
         line["self_after"] = {k: encode_value(v) for k, v in classes.state(obj).items()}
     elif "err" not in line:  # a constructor that returned

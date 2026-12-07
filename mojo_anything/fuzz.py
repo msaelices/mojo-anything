@@ -183,6 +183,8 @@ class Result:
     found: list[Found] = field(default_factory=list)
     unstable: list[Found] = field(default_factory=list)  # the original did something else again
     missing: list[str] = field(default_factory=list)  # recorded, but not in the port
+    shares: list[str] = field(default_factory=list)  # why the original shares a list the port copies, once each
+    shared: int = 0  # inputs where it does
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # from verify: not loosenings, said on the first line
 
@@ -194,7 +196,7 @@ class Result:
     def passed(self) -> bool:
         # An input the original answered differently in a fresh process is not a pass either:
         # fuzz could not tell whether the port is right there.
-        return not self.found and not self.unstable and not self.missing and not self.not_compared
+        return not self.found and not self.unstable and not self.missing and not self.not_compared and not self.shares
 
     def first_line(self) -> str:
         total = sum(self.compared.values())
@@ -203,6 +205,8 @@ class Result:
             line += f"; {len(self.found)} differ"
         if self.unstable:
             line += f"; {len(self.unstable)} inconclusive"
+        if self.shares:
+            line += f"; {self.shared} share a list the port copies"
         loosened = []
         if sum(self.accepted.values()):
             loosened.append(f"{sum(self.accepted.values())} differences accepted by {self.known_name}")
@@ -234,6 +238,8 @@ class Result:
         for f in self.unstable:
             out.append(f"\n{f.fn}: inconclusive: the original did something else when called again on {f.call_text()}, "
                        "so fuzz cannot tell whether the port is right there; it depends on more than its arguments")
+        for text in self.shares:
+            out.append(f"\n{text}; a caller who changes it later sees the difference")
         for fn in self.missing:
             out.append(f"\n{fn}: recorded, but not in the port")
         for fn in self.not_compared:
@@ -256,6 +262,7 @@ class Result:
                        "inputs_line": f.inputs_line(), "appended": f.appended, "not_appended": f.not_appended} for f in self.found],
             "unstable": [{"fn": f.fn, "args": f.args, "kwargs": f.kwargs} for f in self.unstable],
             "missing": self.missing,
+            "shares": self.shares,
             "not_compared": self.not_compared,
             "warnings": self.warnings,
         }
@@ -300,6 +307,11 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
         status, line = original.request(("call", fn, args_enc, kwargs_enc))
         if status == "error":
             raise FuzzFailed(f"running the original failed; this is a bug in mojo-anything:\n{line}")
+        if status == "ok" and line.get("shares"):  # the original shares a list where the port copies
+            result.shared += 1
+            if f"{fn}: {line['dropped']}" not in result.shares:
+                result.shares.append(f"{fn}: {line['dropped']}")
+            reject()
         if status != "ok" or "dropped" in line:  # a crash, a timeout, or a value record cannot hold
             result.undefined[fn] += 1
             reject()
@@ -348,6 +360,11 @@ def _fuzz_classes(classes: list[str], spec: dict, original: Original, port: Port
             continue
         for sequence in planned["classes"][name]["sequences"]:
             status, answer = original.request(("run_seq", sequence), per_call * (1 + len(sequence["steps"])))
+            if status == "ok" and answer.get("shares"):
+                result.shared += 1
+                if f"{name}: {answer['refused']}" not in result.shares:
+                    result.shares.append(f"{name}: {answer['refused']}")
+                continue
             if status != "ok" or "refused" in answer:  # a timeout, a crash, or a state record cannot hold
                 result.undefined[f"{name}.__init__"] = result.undefined.get(f"{name}.__init__", 0) + 1
                 continue
