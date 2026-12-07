@@ -85,6 +85,11 @@ def check_field(cls: type, name: str, value: Any, kind: str | None = None, rows:
         raise NotRecordable(f"field {name} of a {cls.__name__} held {_describe(value)}: analyze judged it to hold an immutable value "
                             "(its annotation or its source says so), and a port relies on that")
     if type(value) in (list, set) and all(_immutable(v) for v in value):
+        if type(value) is list and rows is not None:  # a flat list may be a row of another field
+            if id(value) in rows:
+                raise SharesRows(f"field {name} of a {cls.__name__} held {_describe(value)}, also a row of another field: "
+                                 "the port would hold two lists")
+            rows.add(id(value))
         return
     twice: list = []
     if _rows(value, rows if rows is not None else set(), twice):  # rows: those of the other fields too

@@ -590,7 +590,7 @@ def test_a_field_holding_a_list_of_lists_is_recorded(tmp_path):
 
 
 @pytest.mark.parametrize(("rows", "why"), [
-    ("[[0] * 2] * 2", "list of such lists, no row twice"),  # one row object, twice
+    ("[[0] * 2] * 2", "holds no row twice"),  # one row object, twice
     ("[[0, [1]]]", "list of such lists"),  # a row that is neither values nor rows
 ])
 def test_a_field_whose_rows_a_state_cannot_hold_is_refused(tmp_path, rows, why):
@@ -645,6 +645,18 @@ def test_a_row_shared_by_two_fields_is_refused(tmp_path):
         """)
     with pytest.raises(RecordFailed, match="no row twice"):
         record(unit, tmp_path / "rec", functions=["Board"], count=20)
+
+
+def test_a_flat_list_field_that_is_a_row_of_another_is_refused():
+    """analyze refuses the source that would do it; record checks the state too."""
+    from mojo_anything import _classes_worker as cw
+
+    row = [0, 0]
+    for order in (["a", "b"], ["b", "a"]):
+        fields, rows = {"a": [row, [1, 1]], "b": row}, set()
+        with pytest.raises(cw.SharesRows):
+            for name in order:
+                cw.check_field(dict, name, fields[name], "container", rows)
 
 
 def test_state_kept_in_a_file_is_caught_by_the_call_on_a_rebuilt_instance(tmp_path):
