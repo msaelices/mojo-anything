@@ -61,10 +61,11 @@ add: ok
 Hypothesis's terms, not the smallest failing number.)
 
 The first line names all that loosened the verdict: accepted known differences (distinct
-inputs), inputs not compared (original crashed or timed out), a float tolerance, exception
-messages not compared, a `--timeout` override, `--no-isolation`. Counts per function follow; a
-function where the original crashed or timed out on most inputs is flagged, as fuzz says little
-about it.
+inputs), inputs not compared (the original crashed, timed out or gave a value record cannot hold),
+a float tolerance, exception messages not compared, a `--timeout` override, `--no-isolation`.
+Counts per function follow; a function where most inputs were not compared is flagged, as fuzz
+says little about it. An input where the original shares a list the port would copy (a row twice
+in its result or a field, a row of an argument) is not skipped: it fails the verdict, with why.
 
 After a difference, fuzz keeps looking in that function for other kinds (another channel: `ok`,
 `stdout`, `outcome`, `port refused`, ...), up to five per function, so one does not hide another.

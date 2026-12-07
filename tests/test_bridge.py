@@ -655,6 +655,99 @@ def test_a_tuple_may_hold_python_objects():
         mojo_types.parse("List[PythonObject]")
 
 
+NESTED = FIXTURES / "nested" / "grid.py"
+
+
+@pytest.fixture(scope="module")
+def nested(tmp_path_factory):
+    out = tmp_path_factory.mktemp("nested")
+    bridge.new(str(NESTED), out)
+    shutil.copy(FIXTURES / "nested" / "port.mojo", out / "port.mojo")
+    bridge.build(out)
+    return out, load(out / "grid_port.py", "grid_port"), load(NESTED, "grid_original")
+
+
+NESTED_REFUSED = [
+    ([[1, 2], (3, 4)], "item 1 is a tuple, not a list"),  # converted only when exactly a list
+    ([[1, 2], [3, 2**64]], "item 1 is item 1 is an int beyond 64 bits"),
+]
+NESTED_CALLS = [
+    ("transpose", ([[1, 2, 3], [4, 5, 6]],)),
+    ("transpose", ([[1, 2], [3]],)),
+    ("transpose", ([],)),
+    ("transpose", ([[]],)),
+    ("total", ([[1.5, 2.25], [], [-0.5]],)),
+    ("cube", (2,)),
+    ("cube", (0,)),
+]
+
+
+@pytest.mark.parametrize(("fn", "args"), NESTED_CALLS, ids=[f"{c[0]}{c[1]}" for c in NESTED_CALLS])
+def test_lists_of_lists_cross_the_bridge(nested, fn, args):
+    _, port, original = nested
+    assert outcome(getattr(port, fn), *args) == outcome(getattr(original, fn), *args)
+
+
+@pytest.mark.parametrize(("value", "why"), NESTED_REFUSED)
+def test_a_list_of_lists_the_port_cannot_hold_is_refused_at_any_depth(nested, value, why):
+    _, port, _ = nested
+    with pytest.raises(port._mojo_anything_rt.PortCannotTake, match=why):
+        port.transpose(value)
+
+
+def test_a_list_of_lists_field_reads_as_a_read_only_view_all_the_way_down(nested):
+    _, port, _ = nested
+    g = port.Grid()
+    g.fill(2, 3)
+    assert (g.cells, g.width(), g._state()) == ([[0, 1, 2], [3, 4, 5]], 3, {"cells": [[0, 1, 2], [3, 4, 5]]})
+    assert port.Grid._from_state({"cells": [[1], [2, 3]]}).width() == 2
+    with pytest.raises(AttributeError):
+        g.cells.append([9])
+    with pytest.raises(AttributeError):
+        g.cells[0].append(9)  # an inner list is a view too: the instance would not see the change
+    import copy
+    import pickle
+
+    for twin in (copy.deepcopy(g.cells), pickle.loads(pickle.dumps(g.cells))):
+        twin[-1].append(6)  # a deep copy is the caller's own, to change
+        assert twin == [[0, 1, 2], [3, 4, 5, 6]] and type(twin) is list
+    shallow = copy.copy(g.cells)
+    shallow.append([7])  # the outer list is the caller's; its rows are still the instance's views
+    with pytest.raises(AttributeError):
+        shallow[0].append(9)  # in the original this would change the instance: here it fails loudly
+    assert g.cells == [[0, 1, 2], [3, 4, 5]]
+
+
+def test_a_list_the_port_changes_inside_another_argument_is_refused():
+    from mojo_anything import port_runtime as rt
+
+    row = [5]
+    with pytest.raises(rt.PortCannotTake, match="same list for row and inside g"):
+        rt.distinct(([row], row), ["row"], ["g", "row"], "push_and_sum")
+    with pytest.raises(rt.PortCannotTake):
+        rt.distinct(([[[row]]], row), ["row"], ["g", "row"], "push_and_sum")
+    rt.distinct(([[5]], row), ["row"], ["g", "row"], "push_and_sum")  # an equal list is another list
+
+
+def test_a_list_of_lists_cannot_be_mut(tmp_path):
+    unit = tmp_path / "rows.py"
+    unit.write_text("def clear(g: list[list[int]]) -> None:\n    g[0].clear()\n")
+    bridge.new(str(unit), tmp_path / "port")
+    port = tmp_path / "port" / "port.mojo"
+    port.write_text(port.read_text().replace("def clear(g: List[List[Int]])", "def clear(mut g: List[List[Int]])"))
+    with pytest.raises(BridgeFailed, match="inner lists would be replaced"):
+        bridge.refresh(tmp_path / "port")
+
+
+def test_nested_list_types_parse_at_any_depth_and_only_over_scalars():
+    assert str(mojo_types.parse("List[List[List[String]]]")) == "List[List[List[String]]]"
+    assert mojo_types.from_shape(("list", ("list", "int"))) == "List[List[Int]]"
+    assert mojo_types.from_shape(("list", ("list", ("list", ("list", "int"))))) == "PythonObject"  # deeper than record fills
+    for text in ("List[List[PythonObject]]", "Optional[List[Int]]", "List[Optional[Int]]", "List[Tuple[Int, Int]]", "List[List[List[List[Int]]]]"):
+        with pytest.raises(mojo_types.UnsupportedType):
+            mojo_types.parse(text)
+
+
 def test_match_and_case_are_renamed_in_the_port():
     assert bridge.mojo_name("match") == "match_" and bridge.mojo_name("case") == "case_"
 

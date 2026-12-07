@@ -30,15 +30,15 @@ ported), each reason at `file:line`. It is accepted when:
   calls methods of `self` nor lets `self` escape (stores it, passes it on, returns it). A private
   name is keyed by its mangled form (`self.__x` is `_Counter__x`) in the state and the shim.
 - **Fields that cannot be aliased**: each field is a *scalar* (immutable values), a *container*
-  the class builds itself (a literal, `list(...)`, `sorted(...)`, `.copy()`; never
-  `self.items = items`), or *untyped* (a parameter kept as given). A container appears only where
-  it cannot be shared: the receiver of a method that does not hand it out, an index's base, an
-  argument of a built-in that keeps nothing, a loop's iterable, a comparison, or an argument of
-  the class's own method that uses it the same way; never returned, stored, captured or put in
-  another value. record checks, in every recorded state, that scalars and untyped fields hold
-  immutable values and containers immutable elements, so no caller can hold a reference into the
-  instance, which is what the port cannot reproduce (see Aliasing). A field holding an instance
-  of a class, its own included, is refused (a struct cannot contain itself: Mojo 1.2 refuses
+  the class builds itself (a literal, `list(...)`, `sorted(...)`, `.copy()`; never `self.items =
+  items`), or *untyped* (a parameter kept as given). A container appears only where it cannot be
+  shared: the receiver of a method that does not hand it out, an index's base, an argument of a
+  built-in that keeps nothing, a loop's iterable, a comparison, or an argument of the class's own
+  method that uses it the same way; never returned, stored, captured or put in another value.
+  record checks, in every recorded state, that scalars and untyped fields hold immutable values
+  and containers immutable elements (or rows of them), so no caller can hold a reference into the
+  instance, which is what the port cannot reproduce (see Aliasing). A field holding an instance of
+  a class, its own included, is refused (a struct cannot contain itself: Mojo 1.2 refuses
   `Optional[Node]` in `Node`).
 - **Class attributes** are immutable values, never assigned or mutated (they become `comptime`
   constants), as F4 asks of module state.
@@ -118,8 +118,10 @@ several calls reach (a `pop` on a non-empty stack).
   untyped field holds a deeply immutable value (`None`, `bool`, `int`, `float`, `complex`, `str`,
   `bytes`, and tuples and frozensets of these; not `bytearray`, not an instance, not a callable);
   a container field is exactly a `list`, `dict` or `set` (not a `defaultdict`, `Counter`, `deque`
-  or a user type a `.copy()` could give) whose elements, keys and members are deeply immutable. A
-  class one recorded state breaks is refused, with the state. Each method also passes the rule
+  or a user type a `.copy()` could give) whose elements, keys and members are deeply immutable, or
+  a list of such lists, up to three levels (a `List[List[T]]` field), with no row appearing twice: one
+  object in the original would be two in the port. A class one recorded state breaks is refused,
+  with the state. Each method also passes the rule
   record applies to a function (environment, clock, random, callbacks, mutable module state):
   `describe` checks it next to the original.
 - **The state is the whole state.** record runs each method case a second time, on an instance
@@ -160,10 +162,10 @@ selftest row plants a port that returns a copy.
   folder whose bindings differ from what bridge generates, and gate runs it.
 - In the shim: a Python class with the original's name, `__module__`, `__qualname__` and
   signatures, wrapping the Mojo value; each field a property that reads it (an immutable value, or
-  a read-only view of a container: a `tuple` for a list, `frozenset`, `MappingProxyType`, so a
-  caller's `obj.items.append(x)` fails loudly instead of changing a copy) and writes it; exactly
-  the special methods the original defines; and a `__dict__`, so callers can still add attributes
-  of their own (the methods never read them: analyze checked that).
+  a read-only view of a container, inner lists included: a `tuple` for a list, `frozenset`,
+  `MappingProxyType`, so a caller's `obj.items.append(x)` fails loudly instead of changing a copy)
+  and writes it; exactly the special methods the original defines; and a `__dict__`, so callers
+  can still add attributes of their own (the methods never read them: analyze checked that).
 
 ## Ownership and copies
 

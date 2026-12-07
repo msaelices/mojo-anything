@@ -334,13 +334,13 @@ def handle(state: State, target: str, request) -> object:
         try:
             return {"line": cw.rerun(state.module, state.classes, cls_name, method, state_enc, args, kwargs)}
         except cw.NotRecordable as e:
-            return {"refused": str(e)}
+            return {"refused": str(e), **({"shares": True} if isinstance(e, cw.SharesRows) else {})}
     if kind == "run_seq":
         _, seq = request
         try:
             lines = cw.run(state.module, state.classes, seq)
         except cw.NotRecordable as e:
-            return {"refused": str(e)}
+            return {"refused": str(e), **({"shares": True} if isinstance(e, cw.SharesRows) else {})}
         fields = {cls.__name__: names for cls, names in state.classes.fields.items() if names is not None}
         return {"lines": lines, "fields": fields, "qualnames": {cls.__name__: state.classes.qualname(cls) for cls in state.classes.fields}}
     if kind == "bench":
@@ -464,6 +464,9 @@ def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
             line["ok"] = encode_value(result)
         except UnencodableValue as e:
             return {"dropped": f"returned a value record cannot hold: {e}"}
+        shared = cw.shared_rows(result, [*args, *kwargs.values()])
+        if shared:
+            return {"dropped": shared, "shares": True}
     try:
         line["stdout"] = out.getvalue()
         line["args_after"] = [encode_value(a) for a in args]

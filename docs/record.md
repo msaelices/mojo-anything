@@ -158,8 +158,9 @@ special method (`__eq__`, `__add__`), is an instance made by a constructor call 
 A class is left out, with why, when:
 - it has a base, `__slots__`, a property or a static or class method, or a method fails the rule a
   function gets (the environment, the clock, mutable module state, `*args`);
-- a state breaks the rule on fields: each holds a deeply immutable value, or exactly a list, dict
-  or set of them (checked on every state, the instances among the arguments and results too);
+- a state breaks the rule on fields: each holds a deeply immutable value, exactly a list, dict or
+  set of them, or a list of such lists with no row twice (checked on every state, the instances
+  among the arguments and results too);
 - a call does something else on an instance rebuilt from its recorded fields (without calling
   `__init__`): its behavior depends on state the fields do not hold;
 - the two runs differ, as for functions.

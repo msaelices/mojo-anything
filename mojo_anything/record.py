@@ -356,7 +356,7 @@ def call_original(original: Original, fn: str, args: list, kwargs: dict, self_: 
     if status != "ok":
         return status, answer
     if key not in answer:
-        return "ok", {"dropped": answer.get("refused", "not recordable")}
+        return "ok", {"dropped": answer.get("refused", "not recordable"), **({"shares": True} if answer.get("shares") else {})}
     line = answer["lines"][0] if key == "lines" else answer["line"]
     return "ok", {k: v for k, v in line.items() if not k.startswith("_") or k in ("_opened", "_absent")}
 

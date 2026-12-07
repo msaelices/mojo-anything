@@ -573,7 +573,7 @@ def run_near(recording_dir: Path, port_dir: Path, target: str, calls: list, *, k
     original = Original(target, per_call, load_timeout)
     port = Port(shim, verified.module, verified.file, port_dir, recording_dir,
                 denied_paths(verified.file, rec.fingerprint, recording_dir) if isolation else None, per_call, load_timeout)
-    out = {"compared": 0, "undefined": 0, "accepted": 0, "found": [], "unstable": []}
+    out = {"compared": 0, "undefined": 0, "accepted": 0, "found": [], "unstable": [], "shares": []}
     try:
         registered: set = set()
         for seq, (fn, args, kwargs, self_) in enumerate(calls):
@@ -582,6 +582,9 @@ def run_near(recording_dir: Path, port_dir: Path, target: str, calls: list, *, k
             status, line = call_original(original, fn, args, kwargs, self_, registered)
             if status == "error":
                 raise RecordFailed(f"running the original failed; this is a bug in mojo-anything:\n{line}")
+            if status == "ok" and line.get("shares"):  # the original shares a list where the port copies
+                out["shares"].append(f"{fn}: {line['dropped']}")
+                continue
             if status != "ok" or "dropped" in line:
                 out["undefined"] += 1
                 continue
@@ -941,7 +944,8 @@ def gate(
             result.loosened.append(f"{accepted} fresh held-out inputs accepted by {known_path.name}")
         if found.passed:
             return Check("held-out-fresh", True, f"{total} fresh inputs compared in {len(found.compared)} functions")
-        problems = [f"{f.fn}: {f.channel} on {f.call_text()}" for f in found.found]
+        problems = [f"{text} (the port copies it)" for text in found.shares]
+        problems += [f"{f.fn}: {f.channel} on {f.call_text()}" for f in found.found]
         problems += [f"{f.fn}: inconclusive on {f.call_text()}" for f in found.unstable]
         problems += [f"{fn}: nothing compared" for fn in found.not_compared] + [f"{fn}: not in the port" for fn in found.missing]
         return Check("held-out-fresh", False, "; ".join(problems[:5]),
@@ -959,8 +963,11 @@ def gate(
         got = run_near(recording_dir, port_dir, target, calls, known=known, isolation=isolation, load_timeout=load_timeout)
         if got["accepted"]:
             result.loosened.append(f"{got['accepted']} near held-out calls accepted by {known_path.name}")
+        if got["shares"]:
+            return Check("held-out-near", False, "; ".join(got["shares"][:5]),
+                         "the original shares a list there that the port copies: it cannot be ported as is")
         if got["compared"] == 0:
-            return Check("held-out-near", False, f"0 of {len(calls)} compared: the original crashed or timed out on every one",
+            return Check("held-out-near", False, f"0 of {len(calls)} compared: the original crashed, timed out or gave a value record cannot hold on every one",
                          "check the original's behavior near the recorded inputs")
         if got["found"] or got["unstable"]:
             problems = [f"{f.fn}: {f.channel} on {f.call_text()}" for f in got["found"]]

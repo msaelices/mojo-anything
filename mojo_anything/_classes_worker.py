@@ -32,12 +32,32 @@ class NotRecordable(Exception):
     """A class whose behavior a recording of its states cannot capture."""
 
 
+class SharesRows(NotRecordable):
+    """A call whose result shares a list the port would copy (`shared_rows`): on a fresh input
+    (fuzz, gate's held-out draws) a difference, not an input to skip."""
+
+
 def _immutable(value: Any) -> bool:
     if type(value) in SCALARS:
         return True
     if type(value) in (tuple, frozenset):
         return all(_immutable(v) for v in value)
     return False
+
+
+def _rows(value: Any, seen: set[int], twice: list) -> bool:
+    """A list of lists (at any depth; the port's type stops at three) of immutable values: what a
+    `List[List[T]]` field holds. A row seen before goes in `twice`: one object in the original,
+    two in the port, which a recorded state cannot tell apart."""
+    if type(value) is not list or not value or not all(type(v) is list for v in value):
+        return False
+    for row in value:
+        if id(row) in seen:
+            twice.append(row)
+        seen.add(id(row))
+        if not (all(_immutable(v) for v in row) or _rows(row, seen, twice)):
+            return False
+    return True
 
 
 def field_kinds(cls: type, module) -> dict[str, str]:
@@ -55,20 +75,32 @@ def field_kinds(cls: type, module) -> dict[str, str]:
     return dict(class_rules.plan_class(defs[cls.__name__], defs, tree).kinds)
 
 
-def check_field(cls: type, name: str, value: Any, kind: str | None = None) -> None:
-    """A field holds a deeply immutable value, or exactly a list, dict or set of them; one analyze
-    judged a scalar or untyped field (not a container) holds an immutable value only."""
+def check_field(cls: type, name: str, value: Any, kind: str | None = None, rows: set[int] | None = None) -> None:
+    """A field holds a deeply immutable value, exactly a list, dict or set of them, or a list of
+    such lists (`_rows`); one analyze judged a scalar or untyped field (not a container) holds an
+    immutable value only."""
     if _immutable(value):
         return
     if kind in ("scalar", "untyped"):
         raise NotRecordable(f"field {name} of a {cls.__name__} held {_describe(value)}: analyze judged it to hold an immutable value "
                             "(its annotation or its source says so), and a port relies on that")
     if type(value) in (list, set) and all(_immutable(v) for v in value):
+        if type(value) is list and rows is not None:  # a flat list may be a row of another field
+            if id(value) in rows:
+                raise SharesRows(f"field {name} of a {cls.__name__} held {_describe(value)}, also a row of another field: "
+                                 "the port would hold two lists")
+            rows.add(id(value))
+        return
+    twice: list = []
+    if _rows(value, rows if rows is not None else set(), twice):  # rows: those of the other fields too
+        if twice:
+            raise SharesRows(f"field {name} of a {cls.__name__} held {_describe(value)}, a row of it twice or also in another field: "
+                             "a list of such lists holds no row twice, since the port would hold two")
         return
     if type(value) is dict and all(_immutable(k) and _immutable(v) for k, v in value.items()):
         return
     raise NotRecordable(f"field {name} of a {cls.__name__} held {_describe(value)}: a field holds an immutable value, "
-                        "or a list, dict or set of them (a caller could share anything else with the instance)")
+                        "a list, dict or set of them, or a list of such lists (a caller could share anything else with the instance)")
 
 
 def _describe(value: Any) -> str:
@@ -106,8 +138,9 @@ class Classes:
             self.fields[cls] = names
         if set(names) != set(self.fields[cls]):
             raise NotRecordable(f"a {cls.__name__} has fields {sorted(names)}, another had {sorted(self.fields[cls])}: every instance has the same fields")
+        rows: set[int] = set()  # no row in two places, in one field or two
         for name in names:
-            check_field(cls, name, vars(obj)[name], self.kinds.get(cls, {}).get(name))
+            check_field(cls, name, vars(obj)[name], self.kinds.get(cls, {}).get(name), rows)
         # A snapshot, in the class's first order: the instance's own containers change later.
         return _fresh({name: vars(obj)[name] for name in self.fields[cls]})
 
@@ -353,7 +386,10 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
             raise NotRecordable(f"{fn} changes an instance passed to it: a port gets a copy of it, so the change would not reach the caller")
     shared = _shared_containers(classes, obj if obj is not None else built, [*args, *kwargs.values()], result if "err" not in line else None)
     if shared:
-        raise NotRecordable(f"{fn}: {shared}: a port holds its own copies, so the two would come apart")
+        raise SharesRows(f"{fn}: {shared}: a port holds its own copies, so the two would come apart")
+    shared = shared_rows(result, [*args, *kwargs.values()]) if "err" not in line else None
+    if shared:
+        raise SharesRows(f"{fn} {shared}")
     if obj is not None:  # a method: the state after, also when it raised
         line["self_after"] = {k: encode_value(v) for k, v in classes.state(obj).items()}
     elif "err" not in line:  # a constructor that returned
@@ -363,6 +399,30 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     line["_opened"] = sorted(opened.paths)
     line["_absent"] = sorted(name for name in opened.imports if name not in sys.modules)
     return line, built
+
+
+def _lists_in(value, out: list, depth: int = 0) -> list:
+    """(id, depth) of every list inside `value`, `value` itself at depth 0, tuples entered too."""
+    if type(value) is list:
+        out.append((id(value), depth))
+    if isinstance(value, (list, tuple)) and depth < 64:
+        for v in value:
+            _lists_in(v, out, depth + 1)
+    return out
+
+
+def shared_rows(result, given: list) -> str | None:
+    """Why a list inside the result is one object the port would make two of: a row that appears
+    twice, or a row of an argument. The value a recording keeps cannot tell; the caller who
+    changes it later can. (The result being an argument itself, `return xs`, is not judged here.)"""
+    inside = [i for i, depth in _lists_in(result, []) if depth > 0]
+    if len(inside) != len(set(inside)):
+        return "returned the same list twice inside its result: the port would return two lists"
+    rows = {i for v in given for i, depth in _lists_in(v, []) if depth > 0}
+    top = {i for v in given for i, depth in _lists_in(v, []) if depth == 0}
+    if set(inside) & (rows | top) or (type(result) is list and id(result) in rows):
+        return "returned a list that is also inside an argument: the port would return a copy"
+    return None
 
 
 def _containers(classes: Classes, values, out: dict) -> dict:

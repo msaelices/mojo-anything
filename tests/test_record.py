@@ -577,7 +577,7 @@ def test_a_class_whose_state_is_not_in_its_fields_is_refused(tmp_path):
         record(unit, tmp_path / "rec", functions=["Tally"], count=20)
 
 
-def test_a_field_holding_a_list_of_lists_is_refused(tmp_path):
+def test_a_field_holding_a_list_of_lists_is_recorded(tmp_path):
     unit = _unit(tmp_path, """\
         class Grid:
             def __init__(self, n: int):
@@ -586,8 +586,77 @@ def test_a_field_holding_a_list_of_lists_is_refused(tmp_path):
             def width(self) -> int:
                 return len(self.rows[0])
         """)
-    with pytest.raises(RecordFailed, match="field rows of a Grid held a list"):
+    record(unit, tmp_path / "rec", functions=["Grid"], count=20)
+
+
+@pytest.mark.parametrize(("rows", "why"), [
+    ("[[0] * 2] * 2", "holds no row twice"),  # one row object, twice
+    ("[[0, [1]]]", "list of such lists"),  # a row that is neither values nor rows
+])
+def test_a_field_whose_rows_a_state_cannot_hold_is_refused(tmp_path, rows, why):
+    unit = _unit(tmp_path, f"""\
+        class Grid:
+            def __init__(self, n: int):
+                self.rows = {rows}
+
+            def width(self) -> int:
+                return len(self.rows[0])
+        """)
+    with pytest.raises(RecordFailed, match=why):
         record(unit, tmp_path / "rec", functions=["Grid"], count=20)
+
+
+def test_a_row_of_a_field_returned_to_the_caller_is_refused(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Grid:
+            def __init__(self, n: int):
+                self.rows = [[0] * 2 for _ in range(abs(n) % 3 + 1)]
+
+            def first(self) -> list[int]:
+                return self.rows[0]
+        """)
+    with pytest.raises(RecordFailed, match="also an argument or the result"):
+        record(unit, tmp_path / "rec", functions=["Grid"], count=20)
+
+
+@pytest.mark.parametrize(("body", "why"), [
+    ("return [[0] * 2] * len(g)", "the same list twice inside its result"),
+    ("return sorted(g)", "also inside an argument"),
+    ("return g[0] if g else []", "also inside an argument"),
+])
+def test_a_result_sharing_a_row_is_refused(tmp_path, body, why):
+    unit = _unit(tmp_path, f"""\
+        def f(g: list[list[int]]) -> list:
+            {body}
+        """)
+    with pytest.raises(RecordFailed, match=why):
+        record(unit, tmp_path / "rec", count=20)
+
+
+def test_a_row_shared_by_two_fields_is_refused(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Board:
+            def __init__(self, n: int):
+                self.a = [[0] * 2 for _ in range(abs(n) % 3 + 1)]
+                self.b = [self.a[0]]
+
+            def width(self) -> int:
+                return len(self.a[0])
+        """)
+    with pytest.raises(RecordFailed, match="no row twice"):
+        record(unit, tmp_path / "rec", functions=["Board"], count=20)
+
+
+def test_a_flat_list_field_that_is_a_row_of_another_is_refused():
+    """analyze refuses the source that would do it; record checks the state too."""
+    from mojo_anything import _classes_worker as cw
+
+    row = [0, 0]
+    for order in (["a", "b"], ["b", "a"]):
+        fields, rows = {"a": [row, [1, 1]], "b": row}, set()
+        with pytest.raises(cw.SharesRows):
+            for name in order:
+                cw.check_field(dict, name, fields[name], "container", rows)
 
 
 def test_state_kept_in_a_file_is_caught_by_the_call_on_a_rebuilt_instance(tmp_path):
