@@ -1,0 +1,326 @@
+"""The runtime a port runs with: bridge copies this file, unchanged, into every port folder as
+`_mojo_<module>_rt.py`, so a port needs neither mojo-anything nor anything but Python's standard
+library (docs/bridge.md, What a port ships). `bridge check` refuses a copy that differs from the
+one its version writes. Keep this file standard library only: gate runs the port without
+mojo-anything importable.
+
+The generated shim (`<module>_port.py`) has the original's exact signature, so arguments,
+keywords and defaults bind exactly as they would in the original; then each value is checked
+against the port's Mojo type (`check`), the port is called (`call`), and an error the port raises
+is turned back into the Python exception it names.
+
+A port raises a Python exception by raising `Error("ValueError: message")`. An error that names
+no Python exception, or a value the port's types cannot take, raises one of the two classes
+below: they never match a recorded exception. Python code the port calls through `python_call`
+raises its own exception, class and arguments kept.
+"""
+
+from __future__ import annotations
+
+import builtins
+import importlib.util
+import itertools
+import re
+import threading
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+# ---------------------------------------------------------------------------------------------
+# Mojo types, as written in the port's signatures, and whether a Python value fits one
+# ---------------------------------------------------------------------------------------------
+
+SCALARS = {"Int": int, "Float64": float, "Bool": bool, "String": str}
+SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
+INT_MIN, INT_MAX = -(2**63), 2**63 - 1
+
+
+class UnsupportedType(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class MojoType:
+    name: str  # Int, Float64, Bool, String, PythonObject, NoneType, List, Optional, Tuple
+    args: tuple[MojoType, ...] = ()
+
+    def __str__(self) -> str:
+        return self.name if not self.args else f"{self.name}[{', '.join(map(str, self.args))}]"
+
+    @property
+    def ident(self) -> str:
+        """A name usable in a Mojo identifier."""
+        return self.name if not self.args else self.name + "_" + "_".join(a.ident for a in self.args)
+
+
+def parse(text: str) -> MojoType:
+    """Parse a Mojo type as written in a signature; raise `UnsupportedType` for others."""
+    text = text.strip()
+    if "[" not in text:
+        if text in SCALARS or text in ("PythonObject", "NoneType"):
+            return MojoType(text)
+        raise UnsupportedType(f"bridge cannot convert {text!r}; it converts {SUPPORTED}")
+    if not text.endswith("]"):
+        raise UnsupportedType(f"cannot read the type {text!r}")
+    name, inner = text[: text.index("[")].strip(), text[text.index("[") + 1 : -1]
+    args = tuple(parse(part) for part in split_top_level(inner))
+    if name in ("List", "Optional") and len(args) == 1 and args[0].name in SCALARS:
+        return MojoType(name, args)
+    if name == "List" and len(args) == 1 and args[0].name == "List" and _depth(args[0]) < 3:
+        return MojoType(name, args)
+    if name == "Tuple" and args and all(a.name in SCALARS or a.name == "PythonObject" for a in args):
+        return MojoType(name, args)
+    raise UnsupportedType(f"bridge cannot convert {text!r}; it converts {SUPPORTED}")
+
+
+def _depth(t: MojoType) -> int:
+    """How many Lists deep: three at most, the depth record and fuzz fill with values."""
+    return 1 + _depth(t.args[0]) if t.name == "List" else 0
+
+
+def split_top_level(text: str, sep: str = ",") -> list[str]:
+    """Split on `sep` outside brackets and parentheses."""
+    parts, depth, current = [], 0, []
+    for ch in text:
+        if ch in "[(":
+            depth += 1
+        elif ch in "])":
+            depth -= 1
+        if ch == sep and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    if "".join(current).strip():
+        parts.append("".join(current))
+    return [p.strip() for p in parts]
+
+
+def _a(noun: str) -> str:
+    return ("an " if noun[:1] in "aeiou" else "a ") + noun
+
+
+def fits(value: Any, t: MojoType) -> str | None:
+    """None when `value` converts to `t` without changing; otherwise why not."""
+    if t.name == "PythonObject":
+        return None
+    if t.name in SCALARS:
+        if type(value) is not SCALARS[t.name]:
+            return f"{_a(type(value).__name__)}, not {_a(SCALARS[t.name].__name__)}"
+        if t.name == "Int" and not INT_MIN <= value <= INT_MAX:
+            return "an int beyond 64 bits (int-beyond-i64)"
+        if t.name == "String":
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                return "a str with lone surrogates, which a Mojo String cannot hold"
+        return None
+    if t.name == "Optional":
+        return None if value is None else fits(value, t.args[0])
+    if t.name == "List":
+        if type(value) is not list:
+            return f"{_a(type(value).__name__)}, not a list"
+        for i, item in enumerate(value):
+            why = fits(item, t.args[0])
+            if why:
+                return f"item {i} is {why}"
+        return None
+    if t.name == "Tuple":
+        if type(value) is not tuple or len(value) != len(t.args):
+            return f"not a tuple of {len(t.args)}"
+        for i, (item, arg) in enumerate(zip(value, t.args)):
+            why = fits(item, arg)
+            if why:
+                return f"item {i} is {why}"
+        return None
+    if t.name == "NoneType":
+        return None if value is None else f"{_a(type(value).__name__)}, not None"
+    return f"unknown type {t}"
+
+
+# ---------------------------------------------------------------------------------------------
+# python_call: what the port's Mojo code calls Python through, so an exception keeps its class
+# ---------------------------------------------------------------------------------------------
+
+# Mojo turns a Python exception into an `Error` holding only its text (`str(exception)`): the
+# class is lost. `python_call` keeps the exception, and `call` raises it again when the port's
+# error carries the same text.
+_raised = threading.local()
+_serial = itertools.count(1)  # next() on it is atomic: two threads never share a number
+
+
+class PythonError(Exception):
+    """What `python_call` raises in place of the exception: its text, read once, as Mojo reads it."""
+
+
+def _readable(exception):
+    """The exception's text if Mojo reads it whole, else None. Mojo aborts the process on a text
+    `str()` fails to give or that is not valid UTF-8 (a lone surrogate), and the text is cut at a
+    NUL on its way back to Python."""
+    try:
+        text = str(exception)
+        text.encode("utf-8")
+    except Exception:  # noqa: BLE001 - any failure here is an abort in Mojo
+        return None
+    return None if "\0" in text else text
+
+
+def python_call(function, *args, **kwargs):
+    """Call Python code so that an exception it raises reaches the port's caller as itself."""
+    try:
+        return function(*args, **kwargs)
+    except BaseException as e:
+        text = _readable(e)
+        if text is None:
+            # Unique, so two kept exceptions of the same class are never taken for each other.
+            text = f"unreadable text of a Python exception, kept by python_call (#{next(_serial)})"
+        if isinstance(e, Exception):
+            _raised.exception, _raised.text = e, text
+        else:  # not kept (KeyboardInterrupt, SystemExit): the shim gives PortError, not an older one
+            _raised.exception = None
+        # Mojo reads this text, not str(e) a second time, which could fail where the first did not.
+        raise PythonError(text) from None
+
+
+# ---------------------------------------------------------------------------------------------
+# What the shim calls
+# ---------------------------------------------------------------------------------------------
+
+_NAMED = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?::\s?(.*))?$", re.DOTALL)
+
+
+class PortCannotTake(TypeError):
+    """An argument the port's Mojo types cannot hold. Not behavior of the original: `diff` counts
+    it as a difference, never as a match for a recorded TypeError."""
+
+
+class PortError(Exception):
+    """The port raised an `Error` that names no Python exception."""
+
+
+def load_extension(shim_file: str, filename: str):
+    """Import exactly the built extension `filename` next to the shim (never another file that
+    happens to match the module name)."""
+    path = Path(shim_file).resolve().parent / filename
+    if not path.is_file():
+        raise ImportError(f"{filename} is not built: run `mojo-anything bridge build {path.parent}`")
+    name = filename.split(".")[0]
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@lru_cache(maxsize=None)
+def _type(text: str) -> MojoType:
+    return parse(text)
+
+
+def check(value: Any, mojo_type: str, fn: str, param: str) -> None:
+    why = fits(value, _type(mojo_type))
+    if why:
+        raise PortCannotTake(f"the port of {fn} takes {param}: {mojo_type}, got {why}; if the original takes it, declare {param} as PythonObject in port.mojo and run bridge refresh")
+
+
+def exception_for(message: str) -> Exception:
+    """The Python exception a port's error message names, or `PortError`.
+
+    Only builtin `Exception` subclasses that take a message: `SystemExit`, `KeyboardInterrupt`
+    and other `BaseException`s, and exceptions built from several arguments
+    (`UnicodeDecodeError`, `ExceptionGroup`), give `PortError`.
+    """
+    match = _NAMED.match(message)
+    if match:
+        cls = getattr(builtins, match.group(1), None)
+        if isinstance(cls, type) and issubclass(cls, Exception) and cls not in (PortCannotTake, PortError):
+            text = match.group(2)
+            try:
+                return cls(text) if text is not None else cls()
+            except Exception:  # noqa: BLE001 - needs other arguments
+                pass
+    return PortError(message)
+
+
+def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> None:
+    """Refuse a list the port changes that is also another parameter, or inside one at any depth
+    (a row of a list of lists): the port gets copies, the original one object."""
+    for name in mutated:
+        i = names.index(name)
+        for j, other in enumerate(values):
+            if j != i and _holds(other, values[i], set()):
+                where = names[j] if other is values[i] else f"inside {names[j]}"
+                raise PortCannotTake(f"{fn} gets the same list for {name} and {where}; the port changes copies, so it cannot share the change")
+
+
+def _holds(value: Any, target: Any, seen: set[int]) -> bool:
+    if value is target:
+        return True
+    if isinstance(value, (list, tuple)) and id(value) not in seen:
+        seen.add(id(value))
+        return any(_holds(v, target, seen) for v in value)
+    return False
+
+
+def call(function, *args):
+    """Call the port; turn the error it raised into the exception it names, or into the Python
+    exception it let through from `python_call`. Every exception from the extension arrives as a
+    plain Exception carrying the Mojo error's text."""
+    _raised.exception = None
+    try:
+        return function(*args)
+    except Exception as e:  # noqa: BLE001
+        kept = getattr(_raised, "exception", None)
+        if kept is None or _raised.text != str(e):
+            raise exception_for(str(e)) from None
+    finally:
+        _raised.exception = None  # one the port caught and handled is not kept past the call
+    # Raised outside the except clause, so it keeps its own __cause__ and __context__.
+    raise kept.with_traceback(None)
+
+
+def unwrap(value: Any) -> Any:
+    """A shim instance as the Mojo value it wraps (docs/classes.md); lists and tuples inside too."""
+    obj = getattr(type(value), "__slots__", ())
+    if "_mojo_anything_obj" in obj:
+        return value._mojo_anything_obj
+    if isinstance(value, list):
+        return [unwrap(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(unwrap(v) for v in value)
+    return value
+
+
+def frozen(value: Any) -> Any:
+    """A field read through the shim: a read-only view of a container, so a caller's change fails
+    loudly instead of changing a copy (docs/classes.md, Aliasing)."""
+    import types
+
+    if isinstance(value, list):
+        return FrozenList(frozen(v) for v in value)
+    if isinstance(value, set):
+        return frozenset(value)
+    if isinstance(value, dict):
+        return types.MappingProxyType(value)
+    return value
+
+
+class FrozenList(list):
+    """A list field read through the shim: equal to the list, but a change raises (the port's
+    instance would not see it). A copy of it, or a pickle, is a plain list."""
+
+    def __copy__(self):
+        return list(self)
+
+    def __deepcopy__(self, memo):
+        import copy
+
+        return [copy.deepcopy(v, memo) for v in self]
+
+    def __reduce_ex__(self, protocol):
+        return (list, (list(self),))
+
+    def _refuse(self, *args, **kwargs):
+        raise AttributeError("a list read from a ported instance is a read-only copy: the instance would not see the change")
+
+    append = extend = insert = pop = remove = clear = sort = reverse = __setitem__ = __delitem__ = __iadd__ = __imul__ = _refuse

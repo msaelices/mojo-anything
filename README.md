@@ -11,7 +11,7 @@ measured speedup.
 
 ## Results
 
-Two real ports from [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python), made with
+Three real ports from [TheAlgorithms/Python](https://github.com/TheAlgorithms/Python), made with
 mojo-anything and called from Python:
 
 | Code | Input | Python | Mojo port | Speedup |
@@ -22,6 +22,8 @@ mojo-anything and called from Python:
 | [Adler-32 checksum](demo/adler32/README.md) | 1000 characters of text | 207 µs | 2.40 µs | **86x** |
 | | 1,000,000 characters of text | 205 ms | 1.34 ms | **152x** |
 | | 64 K characters of Japanese | 17.5 ms | 427 µs | **41x** |
+| [EditDistance, a class](demo/edit_distance/README.md) | two words of 100 characters | 2.13 ms | 99.8 µs | **21x** |
+| | two words of 400 characters | 35.9 ms | 1.63 ms | **22x** |
 
 Each matches its original on every recorded call and on thousands of new ones, with no
 tolerance.

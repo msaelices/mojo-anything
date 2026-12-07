@@ -1,0 +1,16 @@
+{
+  "compiler_warnings": [],
+  "extension": "_mojo_edit_distance.so",
+  "extension_sha256": "c8b3b097a3382c67c40865e4b2bef0fa2cd438fab70a7c4791bb52c0c5335d13",
+  "mojo": "Mojo 1.2.0 (2016d0cd)",
+  "python_calls": [],
+  "sources": {
+    "_mojo_edit_distance.mojo": "2751a6eb5159188b2d98aa81444a5c3ef8bc313a19dfeb3607c0e71a3f332e9b",
+    "_mojo_edit_distance_rt.py": "0b063e5d629a0e96d8b6663cb7ed5069b882cc25bb6dedf43a626de638029b08",
+    "bridge.json": "ea64cd67e20ca3b2f8862d559005b6708e40612578c981f29b6e2853c9ddafc1",
+    "edit_distance_port.py": "a49721f820a3aa9c3bf16035aca4d6d91b5abea0d707ae536a9242860c32f719",
+    "port.mojo": "2bff6ff72926cf961edf48ad8ef46cd108fa15e33415ce7f9aacb047d1dae8c7",
+    "test_edit_distance.mojo": "10faadc1cbf385f428922f47c9f7418f0358e3f8e5d57c00bd10d30bc9cbf29f"
+  },
+  "warnings": []
+}

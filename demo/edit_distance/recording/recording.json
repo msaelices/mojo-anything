@@ -1,0 +1,47 @@
+{
+  "schema": "mojo-anything/recording@2",
+  "unit": {
+    "language": "python",
+    "module": "edit_distance",
+    "target": "edit_distance.py",
+    "functions": [],
+    "skipped": {},
+    "generator": {
+      "cases_per_function": 200,
+      "seed": 0
+    },
+    "timeout": 5.0,
+    "classes": {
+      "EditDistance": {
+        "qualname": "edit_distance.EditDistance",
+        "fields": [
+          "word1",
+          "word2",
+          "dp"
+        ]
+      }
+    }
+  },
+  "fingerprint": {
+    "files": {
+      "edit_distance.py": "e844589a5505736ab8a8ee6aee2494f124a7c56c28d92ab860fb817993f0e433"
+    },
+    "python": "3.13.18",
+    "implementation": "CPython",
+    "platform": "linux-x86_64",
+    "tz": "CET/CEST",
+    "locale": "LC_CTYPE=en_US.UTF-8;LC_NUMERIC=C;LC_TIME=C;LC_COLLATE=C;LC_MONETARY=C;LC_MESSAGES=C;LC_PAPER=C;LC_NAME=C;LC_ADDRESS=C;LC_TELEPHONE=C;LC_MEASUREMENT=C;LC_IDENTIFICATION=C"
+  },
+  "settings": {
+    "compare_messages": true,
+    "float_tolerance": null
+  },
+  "cases": {
+    "count": 322,
+    "sha256": "cdb9b96b4c85b607707d4e297e07e655a43c63c8375e4f702ba3d6f9fd93e917"
+  },
+  "appended": {
+    "count": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}
