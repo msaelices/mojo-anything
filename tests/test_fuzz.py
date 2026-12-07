@@ -246,3 +246,60 @@ def test_an_input_where_the_original_shares_a_row_is_a_finding_not_a_skip(tmp_pa
     assert not result.passed and result.shared and not result.found, result.text()
     assert "share a list the port copies" in result.first_line()
     assert result.shares == ["head: returned a list that is also inside an argument: the port would return a copy"]
+
+
+GRID = '''class G:
+    def __init__(self) -> None:
+        self.cells: list[list[int]] = []
+
+    def add(self, n: int) -> None:
+        if n < 0 and self.cells:
+            self.cells.append(self.cells[0])  # one row twice: only on what the recording never tries
+        else:
+            self.cells.append([n] * 1)
+
+    def first(self) -> int:
+        return self.cells[0][0] if self.cells else 0
+'''
+GRID_PORT = '''struct G(Copyable, Movable, Writable):
+    var cells: List[List[Int]]
+
+    def __init__(out self) raises:
+        self.cells = List[List[Int]]()
+
+    def __init__(out self, *, from_state: FromState, var cells: List[List[Int]]):
+        self.cells = cells^
+
+    def add(mut self, n: Int) raises:
+        if n < 0 and len(self.cells) > 0:
+            self.cells.append(self.cells[0].copy())
+        else:
+            var row = List[Int]()
+            row.append(n)
+            self.cells.append(row^)
+
+    def first(mut self) raises -> Int:
+        if len(self.cells) == 0:
+            return 0
+        return self.cells[0][0]
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("G")
+'''
+
+
+def test_a_fresh_sequence_that_puts_a_row_in_a_field_twice_is_a_finding(tmp_path):
+    unit = tmp_path / "grid.py"
+    unit.write_text(GRID)
+    bridge.new(str(unit), tmp_path / "port")
+    stub = (tmp_path / "port" / "port.mojo").read_text()
+    (tmp_path / "port" / "port.mojo").write_text(stub[: stub.index("struct G(")] + GRID_PORT)
+    bridge.build(tmp_path / "port")
+    seq = {"seq": {"cls": "G", "init": [[], {}], "steps": [["add", [n], {}] for n in (1, 2, 3)] + [["first", [], {}]]}}
+    (tmp_path / "inputs.jsonl").write_text(json.dumps(seq) + "\n")
+    record.record(str(unit), tmp_path / "rec", inputs=tmp_path / "inputs.jsonl", count=0)  # never a negative n
+    (tmp_path / "rec" / "known-diffs.jsonl").write_text(
+        json.dumps({"fn": "G.add", "condition": "int-beyond-i64", "reason": "64-bit ints"}) + "\n")
+    result = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=SEED, examples=100)
+    assert not result.passed and result.shared, result.text()
+    assert any("row of it twice" in s for s in result.shares), result.shares

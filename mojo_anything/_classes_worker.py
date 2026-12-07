@@ -45,17 +45,17 @@ def _immutable(value: Any) -> bool:
     return False
 
 
-def _rows(value: Any, seen: set[int]) -> bool:
-    """A list of lists (at any depth; the port's type stops at three) of immutable values, no inner list twice: what a
-    `List[List[T]]` field holds. A row appearing twice would be one object in the original and
+def _rows(value: Any, seen: set[int], twice: list) -> bool:
+    """A list of lists (at any depth; the port's type stops at three) of immutable values: what a
+    `List[List[T]]` field holds. A row seen before goes in `twice`: one object in the original,
     two in the port, which a recorded state cannot tell apart."""
     if type(value) is not list or not value or not all(type(v) is list for v in value):
         return False
     for row in value:
         if id(row) in seen:
-            return False
+            twice.append(row)
         seen.add(id(row))
-        if not (all(_immutable(v) for v in row) or _rows(row, seen)):
+        if not (all(_immutable(v) for v in row) or _rows(row, seen, twice)):
             return False
     return True
 
@@ -86,12 +86,16 @@ def check_field(cls: type, name: str, value: Any, kind: str | None = None, rows:
                             "(its annotation or its source says so), and a port relies on that")
     if type(value) in (list, set) and all(_immutable(v) for v in value):
         return
-    if _rows(value, rows if rows is not None else set()):  # rows: those of the other fields too
+    twice: list = []
+    if _rows(value, rows if rows is not None else set(), twice):  # rows: those of the other fields too
+        if twice:
+            raise SharesRows(f"field {name} of a {cls.__name__} held {_describe(value)}, a row of it twice or also in another field: "
+                             "a list of such lists holds no row twice, since the port would hold two")
         return
     if type(value) is dict and all(_immutable(k) and _immutable(v) for k, v in value.items()):
         return
     raise NotRecordable(f"field {name} of a {cls.__name__} held {_describe(value)}: a field holds an immutable value, "
-                        "a list, dict or set of them, or a list of such lists, no row twice (a caller could share anything else with the instance)")
+                        "a list, dict or set of them, or a list of such lists (a caller could share anything else with the instance)")
 
 
 def _describe(value: Any) -> str:
@@ -377,7 +381,7 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
             raise NotRecordable(f"{fn} changes an instance passed to it: a port gets a copy of it, so the change would not reach the caller")
     shared = _shared_containers(classes, obj if obj is not None else built, [*args, *kwargs.values()], result if "err" not in line else None)
     if shared:
-        raise NotRecordable(f"{fn}: {shared}: a port holds its own copies, so the two would come apart")
+        raise SharesRows(f"{fn}: {shared}: a port holds its own copies, so the two would come apart")
     shared = shared_rows(result, [*args, *kwargs.values()]) if "err" not in line else None
     if shared:
         raise SharesRows(f"{fn} {shared}")

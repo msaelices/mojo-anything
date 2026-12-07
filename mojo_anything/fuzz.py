@@ -177,7 +177,7 @@ class Result:
     timeout: float | None = None  # per call, when fuzz ran with another than the recording's
     known_name: str = KNOWN_DIFFS_FILE
     compared: dict[str, int] = field(default_factory=dict)  # per function
-    undefined: dict[str, int] = field(default_factory=dict)  # the original crashed or timed out
+    undefined: dict[str, int] = field(default_factory=dict)  # the original crashed, timed out or gave a value record cannot hold
     accepted: dict[str, int] = field(default_factory=dict)  # distinct inputs whose difference known-diffs accepted
     accepted_inputs: set = field(default_factory=set, repr=False)
     found: list[Found] = field(default_factory=list)
@@ -211,7 +211,7 @@ class Result:
         if sum(self.accepted.values()):
             loosened.append(f"{sum(self.accepted.values())} differences accepted by {self.known_name}")
         if sum(self.undefined.values()):
-            loosened.append(f"{sum(self.undefined.values())} inputs not compared: the original crashed or timed out")
+            loosened.append(f"{sum(self.undefined.values())} inputs not compared: the original crashed, timed out or gave a value record cannot hold")
         if self.settings.get("float_tolerance") is not None:
             loosened.append(f"floats within a relative {self.settings['float_tolerance']:g}")
         if self.settings and not self.settings.get("compare_messages"):
@@ -228,7 +228,7 @@ class Result:
             out.append(f"  {fn}: {self.compared[fn]} compared" + (f", {self.undefined[fn]} not compared" if self.undefined.get(fn) else "")
                        + (f", {self.accepted[fn]} accepted" if self.accepted.get(fn) else ""))
             if self.undefined.get(fn, 0) > self.compared[fn]:
-                out[-1] += ": the original crashed or timed out on most inputs, so fuzz says little about it"
+                out[-1] += ": the original crashed, timed out or gave a value record cannot hold on most inputs, so fuzz says little about it"
         for f in self.found:
             out += ["", f"{f.fn}: {f.channel}", f"  {f.call_text()}", f"    {f.where + ': ' if f.where else ''}{f.how}".rstrip()]
             if f.inputs_line():
@@ -243,7 +243,7 @@ class Result:
         for fn in self.missing:
             out.append(f"\n{fn}: recorded, but not in the port")
         for fn in self.not_compared:
-            out.append(f"\n{fn}: nothing compared: the original crashed or timed out on every input drawn")
+            out.append(f"\n{fn}: nothing compared: the original crashed, timed out or gave a value record cannot hold on every input drawn")
         out += [f"\nwarning: {w}" for w in self.warnings]
         return "\n".join(out)
 

@@ -963,12 +963,12 @@ def gate(
         got = run_near(recording_dir, port_dir, target, calls, known=known, isolation=isolation, load_timeout=load_timeout)
         if got["accepted"]:
             result.loosened.append(f"{got['accepted']} near held-out calls accepted by {known_path.name}")
-        if got["compared"] == 0:
-            return Check("held-out-near", False, f"0 of {len(calls)} compared: the original crashed or timed out on every one",
-                         "check the original's behavior near the recorded inputs")
         if got["shares"]:
             return Check("held-out-near", False, "; ".join(got["shares"][:5]),
                          "the original shares a list there that the port copies: it cannot be ported as is")
+        if got["compared"] == 0:
+            return Check("held-out-near", False, f"0 of {len(calls)} compared: the original crashed, timed out or gave a value record cannot hold on every one",
+                         "check the original's behavior near the recorded inputs")
         if got["found"] or got["unstable"]:
             problems = [f"{f.fn}: {f.channel} on {f.call_text()}" for f in got["found"]]
             problems += [f"{f.fn}: inconclusive on {f.call_text()}" for f in got["unstable"]]
