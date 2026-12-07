@@ -125,7 +125,7 @@ CHECKS = {c.name: c for c in [
     Check("gate-recording-mention", r"^gate-recording-mention$", "gate.py", "seen = mentions(port_dir, rec_names, [])", "seen = []"),
     Check("gate-original-mention", r"^gate-original-mention$", "gate.py", "seen = mentions(port_dir, names, patterns)", "seen = []"),
     Check("gate-self-contained", r"^gate-self-contained$", "gate.py", 'seen = mentions(port_dir, ["mojo_anything"], [])', "seen = []"),
-    Check("gate-self-contained-run", r"^gate-self-contained-run$", "gate.py", "alone = loads_alone(port_dir, alone_calls(rec.cases, verdict.accepted_fns)", "alone = None if True else loads_alone(port_dir, alone_calls(rec.cases, verdict.accepted_fns)"),
+    Check("gate-self-contained-run", r"^gate-self-contained-run$", "gate.py", "alone = loads_alone(port_dir, alone_calls(rec.cases, verdict.known)", "alone = None if True else loads_alone(port_dir, alone_calls(rec.cases, verdict.known)"),
     Check("gate-known-diffs", r"^gate-known-diffs$", "gate.py", "if len(entries) > allowed:", "if False:"),
 ]}
 

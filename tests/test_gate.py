@@ -223,3 +223,25 @@ def test_a_fake_failing_summary_is_not_reported_as_counts(tmp_path):
         "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
     got = gate.run_tests(port)
     assert got["passed"] == 0 and "did not finish" in got["failures"][0], got
+
+
+def _alone_port(tmp_path, body: str) -> Path:
+    port = tmp_path / "alone"
+    port.mkdir()
+    (port / bridge.BRIDGE_FILE).write_text(json.dumps({"module": "m"}))
+    (port / "m_port.py").write_text(body)
+    return port
+
+
+@pytest.mark.parametrize(("body", "recorded", "refused"), [
+    ("def f(n):\n    return 'x' * n\n", "x" * 200_000, None),  # beyond a pipe's buffer: no deadlock
+    ("def f(n):\n    return ('x',)\n", "x", "not what was recorded"),  # another type, recorded plain
+    ("def f(n):\n    return -0.0\n", 0.0, "not what was recorded"),
+    ("def f(n):\n    try:\n        import mojo_anything\n    except ImportError:\n        pass\n    return 'x' * n\n", "x" * 3, "looks for mojo_anything"),
+])
+def test_the_standalone_run_compares_each_call_with_the_recording(tmp_path, body, recorded, refused):
+    port = _alone_port(tmp_path, body)
+    n = len(recorded) if isinstance(recorded, str) else 1
+    case = Case.returned("f", [n], {}, recorded, args_after=[n], kwargs_after={})
+    got = gate.loads_alone(port, gate.alone_calls([case]), timeout=60)
+    assert (got is None) if refused is None else (refused in (got or "")), got

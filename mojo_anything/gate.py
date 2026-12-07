@@ -43,6 +43,7 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -308,15 +309,14 @@ def mentions(port_dir: Path, words: list[str], patterns: list[re.Pattern]) -> li
 
 
 # Imports the shim with only the standard library and the port folder on the path (no site
-# packages, no PYTHONPATH), runs the given calls through it and sends back, on a pipe of its own,
-# what each call did (a plain result, or the exception's type and message), every lookup of
-# mojo_anything (an import tried and caught counts) and which of its modules got loaded. Its state
-# lives in a function, not in __main__, where the port's Python calls could reach it.
+# packages, no PYTHONPATH), runs the given calls through it and writes, to a file named on stdin
+# (not stdout, which the port writes to), what each call did (a plain result, or the exception's
+# type and message), every lookup of mojo_anything (an import tried and caught counts) and which of
+# its modules got loaded. Its state lives in a function, out of __main__.
 _ALONE = """
 def main():
-    import importlib.abc, json, os, sys
+    import importlib.abc, json, sys
     request = json.loads(sys.stdin.read())
-    out = os.fdopen(request["fd"], "w")
     sought = []
 
     class Watch(importlib.abc.MetaPathFinder):
@@ -349,8 +349,8 @@ def main():
             name = cls.__qualname__ if cls.__module__ == "builtins" else cls.__module__ + "." + cls.__qualname__
             outcomes.append(["err", name, str(e)[:500]])
     loaded = sorted(m for m in sys.modules if m == "mojo_anything" or m.startswith("mojo_anything."))
-    out.write(json.dumps({"sought": sorted(set(sought)), "loaded": loaded, "outcomes": outcomes}))
-    out.close()
+    with open(request["answer"], "w") as out:
+        out.write(json.dumps({"sought": sorted(set(sought)), "loaded": loaded, "outcomes": outcomes}))
 
 
 main()
@@ -373,12 +373,16 @@ def _plain(value: Any) -> bool:
     return False
 
 
-def alone_calls(cases: list, skip: set[str] = frozenset()) -> list[Case]:
-    """The recorded calls of plain functions (not those in `skip`, whose differences known-diffs
-    accepts) whose arguments JSON carries unchanged."""
+def alone_calls(cases: list, known: list | None = None) -> list[Case]:
+    """The recorded calls of plain functions whose arguments JSON carries unchanged, but for those a
+    known difference accepts: an entry naming the call, or any entry with a condition other than
+    int-beyond-i64 (which takes ints beyond 64 bits, never plain here) for its whole function."""
+    known = known or []
+    calls = {(e.fn, e.call) for e in known if e.call is not None}
+    whole = {e.fn for e in known if e.call is None and e.condition != "int-beyond-i64"}
     out = []
     for case in cases:
-        if "." in case.fn or case.fn in skip or not (case.has_ok or case.err):
+        if "." in case.fn or case.fn in whole or not (case.has_ok or case.err) or (case.fn, _call_key(case)) in calls:
             continue
         try:
             plain = _plain([decode_value(a) for a in case.args]) and _plain({k: decode_value(v) for k, v in case.kwargs.items()})
@@ -395,7 +399,9 @@ def _same(expected: Any, got: Any, tolerance: float | None) -> bool:
     if type(expected) is not type(got):
         return False
     if type(expected) is float:
-        return expected == got or (tolerance is not None and abs(expected - got) <= tolerance * max(abs(expected), abs(got)))
+        if expected == got:
+            return math.copysign(1, expected) == math.copysign(1, got)  # -0.0 is not 0.0
+        return tolerance is not None and abs(expected - got) <= tolerance * max(abs(expected), abs(got))
     if type(expected) is list:
         return len(expected) == len(got) and all(_same(a, b, tolerance) for a, b in zip(expected, got))
     if type(expected) is dict:
@@ -411,35 +417,26 @@ def loads_alone(port_dir: Path, cases: list[Case] | None = None, *, compare_mess
     cases = cases or []
     spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
     calls = [[c.fn, [decode_value(a) for a in c.args], {k: decode_value(v) for k, v in c.kwargs.items()}] for c in cases]
-    read_end, write_end = os.pipe()
-    try:
-        proc = subprocess.Popen([sys.executable, "-I", "-S", "-c", _ALONE, str(port_dir), bridge.shim_name(spec["module"])],
-                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=port_dir,
-                                pass_fds=(write_end,))
-    finally:
-        os.close(write_end)
-    with os.fdopen(read_end, "rb") as pipe:
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-alone-") as scratch:
+        answer = Path(scratch) / "answer.json"
+        run = subprocess.run([sys.executable, "-I", "-S", "-c", _ALONE, str(port_dir), bridge.shim_name(spec["module"])],
+                             input=json.dumps({"calls": calls, "answer": str(answer)}).encode(), stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE, cwd=port_dir, timeout=timeout)
         try:
-            _, err = proc.communicate(json.dumps({"calls": calls, "fd": write_end}).encode(), timeout=timeout)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-            raise
-        sent = pipe.read()
-    try:
-        got = json.loads(sent)
-    except ValueError:
-        got = None
-    if proc.returncode != 0 or got is None or len(got.get("outcomes", ())) != len(calls):
+            got = json.loads(answer.read_text("utf-8"))
+        except (OSError, ValueError):
+            got = None
+    err = run.stderr
+    if run.returncode != 0 or got is None or len(got.get("outcomes", ())) != len(calls):
         lines = err.decode("utf-8", "replace").strip().splitlines()
-        return f"its shim does not run with only the port folder and the standard library: {lines[-1] if lines else proc.returncode}"
+        return f"its shim does not run with only the port folder and the standard library: {lines[-1] if lines else run.returncode}"
     problems = [f"it looks for mojo_anything ({', '.join(got['sought'][:3])})"] if got["sought"] else []
     if got["loaded"]:
         problems.append(f"running it loads {', '.join(got['loaded'])}")
     for case, outcome in zip(cases, got["outcomes"]):
         if case.has_ok:
             expected = decode_value(case.ok)
-            if outcome[0] == "other" or (outcome[0] == "ok" and _same(expected, outcome[1], tolerance)):
+            if (outcome[0] == "other" and not _plain(expected)) or (outcome[0] == "ok" and _same(expected, outcome[1], tolerance)):
                 continue
         elif outcome[0] == "err" and outcome[1] == case.err["type"] and (not compare_messages or outcome[2] == case.err["message"]):
             continue
@@ -1065,7 +1062,7 @@ def gate(
     result.checks.append(Check("self-contained", not seen, "; ".join(seen[:5]), fix))
 
     def self_contained_run() -> Check:
-        alone = loads_alone(port_dir, alone_calls(rec.cases, verdict.accepted_fns), compare_messages=bool(rec.settings.get("compare_messages")),
+        alone = loads_alone(port_dir, alone_calls(rec.cases, verdict.known), compare_messages=bool(rec.settings.get("compare_messages")),
                             tolerance=rec.settings.get("float_tolerance"))
         return Check("self-contained-run", alone is None, alone or "", fix)
     _add(result, _checked(result, "self-contained-run", "run the shim on its own and see why it fails", self_contained_run))
