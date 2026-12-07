@@ -722,7 +722,7 @@ def test_a_list_the_port_changes_inside_another_argument_is_refused():
     from mojo_anything import port_runtime as rt
 
     row = [5]
-    with pytest.raises(rt.PortCannotTake, match="same list for row and in g"):
+    with pytest.raises(rt.PortCannotTake, match="same list for row and inside g"):
         rt.distinct(([row], row), ["row"], ["g", "row"], "push_and_sum")
     with pytest.raises(rt.PortCannotTake):
         rt.distinct(([[[row]]], row), ["row"], ["g", "row"], "push_and_sum")

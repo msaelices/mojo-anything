@@ -249,7 +249,8 @@ def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> No
         i = names.index(name)
         for j, other in enumerate(values):
             if j != i and _holds(other, values[i], set()):
-                raise PortCannotTake(f"{fn} gets the same list for {name} and in {names[j]}; the port changes copies, so it cannot share the change")
+                where = names[j] if other is values[i] else f"inside {names[j]}"
+                raise PortCannotTake(f"{fn} gets the same list for {name} and {where}; the port changes copies, so it cannot share the change")
 
 
 def _holds(value: Any, target: Any, seen: set[int]) -> bool:
