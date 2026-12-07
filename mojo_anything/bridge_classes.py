@@ -259,9 +259,14 @@ def bindings(classes: dict) -> tuple[list[str], list[str], set]:
             wrappers.append(f"def _c{ci}_m{mi}(py_self: PythonObject{args}) raises -> PythonObject:  # {name}.{mname}\n" + "\n".join(body) + "\n")
             reg.append(f'            .def_method[_c{ci}_m{mi}]("{registered(mname)}")')
         state = [f"    var s = py_self.downcast_value_ptr[port.{name}]()", "    var d = Python.dict()"]
-        state += [f'    d["{f}"] = {_to_python(t, f"s[].{_mojo(f)}.copy()") if isinstance(t, tuple) or t.args else mojo_types.to_python(t, f"s[].{_mojo(f)}")}'
-                  for f, t in c["fields"].items()]
+        state += [f'    d["{f}"] = {_field_to_python(t, f"s[].{_mojo(f)}")}' for f, t in c["fields"].items()]
         wrappers.append(f"def _c{ci}_state(py_self: PythonObject) raises -> PythonObject:\n" + "\n".join(state) + "\n    return d\n")
+        # One getter per field: reading a field converts that field only (#101).
+        for fi, (f, t) in enumerate(c["fields"].items()):
+            wrappers.append(f"def _c{ci}_g{fi}(py_self: PythonObject) raises -> PythonObject:  # {name}.{f}\n"
+                            f"    var s = py_self.downcast_value_ptr[port.{name}]()\n"
+                            f"    return {_field_to_python(t, f's[].{_mojo(f)}')}\n")
+            reg.append(f'            .def_method[_c{ci}_g{fi}]("{getter(fi)}")')
         rebuild = [f'    var f{i} = {_to_mojo(t, f"state[\"{f}\"]")}' for i, (f, t) in enumerate(c["fields"].items())]
         ctor = f"port.{name}(from_state=port.{MARKER}()" + "".join(
             f", {_mojo(f)}={moved(f'f{i}', 'struct' if isinstance(t, tuple) else str(t))}" for i, (f, t) in enumerate(c["fields"].items())) + ")"
@@ -270,6 +275,17 @@ def bindings(classes: dict) -> tuple[list[str], list[str], set]:
         reg += [f'            .def_method[_c{ci}_state]("_state")', f'            .def_staticmethod[_c{ci}_from_state]("_from_state")']
         registrations.append("        _ = (\n" + "\n".join(reg) + "\n        )")
     return wrappers, registrations, needed
+
+
+def _field_to_python(t, expr: str) -> str:
+    """A field of the instance as a new Python value. The converters only read a List, an
+    Optional or a Tuple, so only an instance is copied (into a Python object of its own)."""
+    return _to_python(t, f"{expr}.copy()") if isinstance(t, tuple) else mojo_types.to_python(t, expr)
+
+
+def getter(index: int) -> str:
+    """The name the bindings register the getter of field `index` under."""
+    return f"_mojo_anything_get{index}"
 
 
 def registered(name: str) -> str:
@@ -313,10 +329,13 @@ def shim(classes_spec: dict, typed: dict, signature, module: str) -> list[str]:
                 lines.append(f"        return _mojo_anything_wrap({call})")
         if "__eq__" in info["methods"] and "__hash__" not in info["methods"]:
             lines += ["", "    __hash__ = None  # as the original: __eq__ without __hash__"]
-        for f, _ in info["fields"]:
+        for fi, (f, _) in enumerate(info["fields"]):
             t = c["fields"][f]
             container = not isinstance(t, tuple) and t.name in ("List",)
-            lines += ["", "    @property", f"    def {f}(self):", f'        return _mojo_anything_rt.frozen(self._mojo_anything_obj._state()["{f}"])',
+            depth = str(t).count("List[") if container else 0  # a List field's items need no look
+            read = f"self._mojo_anything_obj.{getter(fi)}()"
+            lines += ["", "    @property", f"    def {f}(self):",
+                      f"        return _mojo_anything_rt.frozen({read}{f', {depth}' if depth else ''})",
                       "", f"    @{f}.setter", f"    def {f}(self, value):"]
             if container:
                 lines.append(f'        raise AttributeError("{name}.{f} is read-only in the port: a list held by an instance cannot be shared with its caller")')

@@ -291,11 +291,14 @@ def unwrap(value: Any) -> Any:
     return value
 
 
-def frozen(value: Any) -> Any:
+def frozen(value: Any, lists: int | None = None) -> Any:
     """A field read through the shim: a read-only view of a container, so a caller's change fails
-    loudly instead of changing a copy (docs/classes.md, Aliasing)."""
+    loudly instead of changing a copy (docs/classes.md, Aliasing). `lists`: how many Lists deep
+    the field's type is, when the shim knows it: the items below are not looked at one by one."""
     import types
 
+    if isinstance(value, list) and lists is not None:
+        return FrozenList(value) if lists <= 1 else FrozenList([frozen(v, lists - 1) for v in value])
     if isinstance(value, list):
         return FrozenList(frozen(v) for v in value)
     if isinstance(value, set):

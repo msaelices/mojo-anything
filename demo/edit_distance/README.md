@@ -78,13 +78,12 @@ and `self.word2` copies no text (a Mojo `String` is copy-on-write); one list of 
 word; and the table, built row by row: an outer list and one row per code point of the first word
 (plus one for the bottom-up method). The top-down method also keeps its own stack. Nothing else.
 
-**Reading a field** is where the cost is today. Each field read through the shim converts the
-instance's whole state and picks one field: after a 100 × 100 call, `obj.word1` takes 2.16 ms
-because it converts the 101 × 101 table too, and `obj.dp` 4.80 ms
-([#101](https://github.com/msaelices/mojo-anything/issues/101)). A field read is a copy: it is
-read-only (a change raises), so a caller cannot change a copy believing it changes the instance.
-Callers of this class call its methods and use the distance they return; a caller that reads
-`dp` often would lose the speedup.
+**Reading a field** converts that field, and only it: after a 100 × 100 call, `obj.word1` takes
+0.4 µs and `obj.dp`, a 101 × 101 table, 0.3 ms. Until
+[#101](https://github.com/msaelices/mojo-anything/issues/101) each read converted the whole state,
+so `obj.word1` took 2.16 ms and `obj.dp` 4.8 ms. A field read is a copy: it is read-only (a change
+raises), so a caller cannot change a copy believing it changes the instance. Callers of this
+class call its methods and use the distance they return.
 
 ## Speed
 
@@ -123,4 +122,4 @@ languages.
 - **The review** caught what no check could: the first port recursed on the native stack, and
   crashed the process on long words where the original raises `RecursionError`. gate and fuzz run
   short words on the main thread; the port now keeps its own stack.
-- **bench** cannot time methods yet (#100), and field reads convert the whole state (#101).
+- **bench** cannot time methods yet (#100). Field reads converted the whole state, until #101.

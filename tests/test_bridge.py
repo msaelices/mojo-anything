@@ -729,6 +729,26 @@ def test_a_list_the_port_changes_inside_another_argument_is_refused():
     rt.distinct(([[5]], row), ["row"], ["g", "row"], "push_and_sum")  # an equal list is another list
 
 
+def test_a_field_read_converts_that_field_only(nested):
+    out, port, _ = nested
+    shim = (out / "grid_port.py").read_text()
+    assert "_state()[" not in shim  # a getter reads its field, not the whole state (#101)
+    g = port.Grid()
+    g.fill(3, 2)
+    assert g._mojo_anything_obj._mojo_anything_get0() == g._state()["cells"] == g.cells
+
+
+def test_frozen_knows_how_deep_the_lists_go():
+    from mojo_anything import port_runtime as rt
+
+    rows = rt.frozen([[1, 2], [3]], 2)
+    assert rows == [[1, 2], [3]] and all(type(r) is rt.FrozenList for r in [rows, *rows])
+    flat = rt.frozen([1, 2], 1)
+    assert type(flat) is rt.FrozenList and flat == [1, 2]
+    with pytest.raises(AttributeError):
+        rows[1].append(4)
+
+
 def test_a_list_of_lists_cannot_be_mut(tmp_path):
     unit = tmp_path / "rows.py"
     unit.write_text("def clear(g: list[list[int]]) -> None:\n    g[0].clear()\n")

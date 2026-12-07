@@ -14,10 +14,10 @@ def _to_List_Int(obj: PythonObject) raises -> List[Int]:
 
 
 def _from_List_Int(values: List[Int]) raises -> PythonObject:
-    var out = Python.list()
+    var items = List[PythonObject](capacity=len(values))
     for value in values:
-        out.append(PythonObject(value))
-    return out
+        items.append(PythonObject(value))
+    return Python.list(items)  # one list of the right size, not an append per item
 
 
 def _to_List_List_Int(obj: PythonObject) raises -> List[List[Int]]:
@@ -28,10 +28,10 @@ def _to_List_List_Int(obj: PythonObject) raises -> List[List[Int]]:
 
 
 def _from_List_List_Int(values: List[List[Int]]) raises -> PythonObject:
-    var out = Python.list()
+    var items = List[PythonObject](capacity=len(values))
     for value in values:
-        out.append(_from_List_Int(value))
-    return out
+        items.append(_from_List_Int(value))
+    return Python.list(items)  # one list of the right size, not an append per item
 
 
 def _c0_init(args: PythonObject, kwargs: PythonObject) raises -> port.EditDistance:
@@ -60,8 +60,23 @@ def _c0_state(py_self: PythonObject) raises -> PythonObject:
     var d = Python.dict()
     d["word1"] = PythonObject(s[].word1)
     d["word2"] = PythonObject(s[].word2)
-    d["dp"] = _from_List_List_Int(s[].dp.copy())
+    d["dp"] = _from_List_List_Int(s[].dp)
     return d
+
+
+def _c0_g0(py_self: PythonObject) raises -> PythonObject:  # EditDistance.word1
+    var s = py_self.downcast_value_ptr[port.EditDistance]()
+    return PythonObject(s[].word1)
+
+
+def _c0_g1(py_self: PythonObject) raises -> PythonObject:  # EditDistance.word2
+    var s = py_self.downcast_value_ptr[port.EditDistance]()
+    return PythonObject(s[].word2)
+
+
+def _c0_g2(py_self: PythonObject) raises -> PythonObject:  # EditDistance.dp
+    var s = py_self.downcast_value_ptr[port.EditDistance]()
+    return _from_List_List_Int(s[].dp)
 
 
 def _c0_from_state(state: PythonObject) raises -> PythonObject:
@@ -80,6 +95,9 @@ def PyInit__mojo_edit_distance() abi("C") -> PythonObject:
             .def_py_init[_c0_init]()
             .def_method[_c0_m0]("min_dist_bottom_up")
             .def_method[_c0_m1]("min_dist_top_down")
+            .def_method[_c0_g0]("_mojo_anything_get0")
+            .def_method[_c0_g1]("_mojo_anything_get1")
+            .def_method[_c0_g2]("_mojo_anything_get2")
             .def_method[_c0_state]("_state")
             .def_staticmethod[_c0_from_state]("_from_state")
         )

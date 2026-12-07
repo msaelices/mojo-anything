@@ -102,10 +102,10 @@ def helpers(types: set[MojoType]) -> str:
                 f"        out.append({to_mojo(item, 'item')})\n"
                 f"    return out^\n\n\n"
                 f"def _from_{t.ident}(values: {t}) raises -> PythonObject:\n"
-                f"    var out = Python.list()\n"
+                f"    var items = List[PythonObject](capacity=len(values))\n"
                 f"    for value in values:\n"
-                f"        out.append({to_python(item, 'value')})\n"
-                f"    return out\n"
+                f"        items.append({to_python(item, 'value')})\n"
+                f"    return Python.list(items)  # one list of the right size, not an append per item\n"
             )
         elif t.name == "Optional":
             item = t.args[0]
