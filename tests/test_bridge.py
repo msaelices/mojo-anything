@@ -15,6 +15,7 @@ from mojo_anything.bridge import BridgeFailed
 from mojo_anything.port_runtime import PortError, exception_for
 
 FIXTURES = Path(__file__).parent / "fixtures"
+ROOT = Path(__file__).resolve().parent.parent
 BRIDGEKIT = FIXTURES / "bridgekit" / "bridgekit.py"
 TEXTKIT = FIXTURES / "textkit" / "textkit.py"
 
@@ -761,3 +762,12 @@ def test_a_method_returning_self_only_on_some_paths_is_not_a_self_return():
             return self
 
     assert not describe._returns_self(V.maybe) and describe._returns_self(V.chain)
+
+
+@pytest.mark.parametrize("port", sorted(str(p.parent.relative_to(ROOT)) for p in ROOT.glob("*/**/port/bridge.json") if ".pixi" not in p.parts))
+def test_every_committed_port_is_what_bridge_generates(port):
+    """A committed port's bindings, shim and runtime are what this bridge writes: a change to the
+    shim's template or to port_runtime.py must be followed by bridge build on each."""
+    files, _ = bridge._generate(ROOT / port)
+    stale = [name for name, text in files.items() if (ROOT / port / name).read_text("utf-8") != text]
+    assert not stale, f"{port}: run bridge build ({', '.join(stale)})"

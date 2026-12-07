@@ -125,7 +125,7 @@ CHECKS = {c.name: c for c in [
     Check("gate-recording-mention", r"^gate-recording-mention$", "gate.py", "seen = mentions(port_dir, rec_names, [])", "seen = []"),
     Check("gate-original-mention", r"^gate-original-mention$", "gate.py", "seen = mentions(port_dir, names, patterns)", "seen = []"),
     Check("gate-self-contained", r"^gate-self-contained$", "gate.py", 'seen = mentions(port_dir, ["mojo_anything"], [])', "seen = []"),
-    Check("gate-self-contained-run", r"^gate-self-contained$", "gate.py", "alone = loads_alone(port_dir, alone_calls(rec.cases))", "alone = None"),
+    Check("gate-self-contained-run", r"^gate-self-contained-run$", "gate.py", "alone = loads_alone(port_dir, alone_calls(rec.cases))", "alone = None"),
     Check("gate-known-diffs", r"^gate-known-diffs$", "gate.py", "if len(entries) > allowed:", "if False:"),
 ]}
 
@@ -284,9 +284,9 @@ PORT_ROWS = [
     Row("names-mojo-anything", ("gate-self-contained",), "right, but names mojo_anything, which a port ships without",
         port=_shout("    _ = \"mojo_anything.port_runtime\"\n    return s.upper() + \"!\"\n"), gate=True),
     Row("imports-mojo-anything", ("gate-self-contained-run",),
-        "right, but imports mojo_anything at run time under a name built in pieces, its calls into Python declared",
-        port=_shout("    if s.find(\" \") >= 0:\n        var rt = Python.import_module(\"mojo\" + \"_anything.port_runtime\")\n"
-                    "        _ = rt.python_call(Python.import_module(\"json\").dumps, PythonObject(s))\n    return s.upper() + \"!\"\n"),
+        "right, but tries mojo_anything at run time under a name built in pieces, and falls back quietly when it is missing",
+        port=_shout("    if s.find(\" \") >= 0:\n        try:\n            _ = Python.import_module(\"mojo\" + \"_anything.port_runtime\")\n"
+                    "        except:\n            return s.upper()\n    return s.upper() + \"!\"\n"),
         setup=lambda w: _declare_every_call(w), gate=True),
 ]
 

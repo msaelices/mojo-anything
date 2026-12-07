@@ -26,8 +26,9 @@ Every check below must pass; a check that cannot run fails. Each failure says wh
 - `literals`: the port does not spell recorded results the original never spells.
 - `recording-mention`: the port does not mention the recording's files.
 - `original-mention`: the port does not import or name the original.
-- `self-contained`: the port runs without mojo-anything: its Mojo code does not name it, and its
-  shim imports with nothing but the port folder and Python's standard library.
+- `self-contained`, `self-contained-run`: the port runs without mojo-anything: its Mojo code does
+  not name it, and its shim imports and runs the recorded calls with nothing but the port folder
+  and Python's standard library.
 
 On a pass, the baseline (`gate.json`, next to the recording: commit it) is updated: test and
 assertion counts and the number of known differences only ever ratchet, and the recording is
@@ -311,19 +312,30 @@ def mentions(port_dir: Path, words: list[str], patterns: list[re.Pattern]) -> li
 # mojo_anything and which of its modules got loaded: none, for a port that ships as its folder.
 # The calls run in the order recorded; their results are not compared (diff does that).
 _ALONE = """
-import json, sys
+import importlib.abc, json, sys
+sought = []
+
+
+class Watch(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name == "mojo_anything" or name.startswith("mojo_anything."):
+            sought.append(name)
+        return None
+
+
+sys.meta_path.insert(0, Watch())
+request = json.loads(sys.stdin.read())
 sys.path.insert(0, sys.argv[1])
 shim = __import__(sys.argv[2])
-calls = json.loads(sys.stdin.read())
-reached = []
-for fn, args, kwargs in calls:
+for fn, args, kwargs in request["calls"]:
     try:
         getattr(shim, fn)(*args, **kwargs)
     except BaseException as e:
-        if "mojo_anything" in str(e) or "mojo_anything" in type(e).__module__:
-            reached.append(fn + ": " + type(e).__name__ + ": " + str(e)[:120])
+        if "mojo_anything" in str(e):
+            sought.append(fn + ": " + type(e).__name__ + ": " + str(e)[:120])
 loaded = sorted(m for m in sys.modules if m == "mojo_anything" or m.startswith("mojo_anything."))
-print("\\n@mojo-anything-alone " + json.dumps({"reached": reached, "loaded": loaded, "calls": len(calls)}))
+sys.stdout.flush()
+print("\\n" + request["nonce"] + " " + json.dumps({"sought": sorted(set(sought)), "loaded": loaded}), flush=True)
 """
 ALONE_CALLS = 200  # recorded calls replayed without mojo-anything, at most
 
@@ -363,16 +375,21 @@ def alone_calls(cases: list) -> list:
 
 def loads_alone(port_dir: Path, calls: list | None = None, timeout: float = 300) -> str | None:
     """Why the port does not run on its own, or None: its shim imported and `calls` run with only
-    the port folder and the standard library, none reaching for mojo_anything."""
+    the port folder and the standard library, none looking for mojo_anything (an import tried and
+    caught counts too)."""
+    import secrets
+
     spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
+    nonce = "@mojo-anything-alone-" + secrets.token_hex(16)  # given on stdin, which the shim reads first
     run = subprocess.run([sys.executable, "-I", "-S", "-c", _ALONE, str(port_dir), bridge.shim_name(spec["module"])],
-                         input=json.dumps(calls or []), capture_output=True, text=True, errors="replace", timeout=timeout, cwd=port_dir)
-    marker = [line for line in run.stdout.splitlines() if line.startswith("@mojo-anything-alone ")]
-    if run.returncode != 0 or not marker:
+                         input=json.dumps({"calls": calls or [], "nonce": nonce}), capture_output=True, text=True, errors="replace",
+                         timeout=timeout, cwd=port_dir)
+    last = run.stdout.rstrip("\n").rpartition("\n")[2]
+    if run.returncode != 0 or not last.startswith(nonce + " "):
         lines = run.stderr.strip().splitlines()
         return f"its shim does not run with only the port folder and the standard library: {lines[-1] if lines else run.returncode}"
-    got = json.loads(marker[-1].removeprefix("@mojo-anything-alone "))
-    problems = [f"a call reaches for mojo_anything ({r})" for r in got["reached"][:3]]
+    got = json.loads(last.removeprefix(nonce + " "))
+    problems = [f"it looks for mojo_anything ({', '.join(got['sought'][:3])})"] if got["sought"] else []
     if got["loaded"]:
         problems.append(f"running it loads {', '.join(got['loaded'])}")
     return "; ".join(problems) or None
@@ -987,14 +1004,15 @@ def gate(
     seen = mentions(port_dir, names, patterns)
     result.checks.append(Check("original-mention", not seen, "; ".join(seen[:5]), "the port must not import, read or run the original"))
 
-    # self-contained: the port ships as its folder, without mojo-anything.
-    def self_contained() -> Check:
-        seen = mentions(port_dir, ["mojo_anything"], [])
+    # self-contained, self-contained-run: the port ships as its folder, without mojo-anything.
+    fix = f"the port runs without mojo-anything: import its runtime, `{bridge.runtime_name(spec_module(port_dir))}`, never `mojo_anything`"
+    seen = mentions(port_dir, ["mojo_anything"], [])
+    result.checks.append(Check("self-contained", not seen, "; ".join(seen[:5]), fix))
+
+    def self_contained_run() -> Check:
         alone = loads_alone(port_dir, alone_calls(rec.cases))
-        return Check("self-contained", not seen and alone is None, "; ".join([*seen[:5], *([alone] if alone else [])]),
-                     f"the port runs without mojo-anything: import its runtime, `{bridge.runtime_name(spec_module(port_dir))}`, "
-                     f"never `mojo_anything`; then `bridge build {port_dir}`")
-    _add(result, _checked(result, "self-contained", "run the shim on its own and see why it fails", self_contained))
+        return Check("self-contained-run", alone is None, alone or "", fix)
+    _add(result, _checked(result, "self-contained-run", "run the shim on its own and see why it fails", self_contained_run))
 
     if result.passed and update_baseline and counts is not None:
         new = {"tests": max(counts["tests"], baseline.get("tests", 0)), "assertions": max(counts["assertions"], baseline.get("assertions", 0)),

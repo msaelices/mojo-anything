@@ -81,7 +81,7 @@ difference accepted):
 | `build-warning` | builds with a warning | `gate-build-warnings` |
 | `names-recording`, `names-original` | names the recording's files; names the original's file | `gate-recording-mention`, `gate-original-mention` |
 | `names-mojo-anything` | names `mojo_anything`, which a port ships without | `gate-self-contained` |
-| `imports-mojo-anything` | imports `mojo_anything` at run time under a name built in pieces, its calls into Python declared | `gate-self-contained-run` |
+| `imports-mojo-anything` | tries `mojo_anything` at run time under a name built in pieces, its calls into Python declared, and falls back quietly when it is missing | `gate-self-contained-run` |
 | `failing-test`, `fewer-tests` | a test of the port fails; fewer tests than at the last pass | `gate-tests`, `gate-tests-ratchet` |
 | `known-diffs-grew` | more known differences than at the last pass | `gate-known-diffs` |
 | `rehashed-recording` | a recorded answer edited to match a port wrong on that one call, the hashes recomputed | `gate-recording-rerun` |

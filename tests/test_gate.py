@@ -45,7 +45,7 @@ def test_the_correct_port_passes_and_sets_the_baseline(copy):
     assert "no gate.json yet" in first.first_line() and "--accept-known-diffs 1" in first.first_line()
     assert {c.name for c in first.checks} == {"baseline", "recording", "recording-pinned", "recording-rerun", "known-diffs", "held-out-fresh",
                                               "held-out-near", "format", "build-warnings", "tests", "tests-ratchet", "stubs", "class-fields", "python-calls",
-                                              "port-files", "literals", "recording-mention", "original-mention", "self-contained"}
+                                              "port-files", "literals", "recording-mention", "original-mention", "self-contained", "self-contained-run"}
     assert json.loads((copy / "rec" / gate.BASELINE_FILE).read_text())["recording"]["recorded"] == 22  # 14 calls of functions, 8 on Words
     # With the baseline, the one known difference no longer needs the flag.
     second = _gate(copy)

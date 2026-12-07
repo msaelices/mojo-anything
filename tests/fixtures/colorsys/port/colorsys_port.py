@@ -7,7 +7,8 @@ Do not edit: run `mojo-anything bridge refresh <dir>` after changing port.mojo.
 
 def _mojo_anything_runtime():
     """The runtime next to this file (bridge copies it into the port), registered under its
-    own name, so the port's Mojo code imports this same module for python_call."""
+    own name, so the port's Mojo code imports this same module for python_call. Another
+    port of the same module, loaded first, shares its runtime when the copies are the same."""
     import importlib.util
     import os
     import sys
@@ -15,11 +16,24 @@ def _mojo_anything_runtime():
     name = "_mojo_colorsys_rt"
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
     module = sys.modules.get(name)
-    if module is None or getattr(module, "__file__", None) != path:
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
+    if module is not None:
+        try:
+            with open(path, "rb") as mine, open(getattr(module, "__file__", None) or "", "rb") as theirs:
+                same = mine.read() == theirs.read()
+        except OSError:  # the other port's folder is gone (or no file): this one takes the name,
+            same = None  # and that port's python_call no longer reaches its shim
+        if same:
+            return module
+        if same is False:
+            raise ImportError(f"{path} differs from {module.__file__}, already loaded as {name}: build both ports with one mojo-anything")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
         spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[name]
+        raise
     return module
 
 
