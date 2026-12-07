@@ -189,7 +189,11 @@ edited shim; `bridge build` after updating mojo-anything writes the new one. gat
 `self-contained` check refuses a port whose Mojo code names `mojo_anything`, and its
 `self-contained-run` check runs the shim in a Python with only the standard library and the port
 folder on its path: it imports the shim and replays the recorded calls whose arguments are plain
-values, none of which may look for `mojo_anything` (an import tried and caught counts too). A path no recorded call takes is not run there: diff and the held-out inputs run
+values (of functions with no difference accepted by known-diffs). Each must do what was recorded
+(a plain result, or the exception's type), and none may look for `mojo_anything` (an import tried
+and caught counts too). This catches a port that leans on mojo-anything by accident or behaves
+otherwise without it on a recorded call; a port written to tell the two runs apart some other way
+is, like one that tells diff's worker from a caller, beyond what running it can show. A path no recorded call takes is not run there: diff and the held-out inputs run
 in a process that has mojo-anything loaded, so record the inputs that reach every path.
 
 ## Changing a signature
