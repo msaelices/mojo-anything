@@ -705,6 +705,28 @@ def test_a_list_of_lists_field_reads_as_a_read_only_view_all_the_way_down(nested
         g.cells.append([9])
     with pytest.raises(AttributeError):
         g.cells[0].append(9)  # an inner list is a view too: the instance would not see the change
+    import copy
+    import pickle
+
+    for twin in (copy.deepcopy(g.cells), pickle.loads(pickle.dumps(g.cells))):
+        twin[-1].append(6)  # a deep copy is the caller's own, to change
+        assert twin == [[0, 1, 2], [3, 4, 5, 6]] and type(twin) is list
+    shallow = copy.copy(g.cells)
+    shallow.append([7])  # the outer list is the caller's; its rows are still the instance's views
+    with pytest.raises(AttributeError):
+        shallow[0].append(9)  # in the original this would change the instance: here it fails loudly
+    assert g.cells == [[0, 1, 2], [3, 4, 5]]
+
+
+def test_a_list_the_port_changes_inside_another_argument_is_refused():
+    from mojo_anything import port_runtime as rt
+
+    row = [5]
+    with pytest.raises(rt.PortCannotTake, match="same list for row and in g"):
+        rt.distinct(([row], row), ["row"], ["g", "row"], "push_and_sum")
+    with pytest.raises(rt.PortCannotTake):
+        rt.distinct(([[[row]]], row), ["row"], ["g", "row"], "push_and_sum")
+    rt.distinct(([[5]], row), ["row"], ["g", "row"], "push_and_sum")  # an equal list is another list
 
 
 def test_a_list_of_lists_cannot_be_mut(tmp_path):
@@ -720,7 +742,8 @@ def test_a_list_of_lists_cannot_be_mut(tmp_path):
 def test_nested_list_types_parse_at_any_depth_and_only_over_scalars():
     assert str(mojo_types.parse("List[List[List[String]]]")) == "List[List[List[String]]]"
     assert mojo_types.from_shape(("list", ("list", "int"))) == "List[List[Int]]"
-    for text in ("List[List[PythonObject]]", "Optional[List[Int]]", "List[Optional[Int]]", "List[Tuple[Int, Int]]"):
+    assert mojo_types.from_shape(("list", ("list", ("list", ("list", "int"))))) == "PythonObject"  # deeper than record fills
+    for text in ("List[List[PythonObject]]", "Optional[List[Int]]", "List[Optional[Int]]", "List[Tuple[Int, Int]]", "List[List[List[List[Int]]]]"):
         with pytest.raises(mojo_types.UnsupportedType):
             mojo_types.parse(text)
 

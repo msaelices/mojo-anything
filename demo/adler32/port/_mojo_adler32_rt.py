@@ -32,7 +32,7 @@ from typing import Any
 # ---------------------------------------------------------------------------------------------
 
 SCALARS = {"Int": int, "Float64": float, "Bool": bool, "String": str}
-SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] (any depth) of those, and Tuple[T, ...] of the four or PythonObject"
+SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
 
 
@@ -67,11 +67,16 @@ def parse(text: str) -> MojoType:
     args = tuple(parse(part) for part in split_top_level(inner))
     if name in ("List", "Optional") and len(args) == 1 and args[0].name in SCALARS:
         return MojoType(name, args)
-    if name == "List" and len(args) == 1 and args[0].name == "List":
+    if name == "List" and len(args) == 1 and args[0].name == "List" and _depth(args[0]) < 3:
         return MojoType(name, args)
     if name == "Tuple" and args and all(a.name in SCALARS or a.name == "PythonObject" for a in args):
         return MojoType(name, args)
     raise UnsupportedType(f"bridge cannot convert {text!r}; it converts {SUPPORTED}")
+
+
+def _depth(t: MojoType) -> int:
+    """How many Lists deep: three at most, the depth record and fuzz fill with values."""
+    return 1 + _depth(t.args[0]) if t.name == "List" else 0
 
 
 def split_top_level(text: str, sep: str = ",") -> list[str]:
@@ -238,13 +243,22 @@ def exception_for(message: str) -> Exception:
 
 
 def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> None:
-    """Refuse the same object passed for a list the port changes and another parameter: the port
-    gets two copies, the original one object."""
+    """Refuse a list the port changes that is also another parameter, or inside one at any depth
+    (a row of a list of lists): the port gets copies, the original one object."""
     for name in mutated:
         i = names.index(name)
         for j, other in enumerate(values):
-            if j != i and other is values[i]:
-                raise PortCannotTake(f"{fn} gets the same list for {name} and {names[j]}; the port changes copies, so it cannot share the change")
+            if j != i and _holds(other, values[i], set()):
+                raise PortCannotTake(f"{fn} gets the same list for {name} and in {names[j]}; the port changes copies, so it cannot share the change")
+
+
+def _holds(value: Any, target: Any, seen: set[int]) -> bool:
+    if value is target:
+        return True
+    if isinstance(value, (list, tuple)) and id(value) not in seen:
+        seen.add(id(value))
+        return any(_holds(v, target, seen) for v in value)
+    return False
 
 
 def call(function, *args):
@@ -292,7 +306,18 @@ def frozen(value: Any) -> Any:
 
 class FrozenList(list):
     """A list field read through the shim: equal to the list, but a change raises (the port's
-    instance would not see it)."""
+    instance would not see it). A copy of it, or a pickle, is a plain list."""
+
+    def __copy__(self):
+        return list(self)
+
+    def __deepcopy__(self, memo):
+        import copy
+
+        return [copy.deepcopy(v, memo) for v in self]
+
+    def __reduce_ex__(self, protocol):
+        return (list, (list(self),))
 
     def _refuse(self, *args, **kwargs):
         raise AttributeError("a list read from a ported instance is a read-only copy: the instance would not see the change")

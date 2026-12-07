@@ -619,6 +619,34 @@ def test_a_row_of_a_field_returned_to_the_caller_is_refused(tmp_path):
         record(unit, tmp_path / "rec", functions=["Grid"], count=20)
 
 
+@pytest.mark.parametrize(("body", "why"), [
+    ("return [[0] * 2] * len(g)", "the same list twice inside its result"),
+    ("return sorted(g)", "also inside an argument"),
+    ("return g[0] if g else []", "also inside an argument"),
+])
+def test_a_result_sharing_a_row_is_refused(tmp_path, body, why):
+    unit = _unit(tmp_path, f"""\
+        def f(g: list[list[int]]) -> list:
+            {body}
+        """)
+    with pytest.raises(RecordFailed, match=why):
+        record(unit, tmp_path / "rec", count=20)
+
+
+def test_a_row_shared_by_two_fields_is_refused(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Board:
+            def __init__(self, n: int):
+                self.a = [[0] * 2 for _ in range(abs(n) % 3 + 1)]
+                self.b = [self.a[0]]
+
+            def width(self) -> int:
+                return len(self.a[0])
+        """)
+    with pytest.raises(RecordFailed, match="no row twice"):
+        record(unit, tmp_path / "rec", functions=["Board"], count=20)
+
+
 def test_state_kept_in_a_file_is_caught_by_the_call_on_a_rebuilt_instance(tmp_path):
     unit = _unit(tmp_path, """\
         from pathlib import Path

@@ -464,6 +464,9 @@ def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
             line["ok"] = encode_value(result)
         except UnencodableValue as e:
             return {"dropped": f"returned a value record cannot hold: {e}"}
+        shared = cw.shared_rows(result, [*args, *kwargs.values()])
+        if shared:
+            return {"dropped": shared}
     try:
         line["stdout"] = out.getvalue()
         line["args_after"] = [encode_value(a) for a in args]

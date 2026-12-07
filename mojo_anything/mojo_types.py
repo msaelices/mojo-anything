@@ -1,8 +1,8 @@
 """The Mojo types `bridge` converts at the boundary, and the code that converts them.
 
 A type is written as in Mojo: `Int`, `Float64`, `Bool`, `String`, `PythonObject`, `NoneType`
-(returns only), `List[T]` and `Optional[T]` with `T` one of the first four, `List[List[T]]` (at
-any depth) of those, and `Tuple[T, ...]`
+(returns only), `List[T]` and `Optional[T]` with `T` one of the first four, `List[List[T]]` and
+`List[List[List[T]]]` of those, and `Tuple[T, ...]`
 with `T` one of the first four or `PythonObject` (a result that is sometimes the caller's own
 value, an int or a float, comes back as it was).
 Anything else is refused with the list of what is supported.
@@ -47,7 +47,7 @@ def from_shape(shape: Any, *, is_return: bool = False) -> str:
             return f"List[{_SCALAR_OF_SHAPE[shape[1]]}]"
         if shape[0] == "list" and isinstance(shape[1], tuple) and shape[1][0] == "list":
             inner = from_shape(shape[1])
-            return f"List[{inner}]" if inner != "PythonObject" else inner
+            return f"List[{inner}]" if inner != "PythonObject" and inner.count("List[") < 3 else "PythonObject"
         if shape[0] == "tuple" and shape[1] and all(s in _SCALAR_OF_SHAPE for s in shape[1]):
             return "Tuple[" + ", ".join(_SCALAR_OF_SHAPE[s] for s in shape[1]) + "]"
         if shape[0] == "union":

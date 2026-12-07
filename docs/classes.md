@@ -119,7 +119,7 @@ several calls reach (a `pop` on a non-empty stack).
   `bytes`, and tuples and frozensets of these; not `bytearray`, not an instance, not a callable);
   a container field is exactly a `list`, `dict` or `set` (not a `defaultdict`, `Counter`, `deque`
   or a user type a `.copy()` could give) whose elements, keys and members are deeply immutable, or
-  a list of such lists, at any depth (a `List[List[T]]` field), with no row appearing twice: one
+  a list of such lists, up to three levels (a `List[List[T]]` field), with no row appearing twice: one
   object in the original would be two in the port. A class one recorded state breaks is refused,
   with the state. Each method also passes the rule
   record applies to a function (environment, clock, random, callbacks, mutable module state):
