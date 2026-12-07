@@ -245,3 +245,10 @@ def test_the_standalone_run_compares_each_call_with_the_recording(tmp_path, body
     case = Case.returned("f", [n], {}, recorded, args_after=[n], kwargs_after={})
     got = gate.loads_alone(port, gate.alone_calls([case]), timeout=60)
     assert (got is None) if refused is None else (refused in (got or "")), got
+
+
+def test_the_standalone_run_takes_a_port_folder_given_relative_to_the_working_directory(tmp_path, monkeypatch):
+    port = _alone_port(tmp_path, "def f(n):\n    return n\n")
+    monkeypatch.chdir(tmp_path)
+    case = Case.returned("f", [1], {}, 1, args_after=[1], kwargs_after={})
+    assert gate.loads_alone(Path("alone"), gate.alone_calls([case]), timeout=60) is None

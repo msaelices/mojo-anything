@@ -419,7 +419,8 @@ def loads_alone(port_dir: Path, cases: list[Case] | None = None, *, compare_mess
     calls = [[c.fn, [decode_value(a) for a in c.args], {k: decode_value(v) for k, v in c.kwargs.items()}] for c in cases]
     with tempfile.TemporaryDirectory(prefix="mojo-anything-alone-") as scratch:
         answer = Path(scratch) / "answer.json"
-        run = subprocess.run([sys.executable, "-I", "-S", "-c", _ALONE, str(port_dir), bridge.shim_name(spec["module"])],
+        # Absolute: the child starts in the port folder, where a relative path means another one.
+        run = subprocess.run([sys.executable, "-I", "-S", "-c", _ALONE, str(Path(port_dir).resolve()), bridge.shim_name(spec["module"])],
                              input=json.dumps({"calls": calls, "answer": str(answer)}).encode(), stdout=subprocess.DEVNULL,
                              stderr=subprocess.PIPE, cwd=port_dir, timeout=timeout)
         try:
@@ -670,7 +671,7 @@ def _test_env(port_dir: Path) -> dict[str, str]:
 
     # Only absolute inherited entries: an empty or relative one is the folder the tests run in.
     inherited = [e for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(e) and not holds_mojo_anything(e)]
-    return {**os.environ, "PYTHONPATH": os.pathsep.join([str(port_dir), *inherited])}
+    return {**os.environ, "PYTHONPATH": os.pathsep.join([str(Path(port_dir).resolve()), *inherited])}
 
 
 def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT) -> dict:
