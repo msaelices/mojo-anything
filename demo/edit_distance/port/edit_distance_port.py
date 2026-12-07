@@ -63,7 +63,7 @@ class EditDistance:
 
     @property
     def word1(self):
-        return _mojo_anything_rt.frozen(self._mojo_anything_obj._state()["word1"])
+        return _mojo_anything_rt.frozen(self._mojo_anything_obj._mojo_anything_get0())
 
     @word1.setter
     def word1(self, value):
@@ -74,7 +74,7 @@ class EditDistance:
 
     @property
     def word2(self):
-        return _mojo_anything_rt.frozen(self._mojo_anything_obj._state()["word2"])
+        return _mojo_anything_rt.frozen(self._mojo_anything_obj._mojo_anything_get1())
 
     @word2.setter
     def word2(self, value):
@@ -85,7 +85,7 @@ class EditDistance:
 
     @property
     def dp(self):
-        return _mojo_anything_rt.frozen(self._mojo_anything_obj._state()["dp"])
+        return _mojo_anything_rt.frozen(self._mojo_anything_obj._mojo_anything_get2(), 2)
 
     @dp.setter
     def dp(self, value):

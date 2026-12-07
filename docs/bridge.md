@@ -234,8 +234,9 @@ A class analyze judges portable becomes a **struct** in `port.mojo`, the agent's
 - A parameter or result typed with a struct of the unit is an instance (downcast in, `alloc` out).
 
 The bindings register each struct as a Python type with its constructor, each method (special
-ones under a plain name, so the type's own slots do not answer for them), `_state()` and
-`_from_state(state)`. The shim's class keeps the original's name and signatures, wraps the Mojo
-value, defines exactly the special methods the original defines (`__hash__ = None` after an
-`__eq__` without `__hash__`), and exposes each field as a property whose getter returns a
-read-only view (a tuple for a list) and whose setter rebuilds the instance from its state.
+ones under a plain name, so the type's own slots do not answer for them), one getter per field
+(`_mojo_anything_get<i>`, converting that field only), `_state()` and `_from_state(state)`. The
+shim's class keeps the original's name and signatures, wraps the Mojo value, defines exactly the
+special methods the original defines (`__hash__ = None` after an `__eq__` without `__hash__`),
+and exposes each field as a property whose getter returns a read-only view (of a list, a list
+that refuses changes, its rows too) and whose setter rebuilds the instance from its state.
