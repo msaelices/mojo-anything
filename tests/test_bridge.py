@@ -83,19 +83,102 @@ def test_a_python_exception_keeps_its_class_only_through_python_call(ported):
         port.anything(None)
 
 
+class _BadStr(ValueError):
+    def __str__(self):
+        raise RuntimeError("no text")
+
+
+class _Raising:
+    """A table whose lookup raises the exception it was given."""
+
+    def __init__(self, exception):
+        self.exception = exception
+
+    def __getitem__(self, key):
+        raise self.exception
+
+
+@pytest.mark.parametrize("exception", [ValueError("lone \ud800 surrogate"), _BadStr("x"), ValueError("a\0b")],
+                         ids=["surrogate", "str-raises", "nul"])
+def test_an_exception_mojo_cannot_read_still_reaches_the_caller_as_itself(ported, exception):
+    """Mojo aborts on the first two and cuts the third at the NUL (#89): python_call hands Mojo a
+    text it reads whole, and the shim raises the original."""
+    _, _, port, _ = ported
+    with pytest.raises(type(exception)) as raised:
+        port.lookup(_Raising(exception), 0)
+    assert raised.value is exception
+    with pytest.raises(PortError):  # not an Exception: not kept, and no abort either
+        port.lookup(_Raising(KeyboardInterrupt("\ud800")), 0)
+
+
+class _ReadOnce(ValueError):
+    """A text that reads once: Mojo must not read it a second time."""
+
+    def __str__(self):
+        self.reads = getattr(self, "reads", 0) + 1
+        if self.reads > 1:
+            raise RuntimeError("read twice")
+        return "once"
+
+
+def test_an_exception_text_is_read_once(ported):
+    _, _, port, _ = ported
+    exception = _ReadOnce()
+    with pytest.raises(_ReadOnce) as raised:
+        port.lookup(_Raising(exception), 0)
+    assert raised.value is exception
+
+
+def test_two_unreadable_exceptions_are_not_taken_for_each_other():
+    from mojo_anything import bridge_runtime as rt
+
+    def unreadable():
+        raise _BadStr("x")
+
+    def port_lets_the_first_through():
+        try:
+            rt.python_call(unreadable)
+        except Exception as first:
+            try:
+                rt.python_call(unreadable)
+            except Exception:
+                pass
+            raise Exception(str(first)) from None
+
+    with pytest.raises(PortError):  # the second one is kept; the first one's text is its own
+        rt.call(port_lets_the_first_through)
+
+    def port_handles_one_then_lets_an_interrupt_through():
+        try:
+            rt.python_call(int, "zz")
+        except Exception as handled:
+            text = str(handled)
+
+        def interrupt():
+            raise KeyboardInterrupt(text)  # same text as the handled one
+
+        try:
+            rt.python_call(interrupt)
+        except Exception as e:
+            raise Exception(str(e)) from None
+
+    with pytest.raises(PortError):
+        rt.call(port_handles_one_then_lets_an_interrupt_through)
+
+
 def test_a_kept_exception_is_raised_only_for_the_same_error():
     from mojo_anything import bridge_runtime as rt
 
     def port_lets_it_through():
         try:
             rt.python_call(int, "zz")
-        except ValueError as e:
+        except Exception as e:  # what the port sees: a PythonError with the text
             raise Exception(str(e)) from None  # what the extension raises: the Mojo error's text
 
     def port_handles_it_then_fails():
         try:
             rt.python_call(int, "zz")
-        except ValueError:
+        except Exception:
             pass
         raise Exception("KeyError: k")
 
@@ -111,7 +194,7 @@ def test_a_kept_exception_is_raised_only_for_the_same_error():
     def port_lets_a_chained_one_through():
         try:
             rt.python_call(chained)
-        except ValueError as e:
+        except Exception as e:
             raise Exception(str(e)) from None
 
     with pytest.raises(ValueError, match="invalid literal"):

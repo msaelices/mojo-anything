@@ -98,7 +98,7 @@ def call(function, *args):
         return function(*args)
     except Exception as e:  # noqa: BLE001
         kept = getattr(_raised, "exception", None)
-        if kept is None or str(kept) != str(e):
+        if kept is None or _raised.text != str(e):
             raise exception_for(str(e)) from None
     finally:
         _raised.exception = None  # one the port caught and handled is not kept past the call

@@ -150,10 +150,17 @@ its name as above. An operator on `PythonObject` values (`a * b`) is kept when w
 `Float64(py=x)` has no Python call that fails the same way (`float("abc")` raises `ValueError`
 where `Float64(py="abc")` gives a `TypeError`'s text), so it is not kept.
 
+What the port receives from `python_call` is a `PythonError` carrying the exception's text, read
+once. Mojo cannot read every text: it aborts the process when `str()` raises or gives a text that
+is not valid UTF-8 (a lone surrogate), and a NUL cuts the text on its way back to Python. For such
+an exception the `PythonError` carries a stand-in text, unique to it, and the shim still raises the
+original. Without `python_call`, such an exception from a `PythonObject` operation aborts the
+process (a fix that keeps the exception in Mojo's `Error` is proposed in
+[modular/modular#7924](https://github.com/modular/modular/issues/7924)).
+
 The shim still raises `PortError` when the exception is a `BaseException` other than an
-`Exception` (`KeyboardInterrupt`, `SystemExit`), when `python_call` ran on another thread, when the
-port called back into a shim between the failure and its own error, or when the text holds a NUL
-(Mojo's error ends there).
+`Exception` (`KeyboardInterrupt`, `SystemExit`), when `python_call` ran on another thread, or when
+the port called back into a shim between the failure and its own error.
 
 Each `Python.import_module` the port makes for this is a call into Python that gate requires
 declared (`python-calls.jsonl`), and the declaration covers every `Python.import_module` in the
