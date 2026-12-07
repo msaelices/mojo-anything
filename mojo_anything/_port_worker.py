@@ -36,7 +36,6 @@ import traceback
 from pathlib import Path
 
 from mojo_anything import isolate
-from mojo_anything.bridge_runtime import PortCannotTake, PortError
 from mojo_anything.cases import SELF, Obj, UnencodableValue, decode_value, encode_value, exception_type_name
 
 CODE_SUFFIXES = (".py", ".pyc", ".pyw", *importlib.machinery.EXTENSION_SUFFIXES)
@@ -110,6 +109,19 @@ def install_guard(module: str, unit_file: str, allowed: list[str], hidden: list[
     sys.addaudithook(hook)
 
 
+def _refused(shim) -> tuple[type, type]:
+    """The port runtime's two refusals, `PortCannotTake` and `PortError`: the shim's own copy."""
+    rt = runtime_of(shim)
+    return rt.PortCannotTake, rt.PortError
+
+
+def runtime_of(shim):
+    """The runtime the shim runs on: its copy in the port folder (a bare shim, in tests, has none)."""
+    from mojo_anything import port_runtime
+
+    return getattr(shim, "_mojo_anything_rt", port_runtime)
+
+
 def load_shim(shim: str, name: str):
     spec = importlib.util.spec_from_file_location(name, shim)
     module = importlib.util.module_from_spec(spec)
@@ -160,7 +172,9 @@ class PythonTime:
     Python frame and are not seen, and the monitoring's own cost counts: an estimate."""
 
     tool: int | None = None
-    entry = None  # bridge_runtime.call's code
+    entry = None  # the port runtime's `call` (bound once the shim is loaded)
+    kept = None  # its `python_call`
+    runtime_file = None
     depth = 0
     started = 0
     total = 0
@@ -169,8 +183,6 @@ class PythonTime:
     def setup(cls) -> None:
         import time
 
-        from mojo_anything import bridge_runtime
-
         m = getattr(sys, "monitoring", None)
         if m is None:
             return
@@ -178,9 +190,7 @@ class PythonTime:
             m.use_tool_id(m.PROFILER_ID, "mojo-anything bench")
         except ValueError:
             return
-        cls.entry = bridge_runtime.call.__code__
-        harness = os.path.dirname(bridge_runtime.__file__) + os.sep
-        kept = bridge_runtime.python_call.__code__  # the port's Python code, run through the harness
+        harness = os.path.dirname(os.path.abspath(__file__)) + os.sep
 
         def start(code, offset):
             if cls.depth:
@@ -189,7 +199,8 @@ class PythonTime:
             caller = sys._getframe(1).f_back
             # The harness's own helpers, which the generated bindings call, are not the port's;
             # python_call is, with all it calls (a builtin like operator.getitem included).
-            if caller is not None and caller.f_code is cls.entry and (code is kept or not code.co_filename.startswith(harness)):
+            if (caller is not None and caller.f_code is cls.entry
+                    and (code is cls.kept or not (code.co_filename == cls.runtime_file or code.co_filename.startswith(harness)))):
                 cls.depth, cls.started = 1, time.perf_counter_ns()
 
         def stop(code, offset, value):
@@ -203,6 +214,11 @@ class PythonTime:
                                 (events.PY_YIELD, stop), (events.PY_UNWIND, stop)):
             m.register_callback(m.PROFILER_ID, event, callback)
         cls.tool = m.PROFILER_ID
+
+    @classmethod
+    def bind(cls, runtime) -> None:
+        """The port's runtime, once its shim is loaded: the copy in the port folder."""
+        cls.entry, cls.kept, cls.runtime_file = runtime.call.__code__, runtime.python_call.__code__, runtime.call.__code__.co_filename
 
     @classmethod
     def share(cls, fn, cases: list, loops: int, fresh: bool) -> float | None:
@@ -230,6 +246,7 @@ class ShimClasses:
     as `_classes_worker.Classes` does for the original (docs/classes.md)."""
 
     def __init__(self, shim):
+        self.refused = _refused(shim)
         self.by_name = {name: cls for name, cls in vars(shim).items()
                         if isinstance(cls, type) and "_mojo_anything_obj" in getattr(cls, "__slots__", ())}
         self.by_qualname = {f"{cls.__module__}.{cls.__qualname__}": cls for cls in self.by_name.values()}
@@ -261,7 +278,7 @@ class ShimClasses:
         if isinstance(value, Obj):
             cls = self.by_qualname.get(value.qualname)
             if cls is None:
-                raise PortCannotTake(f"an instance of {value.qualname}, which the port does not have")
+                raise self.refused[0](f"an instance of {value.qualname}, which the port does not have")
             return cls._from_state(value.state())
         if isinstance(value, list):
             return [self.from_value(v) for v in value]
@@ -288,7 +305,7 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_en
                 obj = held["obj"]
             else:
                 obj = classes.by_name[cls_name]._from_state({k: decode_value(v) for k, v in (self_enc or {}).items()})
-    except (PortCannotTake, PortError) as e:
+    except classes.refused as e:
         return {"seq": seq, "err": {"type": exception_type_name(e), "message": str(e)}, "refused": type(e).__name__,
                 "stdout": "", "args_after": list(args_enc), "kwargs_after": dict(kwargs_enc)}
     if cls_name and method == "__init__":
@@ -312,7 +329,7 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_en
             built, result = result, None
     except BaseException as e:  # noqa: BLE001 - every exception is behavior to compare
         line["err"] = {"type": exception_type_name(e), "message": str(e)}
-        if isinstance(e, (PortCannotTake, PortError)):
+        if isinstance(e, classes.refused):
             line["refused"] = type(e).__name__
     else:
         try:
@@ -407,6 +424,8 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
                 if refused:
                     raise RuntimeError(refused)
                 loaded = load_shim(shim, shim_module)
+                if bench:
+                    PythonTime.bind(runtime_of(loaded))
                 answer = ("ok", None)
             elif request[0] == "bench" and loaded is not None:
                 from mojo_anything import _timing

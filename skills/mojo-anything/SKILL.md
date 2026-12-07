@@ -122,7 +122,7 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
   `Bool`, `String`, `List[T]`, `Optional[T]`, `Tuple[...]`), then `build` (which refreshes the
   bindings). A `PythonObject` is a value handled through Python: keep it only where no Mojo type
   fits. A Python exception raised there loses its class unless the call goes through
-  `python_call` (docs/bridge.md, Raising Python exceptions).
+  `python_call`, from the port's own runtime (docs/bridge.md, Raising Python exceptions).
 - Read [languages/python.md](languages/python.md), next to this file: the differences that
   make recorded cases fail, each with Python and Mojo examples checked on Mojo 1.2.
 - Read the note of every `risk` analyze listed. The silent ones: `Int` is 64 bits and wraps;
@@ -195,7 +195,7 @@ Python declared, no recorded answer pasted in, the original never named. Each fa
 with a fix: apply it to the port. On a pass gate writes `recordings/<unit>/gate.json`: commit it
 with the recording and the port, and never edit or delete it.
 
-Commit `ports/<unit>/` (port, tests, `bridge.json`, `build.json`, bindings, shim,
+Commit `ports/<unit>/` (port, tests, `bridge.json`, `build.json`, bindings, shim, runtime,
 `python-calls.jsonl`), `recordings/<unit>/` and the inputs file. Do not commit the built
 extension (`*.so`), `.mojo-anything.lock` or `__pycache__/`: add them to `.gitignore`.
 
@@ -225,7 +225,8 @@ Tell the user, plainly:
 - the calls into Python the port makes, and the packages it needs;
 - bench's numbers per function (and, after step 8, each kept change with its numbers);
 - how Python code now uses the port: import the shim, `ports/<unit>/<module>_port.py`, instead
-  of the original (which stays the source of truth until the user swaps it). The built
+  of the original; the port folder is all it needs, not mojo-anything (docs/bridge.md, What a
+  port ships) (which stays the source of truth until the user swaps it). The built
   extension is not committed: after a clone, `bridge build` makes it again.
 
 One unit at a time: finish (or stop) this one before analyzing the next.

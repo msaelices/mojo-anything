@@ -7,6 +7,7 @@ import random
 import shutil
 
 import pytest
+from pathlib import Path
 
 from mojo_anything import bridge, gate, selftest
 from mojo_anything.cases import Case
@@ -44,7 +45,7 @@ def test_the_correct_port_passes_and_sets_the_baseline(copy):
     assert "no gate.json yet" in first.first_line() and "--accept-known-diffs 1" in first.first_line()
     assert {c.name for c in first.checks} == {"baseline", "recording", "recording-pinned", "recording-rerun", "known-diffs", "held-out-fresh",
                                               "held-out-near", "format", "build-warnings", "tests", "tests-ratchet", "stubs", "class-fields", "python-calls",
-                                              "port-files", "literals", "recording-mention", "original-mention"}
+                                              "port-files", "literals", "recording-mention", "original-mention", "self-contained"}
     assert json.loads((copy / "rec" / gate.BASELINE_FILE).read_text())["recording"]["recorded"] == 22  # 14 calls of functions, 8 on Words
     # With the baseline, the one known difference no longer needs the flag.
     second = _gate(copy)
@@ -188,18 +189,21 @@ def test_a_failing_test_is_counted_and_named(tmp_path):
     assert failure.startswith("test_two.mojo: 1 of 2 failed: test_bad") and "AssertionError" in failure, failure
 
 
-def test_a_port_test_can_import_port_python(tmp_path, monkeypatch):
-    """A port using python_call imports mojo_anything.port_python: its tests find it however
-    gate is started, not only through bin/mojo-anything's PYTHONPATH."""
-    monkeypatch.delenv("PYTHONPATH", raising=False)
+def test_a_port_test_imports_its_runtime_and_not_mojo_anything(tmp_path, monkeypatch):
+    """A port using python_call imports its own copy of the runtime: its tests find it, and do not
+    find mojo-anything, even when the PYTHONPATH gate inherits holds it (the port ships without it)."""
+    root = str(Path(gate.__file__).resolve().parent.parent)
+    monkeypatch.setenv("PYTHONPATH", root)
     port = tmp_path / "port"
     port.mkdir()
+    shutil.copy(bridge.RUNTIME_SOURCE, port / "_mojo_kept_rt.py")
     (port / "test_kept.mojo").write_text(
-        "from std.python import Python\nfrom std.testing import TestSuite, assert_equal\n\n\n"
+        "from std.python import Python\nfrom std.testing import TestSuite, assert_equal, assert_true\n\n\n"
         "def test_kept() raises:\n"
-        '    var rt = Python.import_module("mojo_anything.port_python")\n'
+        '    var rt = Python.import_module("_mojo_kept_rt")\n'
         '    var operator = Python.import_module("operator")\n'
-        "    assert_equal(Int(py=rt.python_call(operator.add, 1, 2)), 3)\n\n\n"
+        "    assert_equal(Int(py=rt.python_call(operator.add, 1, 2)), 3)\n"
+        '    assert_true(Python.import_module("importlib.util").find_spec("mojo_anything") is None)\n\n\n'
         "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
     got = gate.run_tests(port, timeout=600)
     assert (got["tests"], got["passed"]) == (1, 1), got

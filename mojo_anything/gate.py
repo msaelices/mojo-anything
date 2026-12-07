@@ -26,6 +26,8 @@ Every check below must pass; a check that cannot run fails. Each failure says wh
 - `literals`: the port does not spell recorded results the original never spells.
 - `recording-mention`: the port does not mention the recording's files.
 - `original-mention`: the port does not import or name the original.
+- `self-contained`: the port runs without mojo-anything: its Mojo code does not name it, and its
+  shim imports with nothing but the port folder and Python's standard library.
 
 On a pass, the baseline (`gate.json`, next to the recording: commit it) is updated: test and
 assertion counts and the number of known differences only ever ratchet, and the recording is
@@ -128,7 +130,8 @@ def _read(path: Path) -> str:
 def generated_files(port_dir: Path) -> set[str]:
     spec = json.loads((port_dir / bridge.BRIDGE_FILE).read_text("utf-8"))
     ext = bridge.ext_name(spec["module"])
-    return {f"{ext}.mojo", f"{ext}.so", f"{bridge.shim_name(spec['module'])}.py", bridge.BRIDGE_FILE, bridge.BUILD_FILE, LOCK_FILE}
+    return {f"{ext}.mojo", f"{ext}.so", f"{bridge.shim_name(spec['module'])}.py", f"{bridge.runtime_name(spec['module'])}.py",
+            bridge.BRIDGE_FILE, bridge.BUILD_FILE, LOCK_FILE}
 
 
 def own_mojo_files(port_dir: Path) -> list[Path]:
@@ -301,6 +304,34 @@ def mentions(port_dir: Path, words: list[str], patterns: list[re.Pattern]) -> li
             if any(r.search(line) for r in regexes):
                 out.append(f"{path.relative_to(port_dir)}:{number}: {line.strip()[:80]}")
     return out
+
+
+# Imports the shim with only the standard library and the port folder on the path (no site
+# packages, no PYTHONPATH), then says which mojo_anything modules got loaded: none, for a port that
+# ships as its folder.
+_ALONE = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+__import__(sys.argv[2])
+print(json.dumps(sorted(m for m in sys.modules if m == "mojo_anything" or m.startswith("mojo_anything."))))
+"""
+
+
+def loads_alone(port_dir: Path, timeout: float = 120) -> str | None:
+    """Why the port's shim does not import on its own, or None."""
+    spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    run = subprocess.run([sys.executable, "-I", "-S", "-c", _ALONE, str(port_dir), bridge.shim_name(spec["module"])],
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd=port_dir, env=env)
+    if run.returncode != 0:
+        lines = run.stderr.strip().splitlines()
+        return f"its shim does not import with only the port folder and the standard library: {lines[-1] if lines else run.returncode}"
+    loaded = json.loads(run.stdout.strip().splitlines()[-1])
+    return f"importing its shim loads {', '.join(loaded)}" if loaded else None
+
+
+def spec_module(port_dir: Path) -> str:
+    return json.loads(_read(port_dir / bridge.BRIDGE_FILE))["module"]
 
 
 def other_files(port_dir: Path) -> list[str]:
@@ -508,13 +539,17 @@ PASSED = re.compile(r"^\s*PASS\s*\[[^\]]*\]\s*(\w+)\s*$", re.M | re.I)  # "PASS"
 FAILED = re.compile(r"^\s*FAIL\s*\[[^\]]*\]\s*(\w+)\s*$", re.M | re.I)
 
 
-def _test_env() -> dict[str, str]:
-    """The environment for a port's own tests: mojo_anything importable, as from the shim, so a port
-    using port_python.python_call runs the same in its tests (docs/bridge.md)."""
-    root = str(Path(__file__).resolve().parent.parent)
-    # Only absolute inherited entries, as bin/mojo-anything: an empty or relative one is the port folder.
-    inherited = [e for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(e)]
-    return {**os.environ, "PYTHONPATH": os.pathsep.join([root, *inherited])}
+def _test_env(port_dir: Path) -> dict[str, str]:
+    """The environment for a port's own tests: the port folder importable, so a port importing its
+    runtime (`_mojo_<module>_rt`, for python_call) runs the same in its tests as from its shim; and
+    mojo-anything not importable, so a test cannot lean on it (the port ships without it)."""
+
+    def holds_mojo_anything(entry: str) -> bool:
+        return (Path(entry) / "mojo_anything" / "__init__.py").is_file()
+
+    # Only absolute inherited entries: an empty or relative one is the folder the tests run in.
+    inherited = [e for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(e) and not holds_mojo_anything(e)]
+    return {**os.environ, "PYTHONPATH": os.pathsep.join([str(port_dir), *inherited])}
 
 
 def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT) -> dict:
@@ -542,7 +577,7 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
             runnable.write_text("from std.testing import TestSuite\n" + body + GATE_MAIN.format(nonce=nonce))
             try:
                 run = subprocess.run([mojo, "run", *bridge.FP_MODE, "-I", str(copy_dir), str(runnable)], capture_output=True, text=True,
-                                     stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir, env=_test_env())
+                                     stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir, env=_test_env(copy_dir))
             except subprocess.TimeoutExpired:
                 total["failures"].append(f"{path.name}: took longer than {timeout}s")
                 continue
@@ -903,6 +938,15 @@ def gate(
     names = [unit_file.name, str(unit_file)] if unit_file is not None else []
     seen = mentions(port_dir, names, patterns)
     result.checks.append(Check("original-mention", not seen, "; ".join(seen[:5]), "the port must not import, read or run the original"))
+
+    # self-contained: the port ships as its folder, without mojo-anything.
+    def self_contained() -> Check:
+        seen = mentions(port_dir, ["mojo_anything"], [])
+        alone = loads_alone(port_dir)
+        return Check("self-contained", not seen and alone is None, "; ".join([*seen[:5], *([alone] if alone else [])]),
+                     f"the port runs without mojo-anything: import its runtime, `{bridge.runtime_name(spec_module(port_dir))}`, "
+                     f"never `mojo_anything`; then `bridge build {port_dir}`")
+    _add(result, _checked(result, "self-contained", "run the shim on its own and see why it fails", self_contained))
 
     if result.passed and update_baseline and counts is not None:
         new = {"tests": max(counts["tests"], baseline.get("tests", 0)), "assertions": max(counts["assertions"], baseline.get("assertions", 0)),

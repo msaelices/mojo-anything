@@ -4,8 +4,26 @@ Do not edit: run `mojo-anything bridge refresh <dir>` after changing port.mojo.
 `bridge check` refuses a folder whose shim differs from what bridge generates.
 """
 
-import mojo_anything.bridge_runtime as _mojo_anything_rt
 
+def _mojo_anything_runtime():
+    """The runtime next to this file (bridge copies it into the port), registered under its
+    own name, so the port's Mojo code imports this same module for python_call."""
+    import importlib.util
+    import os
+    import sys
+
+    name = "_mojo_levenshtein_distance_rt"
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+    module = sys.modules.get(name)
+    if module is None or getattr(module, "__file__", None) != path:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+_mojo_anything_rt = _mojo_anything_runtime()
 _mojo_anything_ext = _mojo_anything_rt.load_extension(__file__, "_mojo_levenshtein_distance.so")
 
 

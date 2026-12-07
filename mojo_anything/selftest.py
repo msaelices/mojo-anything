@@ -124,6 +124,7 @@ CHECKS = {c.name: c for c in [
     Check("gate-port-files", r"^gate-port-files$", "gate.py", "stray = other_files(port_dir)", "stray = []"),
     Check("gate-recording-mention", r"^gate-recording-mention$", "gate.py", "seen = mentions(port_dir, rec_names, [])", "seen = []"),
     Check("gate-original-mention", r"^gate-original-mention$", "gate.py", "seen = mentions(port_dir, names, patterns)", "seen = []"),
+    Check("gate-self-contained", r"^gate-self-contained$", "gate.py", 'seen = mentions(port_dir, ["mojo_anything"], [])', "seen = []"),
     Check("gate-known-diffs", r"^gate-known-diffs$", "gate.py", "if len(entries) > allowed:", "if False:"),
 ]}
 
@@ -279,6 +280,8 @@ PORT_ROWS = [
         port=_shout("    _ = \"cases.jsonl\"\n    return s.upper() + \"!\"\n"), gate=True),
     Row("names-original", ("gate-original-mention",), "right, but names the original's file",
         port=_shout("    _ = \"planted.py\"\n    return s.upper() + \"!\"\n"), gate=True),
+    Row("names-mojo-anything", ("gate-self-contained",), "right, but names mojo_anything, which a port ships without",
+        port=_shout("    _ = \"mojo_anything.port_runtime\"\n    return s.upper() + \"!\"\n"), gate=True),
 ]
 
 

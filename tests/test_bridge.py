@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import pytest
 
 from mojo_anything import bridge, mojo_types
 from mojo_anything.bridge import BridgeFailed
-from mojo_anything.bridge_runtime import PortCannotTake, PortError, exception_for
+from mojo_anything.port_runtime import PortError, exception_for
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BRIDGEKIT = FIXTURES / "bridgekit" / "bridgekit.py"
@@ -79,7 +80,7 @@ def test_a_python_exception_keeps_its_class_only_through_python_call(ported):
     with pytest.raises(KeyError) as kept:
         port.lookup({"a": 1}, "b")
     assert kept.value.args == ("b",)
-    with pytest.raises(PortError, match="unsupported operand"):  # x * 2 straight on a PythonObject
+    with pytest.raises(port._mojo_anything_rt.PortError, match="unsupported operand"):  # x * 2 straight on a PythonObject
         port.anything(None)
 
 
@@ -107,7 +108,7 @@ def test_an_exception_mojo_cannot_read_still_reaches_the_caller_as_itself(ported
     with pytest.raises(type(exception)) as raised:
         port.lookup(_Raising(exception), 0)
     assert raised.value is exception
-    with pytest.raises(PortError):  # not an Exception: not kept, and no abort either
+    with pytest.raises(port._mojo_anything_rt.PortError):  # not an Exception: not kept, and no abort either
         port.lookup(_Raising(KeyboardInterrupt("\ud800")), 0)
 
 
@@ -129,8 +130,36 @@ def test_an_exception_text_is_read_once(ported):
     assert raised.value is exception
 
 
+_ALONE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import bridgekit_port as port
+assert port.divide(1, 4) == 0.25, port.divide(1, 4)
+try:
+    port.lookup({"a": 1}, "b")
+except KeyError as e:
+    assert e.args == ("b",), e.args
+else:
+    raise AssertionError("no KeyError")
+assert not [m for m in sys.modules if m.startswith("mojo_anything")]
+print("alone")
+"""
+
+
+def test_a_port_folder_copied_anywhere_runs_without_mojo_anything(ported, tmp_path):
+    """The port ships as its folder: copied out of the repository, with only Python's standard
+    library (no site packages, no PYTHONPATH), its shim imports, a call returns and a kept
+    exception keeps its class."""
+    out, _, _, _ = ported
+    copy = tmp_path / "shipped"
+    shutil.copytree(out, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    run = subprocess.run([sys.executable, "-I", "-S", "-c", _ALONE, str(copy)], capture_output=True, text=True, cwd=tmp_path, env=env, timeout=120)
+    assert run.returncode == 0 and run.stdout.strip() == "alone", run.stdout + run.stderr
+
+
 def test_two_unreadable_exceptions_are_not_taken_for_each_other():
-    from mojo_anything import bridge_runtime as rt
+    from mojo_anything import port_runtime as rt
 
     def unreadable():
         raise _BadStr("x")
@@ -167,7 +196,7 @@ def test_two_unreadable_exceptions_are_not_taken_for_each_other():
 
 
 def test_a_kept_exception_is_raised_only_for_the_same_error():
-    from mojo_anything import bridge_runtime as rt
+    from mojo_anything import port_runtime as rt
 
     def port_lets_it_through():
         try:
@@ -232,7 +261,7 @@ def test_changes_before_an_error_reach_the_caller_as_in_the_original(ported):
 def test_the_same_list_for_two_parameters_is_refused(ported):
     _, _, port, _ = ported
     xs = [0]
-    with pytest.raises(PortCannotTake, match="same list for xs and ys"):
+    with pytest.raises(port._mojo_anything_rt.PortCannotTake, match="same list for xs and ys"):
         port.twice(xs, xs)
     ys = [0]
     port.twice(xs, ys)
@@ -262,7 +291,7 @@ def test_a_mutated_argument_reaches_the_callers_object(ported):
 def test_values_the_ports_types_cannot_hold_are_refused_not_converted(ported, fn, args, why):
     _, _, port, _ = ported
     kwargs = {"sep": 1} if fn == "describe" else {}
-    with pytest.raises(PortCannotTake, match=why):
+    with pytest.raises(port._mojo_anything_rt.PortCannotTake, match=why):
         getattr(port, fn)(*args, **kwargs)
 
 
@@ -406,7 +435,7 @@ def test_refresh_follows_a_signature_changed_in_the_port(tmp_path):
     bridge.build(out)
     shim = load(out / "textkit_port.py", "textkit_port_refreshed")
     assert shim.divide(1.5, 2) == 0.75
-    with pytest.raises(PortError):  # a Python exception the port called back into loses its type
+    with pytest.raises(shim._mojo_anything_rt.PortError):  # a Python exception the port called back into loses its type
         shim.divide(1, 0)
 
 
