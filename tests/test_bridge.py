@@ -738,6 +738,21 @@ def test_a_field_read_converts_that_field_only(nested):
     assert g._mojo_anything_obj._mojo_anything_get0() == g._state()["cells"] == g.cells
 
 
+def test_each_field_reads_its_own_value_through_its_getter(tmp_path):
+    """Three fields of two types, read after a method and after a setter: each getter is its field's."""
+    shutil.copytree(ROOT / "demo" / "edit_distance" / "port", tmp_path / "port",
+                    ignore=shutil.ignore_patterns("*.so", "__pycache__", ".mojo-anything.lock"))
+    bridge.build(tmp_path / "port")
+    port = _load(tmp_path / "port" / "edit_distance_port.py")
+    e = port.EditDistance()
+    e.min_dist_bottom_up("ab", "b")
+    for _ in range(2):
+        state = e._state()
+        assert [e.word1, e.word2, e.dp] == [state["word1"], state["word2"], state["dp"]]
+        e.word2 = "xyz"  # a setter rebuilds the instance; the getters read the new one
+    assert (e.word1, e.word2, e.dp) == ("ab", "xyz", [[0, 1], [1, 1], [2, 1]])
+
+
 def test_frozen_knows_how_deep_the_lists_go():
     from mojo_anything import port_runtime as rt
 
