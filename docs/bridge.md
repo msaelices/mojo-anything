@@ -62,6 +62,7 @@ with `--fn` that cannot be bridged makes `new` fail.
 | `float` | `Float64` | a `float` (not an `int`) |
 | `bool`, `str` | `Bool`, `String` | exactly that type |
 | `list[T]` | `List[T]` | a `list` whose items are exactly `T` |
+| `list[list[T]]` (any depth) | `List[List[T]]` | a `list` of `list`s, down to items exactly `T` |
 | `tuple[T, U]` | `Tuple[T, U]` | a `tuple` of that length and those types |
 | `T \| None` | `Optional[T]` | `None` or `T` |
 | `None` (return) | no return type | |
@@ -81,6 +82,8 @@ raises: changes made before an exception reach the caller, as in the original. T
 copy, so the same list passed for two parameters is refused (`PortCannotTake`): the original would
 see both changes in one object. `refresh` warns when a list the original changes is not `mut` in
 the port, and when a default cannot fit the port's type (every call omitting it would be refused).
+A list of lists cannot be `mut`: writing it back would put new inner lists in the caller's list,
+where the original changes the caller's own; declare such a parameter `PythonObject`.
 
 A `str` with lone surrogates cannot become a Mojo `String` and is refused too.
 
@@ -211,7 +214,7 @@ take a different number of parameters, or use a type it cannot convert.
 - Mojo's `print` writes to file descriptor 1, not Python's `sys.stdout`; `diff` (#8) has to capture
   it there.
 - No `*args` or `**kwargs` (refused, as in `record`). Classes: see below (#64).
-- Nested containers (`list[list[int]]`) and dicts stay `PythonObject`.
+- Dicts, sets, and lists holding tuples or optionals stay `PythonObject`.
 
 ## Classes (#64, [classes.md](classes.md))
 

@@ -160,10 +160,10 @@ selftest row plants a port that returns a copy.
   folder whose bindings differ from what bridge generates, and gate runs it.
 - In the shim: a Python class with the original's name, `__module__`, `__qualname__` and
   signatures, wrapping the Mojo value; each field a property that reads it (an immutable value, or
-  a read-only view of a container: a `tuple` for a list, `frozenset`, `MappingProxyType`, so a
-  caller's `obj.items.append(x)` fails loudly instead of changing a copy) and writes it; exactly
-  the special methods the original defines; and a `__dict__`, so callers can still add attributes
-  of their own (the methods never read them: analyze checked that).
+  a read-only view of a container, inner lists included: a `tuple` for a list, `frozenset`,
+  `MappingProxyType`, so a caller's `obj.items.append(x)` fails loudly instead of changing a copy)
+  and writes it; exactly the special methods the original defines; and a `__dict__`, so callers
+  can still add attributes of their own (the methods never read them: analyze checked that).
 
 ## Ownership and copies
 

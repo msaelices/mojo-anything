@@ -1,7 +1,8 @@
 """The Mojo types `bridge` converts at the boundary, and the code that converts them.
 
 A type is written as in Mojo: `Int`, `Float64`, `Bool`, `String`, `PythonObject`, `NoneType`
-(returns only), `List[T]` and `Optional[T]` with `T` one of the first four, and `Tuple[T, ...]`
+(returns only), `List[T]` and `Optional[T]` with `T` one of the first four, `List[List[T]]` (at
+any depth) of those, and `Tuple[T, ...]`
 with `T` one of the first four or `PythonObject` (a result that is sometimes the caller's own
 value, an int or a float, comes back as it was).
 Anything else is refused with the list of what is supported.
@@ -44,6 +45,9 @@ def from_shape(shape: Any, *, is_return: bool = False) -> str:
     if isinstance(shape, tuple):
         if shape[0] == "list" and shape[1] in _SCALAR_OF_SHAPE:
             return f"List[{_SCALAR_OF_SHAPE[shape[1]]}]"
+        if shape[0] == "list" and isinstance(shape[1], tuple) and shape[1][0] == "list":
+            inner = from_shape(shape[1])
+            return f"List[{inner}]" if inner != "PythonObject" else inner
         if shape[0] == "tuple" and shape[1] and all(s in _SCALAR_OF_SHAPE for s in shape[1]):
             return "Tuple[" + ", ".join(_SCALAR_OF_SHAPE[s] for s in shape[1]) + "]"
         if shape[0] == "union":
@@ -82,8 +86,13 @@ def to_python(t: MojoType, expr: str) -> str:
 
 def helpers(types: set[MojoType]) -> str:
     """Mojo helper functions the conversions of `types` need."""
-    out = []
-    for t in sorted(types, key=str):
+    out, every, todo = [], set(), list(types)
+    while todo:  # a List[List[Int]] needs the helpers of List[Int] too
+        t = todo.pop()
+        if t not in every:
+            every.add(t)
+            todo += [a for a in t.args if a.args]
+    for t in sorted(every, key=str):
         if t.name == "List":
             item = t.args[0]
             out.append(

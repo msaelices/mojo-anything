@@ -390,7 +390,11 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
                 problems.append(f"{name}: {pname} is NoneType; only a return can be NoneType")
             if mut and t.name not in ("List", "PythonObject"):
                 problems.append(f"{name}: {pname} is mut but a {t} cannot be written back to the caller; only a List can")
-            if original["name"] in fn["mutates"] and t.name == "List" and not mut:
+            elif mut and t.name == "List" and t.args[0].name == "List":
+                problems.append(f"{name}: {pname} is mut but a {t} cannot be written back: the caller's inner lists would be replaced, not changed; declare it PythonObject")
+            if original["name"] in fn["mutates"] and t.name == "List" and t.args[0].name == "List":
+                warnings.append(f"{name}: the original changes {original['name']} in place, and a {t} cannot be written back; declare it PythonObject")
+            elif original["name"] in fn["mutates"] and t.name == "List" and not mut:
                 warnings.append(f"{name}: the original changes {original['name']} in place; declare it `mut` so the change reaches the caller")
             if original["default"] is not None:
                 why = mojo_types.fits(ast.literal_eval(original["default"]), t)

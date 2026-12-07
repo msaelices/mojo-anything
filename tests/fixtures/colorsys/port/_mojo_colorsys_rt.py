@@ -32,7 +32,7 @@ from typing import Any
 # ---------------------------------------------------------------------------------------------
 
 SCALARS = {"Int": int, "Float64": float, "Bool": bool, "String": str}
-SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[T] and Optional[T] of Int, Float64, Bool or String, and Tuple[T, ...] of those or PythonObject"
+SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] (any depth) of those, and Tuple[T, ...] of the four or PythonObject"
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
 
 
@@ -66,6 +66,8 @@ def parse(text: str) -> MojoType:
     name, inner = text[: text.index("[")].strip(), text[text.index("[") + 1 : -1]
     args = tuple(parse(part) for part in split_top_level(inner))
     if name in ("List", "Optional") and len(args) == 1 and args[0].name in SCALARS:
+        return MojoType(name, args)
+    if name == "List" and len(args) == 1 and args[0].name == "List":
         return MojoType(name, args)
     if name == "Tuple" and args and all(a.name in SCALARS or a.name == "PythonObject" for a in args):
         return MojoType(name, args)
@@ -280,7 +282,7 @@ def frozen(value: Any) -> Any:
     import types
 
     if isinstance(value, list):
-        return FrozenList(value)
+        return FrozenList(frozen(v) for v in value)
     if isinstance(value, set):
         return frozenset(value)
     if isinstance(value, dict):

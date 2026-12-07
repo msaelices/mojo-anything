@@ -118,10 +118,10 @@ the work. `--float-tolerance` is the user's decision too.
 Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also does what
 `bridge refresh`, named in the stubs, does).
 
-- Give each parameter and result the Mojo type of the original's values (`Int`, `Float64`,
-  `Bool`, `String`, `List[T]`, `Optional[T]`, `Tuple[...]`), then `build` (which refreshes the
-  bindings). A `PythonObject` is a value handled through Python: keep it only where no Mojo type
-  fits. A Python exception raised there loses its class unless the call goes through
+- Give each parameter and result the Mojo type of the original's values (`Int`, `Float64`, `Bool`,
+  `String`, `List[T]`, `List[List[T]]`, `Optional[T]`, `Tuple[...]`), then `build` (which
+  refreshes the bindings). A `PythonObject` is a value handled through Python: keep it only where
+  no Mojo type fits. A Python exception raised there loses its class unless the call goes through
   `python_call`, from the port's own runtime (docs/bridge.md, Raising Python exceptions).
 - Read [languages/python.md](languages/python.md), next to this file: the differences that
   make recorded cases fail, each with Python and Mojo examples checked on Mojo 1.2.

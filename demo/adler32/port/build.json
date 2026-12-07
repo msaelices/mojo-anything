@@ -6,7 +6,7 @@
   "python_calls": [],
   "sources": {
     "_mojo_adler32.mojo": "657a54d012e0413be1b5fd05d2bb25d577fe75492dd8ff204332319095a0e31f",
-    "_mojo_adler32_rt.py": "965c450082e78faccb7a3d2579fa7d0d7759e8eb99f45be56fbbb93bb13eb181",
+    "_mojo_adler32_rt.py": "66ce2f718fdc7f227f8fedc3cd198ecf7b29b8f6dbf79c1b46233ae9d137a474",
     "adler32_port.py": "2f63c67ea9cfd8dddaf3354a3c805f40089f9d96e98113ab06a4175e1c2ccaf8",
     "bridge.json": "1f672e5bead2f172d290e43e586ce58d68d34046ea30f5632a1ca96c78d4c0cc",
     "port.mojo": "199ac2ffaea24c8d0d78dd5f8b138034d35fa4573b15782dfed79e290afb2307",
