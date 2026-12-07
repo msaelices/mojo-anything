@@ -235,7 +235,7 @@ def _alone_port(tmp_path, body: str) -> Path:
 
 @pytest.mark.parametrize(("body", "recorded", "refused"), [
     ("def f(n):\n    return 'x' * n\n", "x" * 200_000, None),  # beyond a pipe's buffer: no deadlock
-    ("def f(n):\n    return ('x',)\n", "x", "not what was recorded"),  # another type, recorded plain
+    ("def f(n):\n    return ('x',)\n", "x", "gives a value of another type (tuple) on its own"),  # recorded plain
     ("def f(n):\n    return -0.0\n", 0.0, "not what was recorded"),
     ("def f(n):\n    try:\n        import mojo_anything\n    except ImportError:\n        pass\n    return 'x' * n\n", "x" * 3, "looks for mojo_anything"),
 ])

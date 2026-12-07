@@ -343,7 +343,7 @@ def main():
     for fn, args, kwargs in request["calls"]:
         try:
             value = getattr(shim, fn)(*args, **kwargs)
-            outcomes.append(["ok", value] if plain(value) else ["other"])
+            outcomes.append(["ok", value] if plain(value) else ["other", type(value).__name__])
         except BaseException as e:
             cls = type(e)
             name = cls.__qualname__ if cls.__module__ == "builtins" else cls.__module__ + "." + cls.__qualname__
@@ -440,8 +440,9 @@ def loads_alone(port_dir: Path, cases: list[Case] | None = None, *, compare_mess
                 continue
         elif outcome[0] == "err" and outcome[1] == case.err["type"] and (not compare_messages or outcome[2] == case.err["message"]):
             continue
-        shown = outcome[1] if outcome[0] == "ok" else ": ".join(outcome[1:]) if outcome[0] == "err" else "?"
-        problems.append(f"{case.fn}({', '.join(map(repr, [decode_value(a) for a in case.args]))}) gives {shown!r} on its own, "
+        shown = (repr(outcome[1]) if outcome[0] == "ok" else repr(": ".join(outcome[1:])) if outcome[0] == "err"
+                 else f"a value of another type ({outcome[1]})")
+        problems.append(f"{case.fn}({', '.join(map(repr, [decode_value(a) for a in case.args]))}) gives {shown} on its own, "
                         f"not what was recorded")
         break
     return "; ".join(problems) or None
