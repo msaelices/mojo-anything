@@ -1,0 +1,77 @@
+{
+  "classes": {
+    "EditDistance": {
+      "constants": {},
+      "doc": "Use :",
+      "fields": [
+        [
+          "word1",
+          "PythonObject"
+        ],
+        [
+          "word2",
+          "PythonObject"
+        ],
+        [
+          "dp",
+          "PythonObject"
+        ]
+      ],
+      "init": {
+        "doc": "",
+        "mutates": [],
+        "params": [],
+        "returns": "NoneType",
+        "signature": "__init__() -> None"
+      },
+      "methods": {
+        "min_dist_bottom_up": {
+          "doc": ">>> EditDistance().min_dist_bottom_up(\"intention\", \"execution\")",
+          "mutates": [],
+          "params": [
+            {
+              "default": null,
+              "kind": "positional",
+              "mojo": "String",
+              "name": "word1"
+            },
+            {
+              "default": null,
+              "kind": "positional",
+              "mojo": "String",
+              "name": "word2"
+            }
+          ],
+          "returns": "Int",
+          "signature": "min_dist_bottom_up(word1: str, word2: str) -> int"
+        },
+        "min_dist_top_down": {
+          "doc": ">>> EditDistance().min_dist_top_down(\"intention\", \"execution\")",
+          "mutates": [],
+          "params": [
+            {
+              "default": null,
+              "kind": "positional",
+              "mojo": "String",
+              "name": "word1"
+            },
+            {
+              "default": null,
+              "kind": "positional",
+              "mojo": "String",
+              "name": "word2"
+            }
+          ],
+          "returns": "Int",
+          "signature": "min_dist_top_down(word1: str, word2: str) -> int"
+        }
+      },
+      "returns_self": []
+    }
+  },
+  "functions": {},
+  "module": "edit_distance",
+  "schema": "mojo-anything/bridge@1",
+  "skipped": {},
+  "unit": "edit_distance.py"
+}
