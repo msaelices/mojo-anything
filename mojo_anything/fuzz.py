@@ -366,7 +366,11 @@ def _fuzz_classes(classes: list[str], spec: dict, original: Original, port: Port
                     result.shares.append(f"{name}: {answer['refused']}")
                 continue
             if status != "ok" or "refused" in answer:  # a timeout, a crash, or a state record cannot hold
-                result.undefined[f"{name}.__init__"] = result.undefined.get(f"{name}.__init__", 0) + 1
+                # Counted against the step that broke a rule; a timeout or a crash names none: the
+                # constructor, where the sequence starts.
+                blamed = answer.get("fn") if status == "ok" and isinstance(answer, dict) else None
+                blamed = blamed or f"{name}.__init__"
+                result.undefined[blamed] = result.undefined.get(blamed, 0) + 1
                 continue
             for line in answer["lines"]:
                 fn = line["fn"]

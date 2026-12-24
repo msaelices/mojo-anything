@@ -309,18 +309,27 @@ def run(module, classes: Classes, seq: dict) -> list[dict]:
     classes.register(cls)
     init_args, init_kwargs = seq["init"]
     lines = []
-    line, obj = _call(classes, cls, None, "__init__", init_args, init_kwargs)
+    try:
+        line, obj = _call(classes, cls, None, "__init__", init_args, init_kwargs)
+    except NotRecordable as e:
+        e.fn = f"{cls.__name__}.__init__"
+        raise
     lines.append(line)
     if obj is None:
         return lines
     for method, args, kwargs in seq["steps"]:
         if method not in methods_of(cls):
-            raise NotRecordable(f"{cls.__name__}.{method} is not a method record calls")
-        before = classes.state(obj)
+            e = NotRecordable(f"{cls.__name__}.{method} is not a method record calls")
+            e.fn = f"{cls.__name__}.{method}"
+            raise e
         try:
+            before = classes.state(obj)
             line, _ = _call(classes, cls, obj, method, args, kwargs, before)
         except _NoPartner:
             continue  # an instance argument the plan could not build: the step is left out
+        except NotRecordable as e:  # the step that broke a rule: what fuzz counts it against
+            e.fn = f"{cls.__name__}.{method}"
+            raise
         lines.append(line)
     return lines
 

@@ -29,7 +29,10 @@ For each recorded class, fuzz plans fresh sequences as `record` does (a construc
 methods), with its own seed, runs them on the original, and compares each call on the port from
 the state the original was in. A difference is confirmed on an instance rebuilt from that state in
 fresh processes; the report shows the sequence that reached it, as an `inputs.jsonl` line
-(`{"seq": ...}`) that `record --inputs` takes.
+(`{"seq": ...}`) that `record --inputs` takes. A sequence with a call record cannot hold (its
+result, its arguments or the state it leaves) is not compared, and counts against that call
+(`Box.get`, not the constructor); one that times out or crashes counts against the
+constructor, as no call is named.
 
 Inputs the original crashes or times out on are not compared. A function with nothing compared
 fails, and nothing compared at all is an error: "0 compared" is never a pass.
