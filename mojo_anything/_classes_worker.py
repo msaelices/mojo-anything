@@ -391,7 +391,8 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     shared = _shared_containers(classes, obj if obj is not None else built, [*args, *kwargs.values()], result if "err" not in line else None)
     if shared:
         raise SharesRows(f"{fn}: {shared}: a port holds its own copies, so the two would come apart")
-    shared = shared_rows(result, [*args, *kwargs.values()]) if "err" not in line else None
+    shared = shared_rows(result, [*args, *kwargs.values()],
+                         copied_args(getattr(obj, method), args, kwargs) if obj is not None else []) if "err" not in line else None
     if shared:
         raise SharesRows(f"{fn} {shared}")
     if obj is not None:  # a method: the state after, also when it raised
@@ -415,10 +416,42 @@ def _lists_in(value, out: list, depth: int = 0) -> list:
     return out
 
 
-def shared_rows(result, given: list) -> str | None:
+_CONVERTED: dict = {}  # function -> names of its parameters bridge converts to a Mojo list
+
+
+def copied_args(fn, args: list, kwargs: dict) -> list:
+    """The arguments a bridged port gets as copies: those whose parameter bridge converts to a
+    Mojo `List[...]` (from its hint, as `describe` gives it). Others (untyped, a dict, a set, a list
+    bridge keeps as `PythonObject`) reach the port as the caller's own objects."""
+    func = getattr(fn, "__func__", fn)
+    if func not in _CONVERTED:
+        from mojo_anything import describe
+
+        module = sys.modules[func.__module__]
+        # The unit's classes, as bridge gives them to describe: an instance parameter is a struct.
+        classes = {v: n for n, v in vars(module).items() if inspect.isclass(v) and v.__module__ == module.__name__}
+        try:
+            params = describe.describe(func, module, classes)["params"]
+            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[")}
+        except generate.Unrecordable:  # bridge does not bridge it either: there is no port of it
+            _CONVERTED[func] = set()
+    if not _CONVERTED[func]:
+        return []
+    try:
+        bound = inspect.signature(fn).bind(*args, **kwargs)
+    except TypeError:
+        return []
+    return [v for name, v in bound.arguments.items() if name in _CONVERTED[func]]
+
+
+def shared_rows(result, given: list, copied: list = ()) -> str | None:
     """Why a list inside the result is one object the port would make two of: a row that appears
-    twice, or a row of an argument. The value a recording keeps cannot tell; the caller who
-    changes it later can. (The result being an argument itself, `return xs`, is not judged here.)"""
+    twice, or a row of an argument; or the result is itself a list argument the port gets as a
+    copy (`copied_args`), so it returns a copy too. The value a recording keeps cannot tell; the
+    caller who changes it later can."""
+    if type(result) is list and any(result is v for v in copied):
+        return ("returned its list argument itself: the port gets a copy of it (List) and returns that, so a caller who "
+                "changes one would not see it in the other")
     inside = [i for i, depth in _lists_in(result, []) if depth > 0]
     if len(inside) != len(set(inside)):
         return "returned the same list twice inside its result: the port would return two lists"
