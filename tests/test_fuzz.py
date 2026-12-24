@@ -244,7 +244,7 @@ def test_an_input_where_the_original_shares_a_row_is_a_finding_not_a_skip(tmp_pa
     record.record(str(unit), tmp_path / "rec", count=60, seed=1)  # at most 6 rows: no row shared
     result = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=SEED, examples=100)
     assert not result.passed and result.shared and not result.found, result.text()
-    assert "share a list or an instance the port copies" in result.first_line()
+    assert "share a list or an instance the port copies" in result.first_line() and "no port can match" in result.first_line()
     assert result.shares == ["head: returned a list that is also inside an argument: the port would return a copy"]
 
 
@@ -378,3 +378,119 @@ def test_an_input_where_the_original_returns_its_own_argument_is_a_finding(tmp_p
     result = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=SEED, examples=100)
     assert not result.passed and result.shared, result.text()
     assert any("returned its list argument itself" in s for s in result.shares), result.shares
+
+
+BOX = '''G: list[int] = []
+
+
+def _keep(xs: list[int], k: int) -> None:
+    xs.append(k)
+
+
+class Box:
+    def __init__(self, n: int) -> None:
+        self.n: int = n
+
+    def get(self, k: int) -> int:
+        if k > 5:
+            _keep(G, k)  # changes a module global: only on what the recording never tries
+        return self.n
+'''
+BOX_PORT = '''struct Box(Copyable, Movable, Writable):
+    var n: Int
+
+    def __init__(out self, n: Int) raises:
+        self.n = n
+
+    def __init__(out self, *, from_state: FromState, var n: Int):
+        self.n = n
+
+    def get(mut self, k: Int) raises -> Int:
+        return self.n
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("Box")
+'''
+
+
+def test_a_fresh_sequence_that_changes_a_module_global_is_a_finding(tmp_path):
+    """The fields are all the state a port has: a change elsewhere is one no port can match (#106)."""
+    unit = tmp_path / "box.py"
+    unit.write_text(BOX)
+    bridge.new(str(unit), tmp_path / "port", functions=["Box"])
+    stub = (tmp_path / "port" / "port.mojo").read_text()
+    (tmp_path / "port" / "port.mojo").write_text(stub[: stub.index("struct Box(")] + BOX_PORT)
+    bridge.build(tmp_path / "port")
+    seq = {"seq": {"cls": "Box", "init": [[1], {}], "steps": [["get", [k], {}] for k in (0, 1, 2)]}}
+    (tmp_path / "inputs.jsonl").write_text(json.dumps(seq) + "\n")
+    record.record(str(unit), tmp_path / "rec", functions=["Box"], inputs=tmp_path / "inputs.jsonl", count=0)  # k never above 5
+    (tmp_path / "rec" / "known-diffs.jsonl").write_text("".join(
+        json.dumps({"fn": fn, "condition": "int-beyond-i64", "reason": "64-bit ints"}) + "\n" for fn in ("Box.__init__", "Box.get")))
+    result = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=1, examples=100)
+    assert not result.passed and result.shared, result.text()
+    assert any("changes a class attribute or a module global" in s for s in result.shares), result.shares
+
+
+WRAP = '''def _wrap(k: int):
+    return [k]
+
+
+class Box:
+    def __init__(self, n: int) -> None:
+        self.n: int = n
+
+    def get(self, k: int) -> int:
+        if k > 5:
+            self.n = _wrap(k)  # a list in an int field: only on what the recording never tries
+        return {result}
+'''
+
+
+def test_a_class_whose_methods_take_instances_counts_as_typed(tmp_path):
+    """`other: "Box"` and `__eq__(self, other: object)` are built from the class, never drawn."""
+    import importlib.util
+    import sys
+
+    from mojo_anything import _classes_worker as cw
+
+    src = WRAP.format(result="1") + ('''
+    def same(self, other: "Box") -> bool:
+        return self.n == other.n
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Box) and self.n == other.n
+''')
+    path = tmp_path / "_typed_probe_unit.py"
+    try:
+        path.write_text(src)
+        spec = importlib.util.spec_from_file_location("_typed_probe_unit", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["_typed_probe_unit"] = module
+        spec.loader.exec_module(module)
+        assert cw.typed_only(module.Box)
+        classes = cw.Classes(module)
+        classes.register(module.Box)
+        assert classes.typed[module.Box]
+    finally:
+        sys.modules.pop("_typed_probe_unit", None)
+
+
+@pytest.mark.parametrize(("result", "why"), [
+    ("1", "analyze judged it to hold an immutable value"),  # typed throughout: the class's own doing
+    ("self.n", "hands out one of its fields' containers itself"),
+])
+def test_a_fresh_sequence_doing_what_no_port_can_is_a_finding(tmp_path, result, why):
+    unit = tmp_path / "box.py"
+    unit.write_text(WRAP.format(result=result))
+    bridge.new(str(unit), tmp_path / "port", functions=["Box"])
+    stub = (tmp_path / "port" / "port.mojo").read_text()
+    (tmp_path / "port" / "port.mojo").write_text(stub[: stub.index("struct Box(")] + BOX_PORT)
+    bridge.build(tmp_path / "port")
+    seq = {"seq": {"cls": "Box", "init": [[1], {}], "steps": [["get", [k], {}] for k in (0, 1, 2)]}}
+    (tmp_path / "inputs.jsonl").write_text(json.dumps(seq) + "\n")
+    record.record(str(unit), tmp_path / "rec", functions=["Box"], inputs=tmp_path / "inputs.jsonl", count=0)
+    (tmp_path / "rec" / "known-diffs.jsonl").write_text("".join(
+        json.dumps({"fn": fn, "condition": "int-beyond-i64", "reason": "64-bit ints"}) + "\n" for fn in ("Box.__init__", "Box.get")))
+    found = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=1, examples=100)
+    assert not found.passed and found.shared, found.text()
+    assert any(why in s for s in found.shares), found.shares

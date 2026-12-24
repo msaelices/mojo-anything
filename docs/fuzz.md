@@ -66,8 +66,9 @@ a float tolerance, exception messages not compared, a `--timeout` override, `--n
 Counts per function follow; a function where most inputs were not compared is flagged, as fuzz
 says little about it. An input where the original shares a list the port would copy (a row twice
 in its result or a field, a row of an argument, a list argument returned itself), or an
-instance it was given (a method that changes it, or returns it itself), is not skipped: it fails
-the verdict, with why.
+instance it was given (a method that changes it, or returns it itself), or where a method changes
+state outside the fields (a module global, a class attribute) or hands out its instance or a
+field's container, is not skipped: it fails the verdict, with why.
 
 After a difference, fuzz keeps looking in that function for other kinds (another channel: `ok`,
 `stdout`, `outcome`, `port refused`, ...), up to five per function, so one does not hide another.

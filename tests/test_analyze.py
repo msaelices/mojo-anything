@@ -963,3 +963,39 @@ def test_a_field_annotated_deeper_than_three_lists_is_refused(tmp_path):
     report = analyze.analyze_unit(str(unit), ["Deep", "FromParam", "ReadsIt", "LenOnly", "Loop", "Shallow", "Biggest", "InBody"], matrix=MATRIX)
     found = sorted((f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks" and "levels of lists" in f["why"])
     assert found == [(3, "field c"), (8, "parameter c"), (26, "parameter cube"), (45, "parameter planes"), (51, "field cube")], found  # not ReadsIt, LenOnly or Shallow: they keep no deep list
+
+
+@pytest.mark.parametrize("body", [
+    "g = G\n        h = g\n        h.append(k)",
+    "g: list[int] = G\n        g.append(k)",
+    "g = G\n        g += [k]",
+    "g, h = G, 0\n        g.append(k)",
+    "(y := G).append(k)",
+])
+def test_a_module_global_changed_through_a_local_is_mutable_state(tmp_path, body):
+    unit = tmp_path / "unit.py"
+    unit.write_text("G: list[int] = []\n\n\nclass Box:\n    def __init__(self, n: int) -> None:\n        self.n: int = n\n\n"
+                    f"    def get(self, k: int) -> int:\n        {body}\n        return self.n\n")
+    report = analyze.analyze_unit(str(unit), ["Box"], matrix=MATRIX)
+    assert any("reads mutable module state (G)" in f["why"] for f in report["findings"] if f["kind"] == "blocks"), report["findings"]
+
+
+@pytest.mark.parametrize("body", [
+    "g = G\n        g = g + (k,)",  # rebinding a tuple is not changing it
+    "x = N\n        x = x + 1",
+    "x = N\n        x += k\n        s = S\n        s += '!'",  # += on an int or a str rebinds
+])
+def test_rebinding_a_local_bound_to_a_global_is_not_changing_it(tmp_path, body):
+    unit = tmp_path / "unit.py"
+    unit.write_text("G = (1, 2)\nN = 3\nS = 'box'\n\n\nclass Box:\n    def __init__(self, n: int) -> None:\n        self.n: int = n\n\n"
+                    f"    def get(self, k: int) -> int:\n        {body}\n        return self.n\n")
+    report = analyze.analyze_unit(str(unit), ["Box"], matrix=MATRIX)
+    assert not any("mutable module state" in f["why"] for f in report["findings"]), report["findings"]
+
+
+def test_a_parameter_named_like_a_global_is_the_callers(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text("G: list[int] = []\n\n\ndef put(G: list[int], k: int) -> None:\n    g = G\n    g.append(k)\n\n\n"
+                    "def get(k: int) -> int:\n    return len(G) + k\n")
+    report = analyze.analyze_unit(str(unit), ["get"], matrix=MATRIX)
+    assert not any("mutable module state" in f["why"] for f in report["findings"]), report["findings"]

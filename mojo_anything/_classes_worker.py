@@ -32,7 +32,13 @@ class NotRecordable(Exception):
     """A class whose behavior a recording of its states cannot capture."""
 
 
-class SharesRows(NotRecordable):
+class Unmatchable(NotRecordable):
+    """A call that does what no port can match: on a fresh input (fuzz, gate's held-out draws) a
+    difference, not an input to skip. Record skips the class, with the reason, as for any
+    NotRecordable."""
+
+
+class SharesRows(Unmatchable):
     """A call where the original shares what the port would copy: a list (`shared_rows`,
     `_shared_containers`, a row twice in a field) or an instance it was given (changed, or
     returned itself). On a fresh input (fuzz, gate's held-out draws) a difference, not an input
@@ -78,14 +84,40 @@ def field_kinds(cls: type, module) -> dict[str, str]:
     return dict(class_rules.plan_class(defs[cls.__name__], defs, tree).kinds)
 
 
-def check_field(cls: type, name: str, value: Any, kind: str | None = None, rows: set[int] | None = None) -> None:
+def typed_only(cls: type) -> bool:
+    """Whether every parameter of every method of `cls` has a hint the generator draws from
+    (never the mixed values, lists among them, it draws for an untyped or `Any` parameter): then
+    a scalar field holding a mutable value came from the class's own code, not from a draw."""
+    for name, member in vars(cls).items():
+        if not inspect.isfunction(member):
+            continue
+        try:
+            hints = get_type_hints(member)
+        except Exception:  # noqa: BLE001 - unresolvable hints: not known to be typed
+            return False
+        instances = {n for _, n, _ in _instance_params(cls, name)}  # built with $new, never drawn
+        for p in list(inspect.signature(member).parameters.values())[1:]:
+            if p.name in instances:
+                continue
+            if p.name not in hints:
+                return False
+            try:
+                if "unknown" in repr(generate.shape_of(hints[p.name])):
+                    return False
+            except generate.Unrecordable:  # a hint record cannot draw: not known to be typed
+                return False
+    return True
+
+
+def check_field(cls: type, name: str, value: Any, kind: str | None = None, rows: set[int] | None = None, typed: bool = False) -> None:
     """A field holds a deeply immutable value, exactly a list, dict or set of them, or a list of
     such lists (`_rows`); one analyze judged a scalar or untyped field (not a container) holds an
-    immutable value only."""
+    immutable value only. `typed` (`typed_only`): a scalar field breaking that is the class's own
+    doing, which no port can match; otherwise it may be a draw's, and the input is skipped."""
     if _immutable(value):
         return
     if kind in ("scalar", "untyped"):
-        raise NotRecordable(f"field {name} of a {cls.__name__} held {_describe(value)}: analyze judged it to hold an immutable value "
+        raise (Unmatchable if kind == "scalar" and typed else NotRecordable)(f"field {name} of a {cls.__name__} held {_describe(value)}: analyze judged it to hold an immutable value "
                             "(its annotation or its source says so), and a port relies on that")
     if type(value) in (list, set) and all(_immutable(v) for v in value):
         if type(value) is list and rows is not None:  # a flat list may be a row of another field
@@ -120,11 +152,14 @@ class Classes:
         self.module = module
         self.fields: dict[type, list[str] | None] = {}  # None until a first instance shows them
         self.kinds: dict[type, dict[str, str]] = {}  # analyze's kind of each field: scalar, untyped, container
+        self.typed: dict[type, bool] = {}  # typed_only, per class
 
     def register(self, cls: type) -> None:
         self.fields.setdefault(cls, None)
         if cls not in self.kinds:
+            typed = typed_only(cls)  # before kinds: a failure leaves the class unregistered, not half
             self.kinds[cls] = field_kinds(cls, self.module)
+            self.typed[cls] = typed
 
     def qualname(self, cls: type) -> str:
         return f"{self.module.__name__}.{cls.__qualname__}"
@@ -141,10 +176,10 @@ class Classes:
         if self.fields.get(cls) is None:
             self.fields[cls] = names
         if set(names) != set(self.fields[cls]):
-            raise NotRecordable(f"a {cls.__name__} has fields {sorted(names)}, another had {sorted(self.fields[cls])}: every instance has the same fields")
+            raise Unmatchable(f"a {cls.__name__} has fields {sorted(names)}, another had {sorted(self.fields[cls])}: every instance has the same fields")
         rows: set[int] = set()  # no row in two places, in one field or two
         for name in names:
-            check_field(cls, name, vars(obj)[name], self.kinds.get(cls, {}).get(name), rows)
+            check_field(cls, name, vars(obj)[name], self.kinds.get(cls, {}).get(name), rows, self.typed.get(cls, False))
         # A snapshot, in the class's first order: the instance's own containers change later.
         return _fresh({name: vars(obj)[name] for name in self.fields[cls]})
 
@@ -155,9 +190,9 @@ class Classes:
         if me is not None and value is me:
             if top:
                 return SELF
-            raise NotRecordable("a method hands its instance out inside another value")
+            raise Unmatchable("a method hands its instance out inside another value")
         if me is not None and type(value) in (list, dict, set) and any(value is v for v in vars(me).values()):
-            raise NotRecordable("a method hands out one of its fields' containers itself")
+            raise Unmatchable("a method hands out one of its fields' containers itself")
         if type(value) in self.fields:
             return Obj.of(self.qualname(type(value)), self.state(value))
         if isinstance(value, list):
@@ -400,7 +435,8 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     elif "err" not in line:  # a constructor that returned
         line["self_after"] = {k: encode_value(v) for k, v in classes.state(built).items()}
     if world(cls, module) != world_before:
-        raise NotRecordable(f"{fn} changes a class attribute or a module global: state the fields do not hold")
+        raise Unmatchable(f"{fn} changes a class attribute or a module global (a cache counts): state outside the fields, "
+                          "which are all mojo-anything compares, so it cannot be ported as is")
     line["_opened"] = sorted(opened.paths)
     line["_absent"] = sorted(name for name in opened.imports if name not in sys.modules)
     return line, built
