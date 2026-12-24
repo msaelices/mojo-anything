@@ -582,6 +582,7 @@ def test_a_field_holding_a_list_of_lists_is_recorded(tmp_path):
         class Grid:
             def __init__(self, n: int):
                 self.rows = [[0] * 2 for _ in range(abs(n) % 3 + 1)]
+                self.cube = [[[n, 0]], [[0]]]
 
             def width(self) -> int:
                 return len(self.rows[0])
@@ -592,6 +593,7 @@ def test_a_field_holding_a_list_of_lists_is_recorded(tmp_path):
 @pytest.mark.parametrize(("rows", "why"), [
     ("[[0] * 2] * 2", "holds no row twice"),  # one row object, twice
     ("[[0, [1]]]", "list of such lists"),  # a row that is neither values nor rows
+    ("[[[list(range(2))]]]", "three levels at most"),  # four levels: a port's type stops at three
 ])
 def test_a_field_whose_rows_a_state_cannot_hold_is_refused(tmp_path, rows, why):
     unit = _unit(tmp_path, f"""\
