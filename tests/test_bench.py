@@ -56,7 +56,8 @@ def test_only_functions_that_pass_diff_are_timed(kit):
     result = _bench(kit, "off-by-one")
     assert "add" not in {t.fn for t in result.timings}
     assert "passes diff" in result.not_benched["add"]
-    assert {t.fn for t in result.timings} == {"greet", "safe_div", "scale", "shout"}
+    # Words' constructor and methods too, __eq__ with another instance rebuilt on each side.
+    assert {t.fn for t in result.timings} == {"greet", "safe_div", "scale", "shout", "Words.__init__", "Words.add", "Words.loud", "Words.__eq__"}
 
 
 @pytest.mark.parametrize("port", ["pyjson", "pycall"])
@@ -87,7 +88,7 @@ def test_cli_writes_a_fresh_result_file_with_the_nonce(kit, tmp_path, capsys):
             "--min-time", "0.01", "--out", str(out), "--nonce", "abc"]
     assert bench.main(args) == 0
     data = json.loads(out.read_text())
-    assert data["run"]["nonce"] == "abc" and {f["fn"] for f in data["functions"]} == {"add", "greet", "safe_div", "scale", "shout"}
+    assert data["run"]["nonce"] == "abc" and {f["fn"] for f in data["functions"]} == {"add", "greet", "safe_div", "scale", "shout", "Words.__init__", "Words.add", "Words.loud", "Words.__eq__"}
     assert "bench:" in capsys.readouterr().out
     # A run that cannot happen removes the old file and writes none.
     assert bench.main(args[:3] + [str(kit / "unit" / "planted.py"), "--samples", "2", "--out", str(out)]) == 2
@@ -151,3 +152,99 @@ def test_a_kernel_without_scheduler_statistics_is_said_so(kit, monkeypatch):
     assert all(q is None for q in _timing.time_calls(lambda: None, [[[], {}]], min_time=0.005, samples=2, cpu=None)["queued_share"])
     result = bench.Result(cpu=3, wait_unmeasured=True)
     assert "waiting for the CPU could not be measured" in result.first_line()
+
+
+def test_each_call_of_a_method_gets_its_own_instance_built_before_the_clock(monkeypatch):
+    from mojo_anything import _timing
+
+    monkeypatch.setattr(_timing, "CHUNK_BYTES", 200)
+    built, called = [], []
+
+    class Box:
+        def __init__(self, items):
+            self.items = items
+
+        def take(self):
+            called.append(id(self))
+            return self.items.pop()  # empties the instance: a reused one would raise on the next call
+
+    def prepare(args, kwargs, state):
+        obj = Box(state["items"])
+        built.append(obj)
+        return obj.take, args, kwargs
+
+    _timing.run_passes(None, [[[], {}, {"items": [1]}]], 30, fresh=True, prepare=prepare)
+    assert len(called) == 30 and len(built) == 30 and all(not b.items for b in built)  # one instance per call, each emptied once
+
+
+def test_a_ported_class_has_its_constructor_and_methods_timed(tmp_path):
+    import shutil
+    from pathlib import Path
+
+    demo = tmp_path / "edit_distance"
+    shutil.copytree(Path(__file__).parents[1] / "demo" / "edit_distance", demo)
+    bridge.build(demo / "port")
+    result = bench.bench(demo / "recording", demo / "port", str(demo / "original" / "edit_distance.py"), samples=3, min_time=0.01)
+    timed = {t.fn: t for t in result.timings}
+    assert set(timed) == {"EditDistance.__init__", "EditDistance.min_dist_bottom_up", "EditDistance.min_dist_top_down"}, result.text()
+    assert not result.not_benched, result.text()
+    # The table's work dwarfs crossing the bridge: each method is several times faster.
+    assert timed["EditDistance.min_dist_bottom_up"].verdict == "faster", result.text()
+    assert timed["EditDistance.min_dist_top_down"].verdict == "faster", result.text()
+    assert timed["EditDistance.min_dist_bottom_up"].cases == sum(
+        1 for line in (demo / "recording" / "cases.jsonl").read_text().splitlines() if '"EditDistance.min_dist_bottom_up"' in line)
+
+
+def test_building_the_instances_is_not_timed():
+    import time
+
+    from mojo_anything import _timing
+
+    class Box:
+        def noop(self):
+            return None
+
+    def prepare(args, kwargs, state):
+        time.sleep(0.001)  # far longer than the call
+        return Box().noop, args, kwargs
+
+    timed = _timing.time_calls(None, [[[], {}, {}]], min_time=0.01, samples=3, cpu=None, prepare=prepare)
+    assert max(timed["per_call_ns"]) < 100_000, timed  # under 0.1 ms: the 1 ms of building is outside the clock
+
+
+def test_the_original_rebuilds_each_instance_without_its_constructor(tmp_path):
+    from mojo_anything import _worker
+
+    unit = tmp_path / "slow_init.py"
+    unit.write_text("import time\n\n\nclass Slow:\n    def __init__(self):\n        time.sleep(0.01)\n        self.n = 0\n\n"
+                    "    def get(self) -> int:\n        return self.n\n")
+    state = _worker.State()
+    _worker.handle(state, str(unit), ("load",))
+    timed = _worker.handle(state, str(unit), ("bench", "Slow.get", [[[], {}, {"n": 3}]], 0.01, 3, None, False, None, False))
+    assert max(timed["per_call_ns"]) < 1_000_000, timed  # the 10 ms __init__ never runs: built from the recorded state
+    init = _worker.handle(state, str(unit), ("bench", "Slow.__init__", [[[], {}]], 0.01, 3, None, False, 1, False))
+    assert min(init["per_call_ns"]) > 5_000_000, init  # a constructor's time is the constructor's
+
+
+def test_chunks_are_sized_by_what_a_pass_holds_in_memory(monkeypatch):
+    import pickle
+
+    from mojo_anything import _timing
+
+    sizes = []
+    real = _timing._run
+
+    def run(batch, watch=None):
+        sizes.append(len(batch))
+        return real(batch, watch)
+
+    monkeypatch.setattr(_timing, "_run", run)
+    state = {"items": list(range(1000, 101000))}  # about 0.5 MB pickled, ten times that in memory
+    pickled = len(pickle.dumps([([], {}, state)]))
+    monkeypatch.setattr(_timing, "CHUNK_BYTES", 50 * pickled)  # by pickled size, 50 passes would make one chunk
+
+    def prepare(args, kwargs, self_state):
+        return self_state["items"].__len__, args, kwargs
+
+    _timing.run_passes(None, [[[], {}, state]], 40, fresh=True, prepare=prepare)
+    assert sum(sizes) == 40 and max(sizes) <= 10, sizes  # chunks sized by memory, not by pickled bytes

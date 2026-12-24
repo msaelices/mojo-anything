@@ -14,13 +14,15 @@ import os
 import pickle
 import sys
 import time
+import tracemalloc
 
 from mojo_anything.cases import decode_value
 
 MAX_LOOPS = 1 << 20
 
 
-CHUNK_BYTES = 64 << 20  # fresh argument copies prepared at once, at most, measured pickled
+CHUNK_BYTES = 64 << 20  # fresh argument copies (and instances) prepared at once, about, in memory
+CHUNK_CALLS = 1 << 16  # calls prepared at once, at most: a pass measured small can still hold much
 PREP_BUDGET = 2.0  # seconds preparing one sample's fresh copies may take: calibration stops there
 
 
@@ -55,7 +57,9 @@ def all_pinned(cpu: int | None) -> bool:
 
 
 def _decoded(cases: list) -> list:
-    return [([decode_value(a) for a in args], {k: decode_value(v) for k, v in kwargs.items()}) for args, kwargs in cases]
+    """Each call decoded: (args, kwargs), plus the instance's state for a method of a class."""
+    return [([decode_value(a) for a in case[0]], {k: decode_value(v) for k, v in case[1].items()},
+             *([{k: decode_value(v) for k, v in case[2].items()}] if len(case) > 2 else [])) for case in cases]
 
 
 def queued_ns() -> int | None:
@@ -77,55 +81,94 @@ def queued_ns() -> int | None:
     return total if read else None
 
 
-def _run(fn, batch: list) -> tuple[int, int | None]:
-    """(wall, queued) nanoseconds: how long the calls took, and how much of it the process
-    waited for its CPU behind something else."""
+def _run(batch: list, watch=None) -> tuple[int, int | None]:
+    """(wall, queued) nanoseconds: how long the calls ((callable, args, kwargs)) took, and how
+    much of it the process waited for its CPU behind something else. `watch`, a pair of
+    callables, is switched on just before the clock starts and off just after it stops."""
     enabled = gc.isenabled()
     gc.disable()
     try:
-        queued = queued_ns()
-        start = time.perf_counter_ns()
-        for args, kwargs in batch:
-            try:
-                fn(*args, **kwargs)
-            except BaseException:  # noqa: BLE001 - raising is part of what the function does
-                pass
-        wall = time.perf_counter_ns() - start
-        after = queued_ns()
+        if watch is not None:
+            watch[0]()
+        try:
+            queued = queued_ns()
+            start = time.perf_counter_ns()
+            for fn, args, kwargs in batch:
+                try:
+                    fn(*args, **kwargs)
+                except BaseException:  # noqa: BLE001 - raising is part of what the function does
+                    pass
+            wall = time.perf_counter_ns() - start
+            after = queued_ns()
+        finally:
+            if watch is not None:
+                watch[1]()
         return wall, (after - queued if queued is not None and after is not None else None)
     finally:
         if enabled:
             gc.enable()
 
 
-def run_passes(fn, cases: list, loops: int, fresh: bool) -> tuple[int, int, float]:
+def _held(blob: bytes) -> int:
+    """Bytes the Python objects of one unpickled pass take (tracemalloc, deterministic, unlike
+    resident memory, which does not grow while freed memory is reused)."""
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        one = pickle.loads(blob)
+        held = tracemalloc.get_traced_memory()[0] - before
+        del one
+        return max(held, 0)
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+
+
+def run_passes(fn, cases: list, loops: int, fresh: bool, prepare=None, watch=None) -> tuple[int, int, float]:
     """Time `loops` passes over the calls. A function that changes its arguments (the
     recording's args_after say so) gets fresh copies for every call, made before the clock
-    starts, in chunks of at most CHUNK_BYTES pickled; any other gets the same decoded ones.
-    Returns (wall, queued) nanoseconds and the seconds spent preparing arguments."""
+    starts, in chunks of about CHUNK_BYTES in memory and at most CHUNK_CALLS calls; any other
+    gets the same decoded ones.
+    `prepare(args, kwargs[, state])` turns a decoded call into (callable, args, kwargs), before
+    the clock starts: for a class, the instance built from its recorded state, or the class
+    itself (default: `fn` with the arguments as they are). Returns (wall, queued) nanoseconds
+    and the seconds spent preparing arguments."""
+    if prepare is None:
+        def prepare(args, kwargs):
+            return fn, args, kwargs
+    else:
+        fresh = True  # an instance is used by one call only: the call may change it
     prep_start = time.perf_counter()
     once = _decoded(cases)
     if not fresh:
-        batch = once * loops
+        batch = [prepare(*call) for call in once] * loops
         prep = time.perf_counter() - prep_start
-        return (*_run(fn, batch), prep)
+        return (*_run(batch, watch), prep)
     blob = pickle.dumps(once)  # copies through pickle: C code, far cheaper than decoding again
-    per_chunk = max(1, CHUNK_BYTES // max(len(blob), 1))
+    # A chunk's size comes from one pass in memory, which can be tens of times its pickled size
+    # (a Python int takes 28 bytes or more, pickled often 2): twice its Python objects, for the
+    # copy a port's instance makes of them in Mojo.
+    per_chunk = max(1, min(CHUNK_BYTES // max(len(blob), 2 * _held(blob), 1), CHUNK_CALLS // max(len(cases), 1)))
     wall = queued = 0
     prep = time.perf_counter() - prep_start
     done = 0
     while done < loops:
         n = min(per_chunk, loops - done)
         t = time.perf_counter()
-        batch = [call for _ in range(n) for call in pickle.loads(blob)]
+        batch = [prepare(*call) for _ in range(n) for call in pickle.loads(blob)]
         prep += time.perf_counter() - t
-        w, q = _run(fn, batch)
+        w, q = _run(batch, watch)
+        del batch  # the next chunk's instances are not built while this one's are still held
         wall, queued, done = wall + w, (queued + q if queued is not None and q is not None else None), done + n
     return wall, queued, prep
 
 
-def time_calls(fn, cases: list, *, min_time: float, samples: int, cpu: int | None, fresh: bool = True, loops: int | None = None) -> dict:
-    """Time `fn` over `cases` ([args, kwargs], encoded). Returns `per_call_ns` (wall time, one
+def time_calls(fn, cases: list, *, min_time: float, samples: int, cpu: int | None, fresh: bool = True, loops: int | None = None,
+               prepare=None) -> dict:
+    """Time `fn` over `cases` ([args, kwargs], encoded, plus the instance's state for a method;
+    `prepare` as for `run_passes`). Returns `per_call_ns` (wall time, one
     per sample, averaged over the cases), `queued_share` (per sample: the share of it the process
     waited for its CPU behind something else), `loops` (passes per sample: found so one sample
     takes `min_time`, unless given or preparing fresh arguments would take over PREP_BUDGET:
@@ -141,7 +184,7 @@ def time_calls(fn, cases: list, *, min_time: float, samples: int, cpu: int | Non
         loops = min(MAX_LOOPS, loops or 1)
         short = False
         while calibrate:  # enough passes for one sample to take min_time
-            elapsed, _, prep = run_passes(fn, cases, loops, fresh)
+            elapsed, _, prep = run_passes(fn, cases, loops, fresh, prepare)
             if elapsed >= min_time * 1e9 or loops >= MAX_LOOPS:
                 break
             grown = min(MAX_LOOPS, loops * 2 if elapsed < min_time * 1e9 / 4 else int(loops * min_time * 1e9 / max(elapsed, 1)) + 1)
@@ -149,7 +192,7 @@ def time_calls(fn, cases: list, *, min_time: float, samples: int, cpu: int | Non
                 short = True
                 break
             loops = grown
-        timed = [run_passes(fn, cases, loops, fresh) for _ in range(samples)]
+        timed = [run_passes(fn, cases, loops, fresh, prepare) for _ in range(samples)]
     finally:
         sys.stdout.flush()
         sys.stdout = saved_stdout
