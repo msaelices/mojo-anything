@@ -43,6 +43,27 @@ def test_re_needs_a_call_into_python_while_no_regex_package_imports():
     assert finding["kind"] == "python" and "mojo-regex lags" in finding["why"] and finding["line"] == 7
 
 
+def test_the_header_says_how_old_the_package_snapshot_is(capsys):
+    assert analyze.main([str(FIXTURES / "words.py")]) == 0
+    header = capsys.readouterr().out.splitlines()[0]
+    assert f"package snapshot of {MATRIX['packages']['fetched']}" in header and "--live-packages" in header, header
+    assert analyze.main([str(FIXTURES / "words.py"), "--json"]) == 0
+    known = json.loads(capsys.readouterr().out)["packages"]
+    assert known["fetched"] == MATRIX["packages"]["fetched"] and known["age_days"] >= 0 and known["live"] == []
+    # A unit that names no package has no such note.
+    assert analyze.main([str(FIXTURES / "mixed.py")]) == 0
+    assert "snapshot" not in capsys.readouterr().out.splitlines()[0]
+
+
+def test_a_package_checked_now_says_so():
+    matrix = copy.deepcopy(MATRIX)
+    matrix["packages"]["live"] = ["mojo-regex"]
+    (finding,) = [f for f in _run("words.py", matrix=matrix)["findings"] if f["what"] == "re"]
+    assert "checked on the channel now" in finding["why"]
+    (finding,) = [f for f in _run("words.py")["findings"] if f["what"] == "re"]
+    assert "checked" not in finding["why"] and "snapshot" not in finding["why"]
+
+
 def test_re_is_portable_once_a_regex_package_imports():
     matrix = copy.deepcopy(MATRIX)
     for entry in matrix["packages"]["entries"]:

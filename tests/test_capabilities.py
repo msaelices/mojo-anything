@@ -207,7 +207,9 @@ def test_cli_reports_lagging_packages_and_writes_them(tmp_path, capsys, monkeypa
     community, modular = tmp_path / "community.json", tmp_path / "modular.json"
     community.write_text(json.dumps(COMMUNITY))
     modular.write_text(json.dumps(MODULAR))
-    args = ["--matrix-dir", str(directory), "--version", "1.2.0", "packages", "--community-index", str(community), "--modular-index", str(modular)]
+    docs = tmp_path / "capabilities.md"
+    shutil.copy(caps.DOCS, docs)
+    args = ["--matrix-dir", str(directory), "--docs", str(docs), "--version", "1.2.0", "packages", "--community-index", str(community), "--modular-index", str(modular)]
     assert caps.main(args) == 0
     out = capsys.readouterr().out
     # Saved indexes give no file to inspect: what the pins admit stays unknown, what they refuse lags.
@@ -218,10 +220,11 @@ def test_cli_reports_lagging_packages_and_writes_them(tmp_path, capsys, monkeypa
     assert "--write needs the live channels" in capsys.readouterr().err
     indexes = {caps.COMMUNITY_CHANNEL: community, caps.MODULAR_CHANNEL: modular}
     monkeypatch.setattr(caps, "fetch_index", lambda channel: caps.read_index([indexes[channel]]))
-    assert caps.main(args[:5] + ["--write"]) == 0
+    assert caps.main(args[:7] + ["--write"]) == 0
     written = json.loads((directory / MATRIX.name).read_text())["packages"]
     assert {e["name"] for e in written["entries"]} == {"fresh", "old", "via-max", "via-modular", "needs-old", "needs-fresh", "older-ok", "bare", "nothing"}
     assert written["compiler"] == "1.2.0" and written["fetched"]
+    assert "| `re` | `mojo-regex` | not in the channel |" in docs.read_text()  # the copy's table follows the snapshot
 
 
 def test_a_version_without_a_matrix_says_how_to_make_one(tmp_path, capsys):
@@ -234,3 +237,65 @@ def test_a_version_without_a_matrix_says_how_to_make_one(tmp_path, capsys):
 def test_the_summary_names_each_status():
     text = caps.summary(caps.load("1.2.0"))
     assert "unsupported (" in text and "trap (" in text and "Python modules, missing (" in text and "lag it" in text
+
+
+def test_only_the_packages_asked_for_get_entries_and_their_dependencies_still_count():
+    entries = caps.resolve_packages(_index(COMMUNITY), _index(MODULAR), "1.2.0", inspect=_inspect("1.2.0"), only={"needs-old", "fresh"})
+    assert {e["name"]: e["status"] for e in entries} == {"fresh": "imports", "needs-old": "lags"}  # old judged, not listed
+
+
+def test_the_docs_table_follows_the_snapshot():
+    matrix = caps.newest_matrix()
+    text = caps.DOCS.read_text()
+    assert f"{caps.TABLE_START}\n{caps.packages_table(matrix)}\n{caps.TABLE_END}" in text, "stale: run `capabilities table --write`"
+    assert "| `re` | `mojo-regex` | lags |" in caps.packages_table(matrix)
+
+
+def test_the_docs_table_is_never_written_from_other_matrices_without_docs(tmp_path, capsys):
+    directory = tmp_path / "matrices"
+    directory.mkdir()
+    shutil.copy(MATRIX, directory / MATRIX.name)
+    (directory / "mojo-notes.json").write_text("{}")  # not a matrix: skipped
+    assert caps.main(["--matrix-dir", str(directory), "table", "--write"]) == 2
+    assert "pass --docs" in capsys.readouterr().err
+    assert caps.main(["--matrix-dir", str(directory), "table"]) == 0 and "| `re` |" in capsys.readouterr().out
+
+
+def test_the_docs_table_is_written_between_its_markers_once(tmp_path):
+    docs = tmp_path / "doc.md"
+    docs.write_text(f"before\n{caps.TABLE_START}\nold\n{caps.TABLE_END}\nafter\n")
+    matrix = caps.load("1.2.0")
+    assert caps.write_table(matrix, docs) and not caps.write_table(matrix, docs)
+    text = docs.read_text()
+    assert text.startswith("before\n") and text.endswith("after\n") and "old" not in text.split(caps.TABLE_START)[1]
+    docs.write_text("no markers\n")
+    with pytest.raises(caps.CapabilityError, match="no packages table markers"):
+        caps.write_table(matrix, docs)
+
+
+@pytest.mark.parametrize(("fetched", "age"), [("2026-12-04", 20), (None, None), ("", None), ("2027-01-01", 0)])
+def test_the_snapshot_age_is_counted_in_days(fetched, age):
+    from datetime import date
+
+    assert caps.snapshot_age({"packages": {"fetched": fetched}}, date(2026, 12, 24)) == age
+
+
+def test_a_snapshot_date_that_is_not_one_is_named():
+    with pytest.raises(caps.CapabilityError, match="not a date"):
+        caps.snapshot_age({"mojo": "1.2", "packages": {"fetched": "Dec 4"}})
+    assert any("not a date" in p for p in caps.schema_problems({**caps.load("1.2.0"), "packages": {"fetched": "Dec 4"}}))
+
+
+def test_live_packages_replace_the_stored_statuses_of_those_asked(monkeypatch):
+    matrix = caps.load("1.2.0")
+    monkeypatch.setattr(caps, "fetch_index", lambda channel: {})
+    monkeypatch.setattr(caps, "resolve_packages", lambda community, modular, compiler, only: [
+        {"name": n, "latest": "9", "latest_needs": [], "status": "imports", "imports": "9", "why": ""} for n in sorted(only)])
+    live = caps.live_packages(matrix, {"mojo-regex"})
+    statuses = {e["name"]: e["status"] for e in live["packages"]["entries"]}
+    assert statuses["mojo-regex"] == "imports" and statuses["emberjson"] == "lags"  # the rest as stored
+    assert live["packages"]["live"] == ["mojo-regex"] and matrix["packages"].get("live") is None  # the stored matrix untouched
+    # One the channel no longer has is not kept with its old status.
+    monkeypatch.setattr(caps, "resolve_packages", lambda community, modular, compiler, only: [])
+    gone = caps.live_packages(matrix, {"mojo_csv"})
+    assert "mojo_csv" not in {e["name"] for e in gone["packages"]["entries"]}

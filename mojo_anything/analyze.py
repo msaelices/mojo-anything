@@ -574,11 +574,12 @@ class Scan:
         packages = self.analysis.packages
         ready = [c for c in entry["community"] if packages.get(c, {}).get("status") == "imports"]
         if ready:
-            self.add("package", name, f"no Mojo stdlib module; community package {', '.join(ready)} imports with Mojo {self.analysis.compiler}", source, line, via)
+            self.add("package", name, f"no Mojo stdlib module; community package {', '.join(ready)} imports with Mojo {self.analysis.compiler}"
+                     f"{self.analysis.as_of(ready)}", source, line, via)
             return
         why = "; ".join(f"{c} {packages[c]['status'] if c in packages else 'is not in the channel'}"
                         + (f" ({packages[c]['why']})" if c in packages and packages[c].get("why") else "") for c in entry["community"])
-        self.add("python", name, "no Mojo stdlib module" + (f", and no community package imports: {why}" if why else " nor community package")
+        self.add("python", name, "no Mojo stdlib module" + (f", and no community package imports: {why}{self.analysis.as_of(entry['community'])}" if why else " nor community package")
                  + (f". {entry['note']}" if entry.get("note") else ""), source, line, via)
 
 
@@ -622,8 +623,14 @@ class Analysis:
         self.stdlib = {e["python"]: e for e in matrix["stdlib"]}
         self.packages = {e["name"]: e for e in matrix["packages"].get("entries", [])}
         self.compiler = matrix["packages"].get("compiler", matrix["compiler"])
+        self.live = set(matrix["packages"].get("live", []))  # checked on the channels now (--live-packages)
         self.sources: dict[Path, Source | None] = {}
         self.root: Path | None = None  # the unit's folder: findings name files relative to it
+
+    def as_of(self, names) -> str:
+        """`; checked on the channel now` for packages `--live-packages` checked; nothing for
+        those from the snapshot, whose date and age the report says once (`snapshot_line`)."""
+        return "; checked on the channel now" if names and set(names) <= self.live else ""
 
     def stdlib_entry(self, dotted: str) -> dict | None:
         parts = dotted.split(".")
@@ -978,6 +985,27 @@ def render(report: dict) -> str:
     return "\n".join(lines)
 
 
+def packages_known(matrix: dict) -> dict:
+    """When the community packages' statuses were known: the snapshot's date and age in days, and
+    those checked on the channels now (`--live-packages`)."""
+    return {"fetched": matrix["packages"].get("fetched"), "age_days": capabilities.snapshot_age(matrix),
+            "live": matrix["packages"].get("live", [])}
+
+
+def snapshot_line(known: dict) -> str:
+    """The report header's note on the package snapshot."""
+    if known["live"]:
+        return f"community packages checked on the channels now ({len(known['live'])})"
+    if not known["fetched"]:
+        return "no package snapshot: `capabilities packages --write`, or `--live-packages`"
+    age = known["age_days"]
+    return f"package snapshot of {known['fetched']}, {'today' if age == 0 else f'{age} day' + ('s' if age != 1 else '') + ' old'}; `--live-packages` checks now"
+
+
+def _names_packages(report: dict) -> bool:
+    return any(f["kind"] == "package" or "no community package imports" in f["why"] for f in report["findings"])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=command("analyze"), description=__doc__.split("\n\n")[0])
     parser.add_argument("targets", nargs="+", help="units: .py files, importable module names, or folders of them")
@@ -988,9 +1016,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--speed", action="store_true",
                         help="also run each function to port, to estimate its work per call: it runs the original's code, as record does")
     parser.add_argument("--inputs", type=Path, help="with --speed: time these calls (record's --inputs format) instead of generated ones")
+    parser.add_argument("--live-packages", action="store_true",
+                        help="check the community packages that may cover a Python module on the channels now, not in the stored snapshot (downloads)")
     args = parser.parse_args(argv)
     try:
         matrix, note = load_matrix(args.version)
+        if args.live_packages:
+            matrix = capabilities.live_packages(matrix, {c for e in matrix["stdlib"] for c in e.get("community", [])})
+        known = packages_known(matrix)  # a snapshot date that is not one fails here, before any work
         targets = expand(args.targets)
         if args.functions and len(targets) != 1:
             raise AnalyzeFailed("--fn names functions of one unit: give one file or module")
@@ -1010,9 +1043,10 @@ def main(argv: list[str] | None = None) -> int:
             failed.append(f"{target}: {e}")
     reports = rank(reports)
     if args.json:
-        print(json.dumps({"mojo": matrix["mojo"], "compiler": matrix["compiler"], "note": note, "units": reports, "failed": failed}, indent=2))
+        print(json.dumps({"mojo": matrix["mojo"], "compiler": matrix["compiler"], "note": note, "packages": known, "units": reports, "failed": failed}, indent=2))
     else:
-        print(f"analyze: against the capability matrix for Mojo {matrix['mojo']}" + (f" ({note})" if note else ""))
+        notes = [n for n in (note, snapshot_line(known) if any(_names_packages(r) for r in reports) else None) if n]
+        print(f"analyze: against the capability matrix for Mojo {matrix['mojo']}" + (f" ({'; '.join(notes)})" if notes else ""))
         for report in reports:
             print(render(report))
     for problem in failed:
