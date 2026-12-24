@@ -86,10 +86,13 @@ The rule is shared with `bridge` (DECISIONS.md F3):
      nothing (`len`, `sorted`, not `map` or `zip`), a loop's iterable or an eager comprehension's,
      in a comparison, or as an argument of the class's own method that uses it the same way.
      Anywhere else (returned, stored, in a display, a lambda, a generator, `:=`, unpacking) it
-     blocks. A plainly mutable element stored in it blocks too, except a row the class builds
-     itself in a list field (a list display or comprehension, `list(...)`), down to three levels
-     of lists counting the field: a list of lists, whose rows record checks in every state (none
-     twice, none shared with another field, an instance, an argument or a result).
+     blocks. A plainly mutable element stored in it blocks too (a module-level list among them:
+     the field and the module would hold one object), except a row the class builds itself in a
+     list field (a list display or comprehension, `list(...)`), down to three levels of lists
+     counting the field: a list of lists, whose rows record checks in every state (none twice,
+     none shared with another field, an instance, an argument or a result). A field annotated
+     with more than three levels of lists blocks, as does a method's parameter hinted so whose
+     value it stores in a field: a port's type stops at `List[List[List[T]]]`.
    - **Where `self` may appear**: as a receiver, a method's whole result, `isinstance`'s argument
      or in a comparison (not `is`); never passed, stored or printed.
    - **State the fields do not capture**: module-level values that are not immutable constants,

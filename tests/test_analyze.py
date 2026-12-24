@@ -864,3 +864,102 @@ def test_a_field_from_a_parameter_rebound_in_the_body_or_handed_to_a_new_instanc
     report = analyze.analyze_unit(str(unit), ["C", "D"], matrix=MATRIX)
     why = [f["why"] for f in report["findings"] if f["kind"] == "blocks"]
     assert any("is given another value" in w for w in why) and any("hands the field's container" in w for w in why), why
+
+
+def test_a_module_level_list_stored_in_a_field_is_refused_and_a_local_of_its_name_is_not(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        ROW: list[int] = [0, 0]
+        PAIR = (1, 2)
+        MADE: list[int] = list(range(3))
+        A, B = [1], (2,)
+        C, *R = 1, 2, 3
+
+
+        class Grid:
+            def __init__(self) -> None:
+                self.cells: list[list[int]] = [ROW]
+                self.other: list[list[int]] = []
+                self.pairs: list[tuple[int, int]] = [PAIR]
+
+            def add(self) -> None:
+                self.other.append(ROW)
+                self.other.append([ROW[0], 1])
+
+            def local(self) -> None:
+                ROW = [1]
+                self.other.append(ROW)
+
+            def more(self) -> None:
+                self.other.append(MADE)
+                self.other.append(A)
+                self.pairs.append(B)
+                self.other.append(R)
+        """))
+    report = analyze.analyze_unit(str(unit), ["Grid"], matrix=MATRIX)
+    found = sorted(f["line"] for f in report["findings"] if f["kind"] == "blocks")
+    # the field built with ROW, ROW, MADE (annotated a list) and A appended; not PAIR, B, a copy, or the local
+    assert found == [10, 15, 23, 24, 26], report["findings"]
+
+
+def test_a_field_annotated_deeper_than_three_lists_is_refused(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Deep:
+            def __init__(self) -> None:
+                self.c: list[list[list[list[int]]]] = []
+                self.ok: "list[list[list[int]]] | None" = None
+
+
+        class FromParam:
+            def __init__(self, c: list[list[list[list[int]]]]) -> None:
+                self.c = list(c)
+
+
+        class ReadsIt:
+            def __init__(self) -> None:
+                self.n = 0
+
+            def total(self, cube: list[list[list[list[int]]]]) -> int:
+                return len(cube)
+
+
+        class LenOnly:
+            def __init__(self, cube: list[list[list[list[int]]]]) -> None:
+                self.n = len(cube)
+
+
+        class Loop:
+            def __init__(self, cube: list[list[list[list[int]]]]) -> None:
+                self.c: list = []
+                for plane in cube:
+                    self.c.append([list(r) for r in plane])
+
+
+        class Shallow:
+            def __init__(self, cube: list[list[list[list[int]]]]) -> None:
+                self.sizes = []
+                for plane in cube:
+                    self.sizes.append(len(plane))
+                self.idx = [i for i in range(len(cube))]
+                self.lens = [len(p) for p in cube]
+                n = len(cube)
+                self.zeros = [0] * n
+                self.flat: list[int] = [x for p in cube for q in p for r in q for x in r]
+
+
+        class Biggest:
+            def __init__(self, planes: list[list[list[list[int]]]]) -> None:
+                self.c = []
+                self.c.append(max(planes, key=len))
+
+
+        class InBody:
+            cube: list[list[list[list[int]]]]
+
+            def __init__(self) -> None:
+                self.cube = []
+        """))
+    report = analyze.analyze_unit(str(unit), ["Deep", "FromParam", "ReadsIt", "LenOnly", "Loop", "Shallow", "Biggest", "InBody"], matrix=MATRIX)
+    found = sorted((f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks" and "levels of lists" in f["why"])
+    assert found == [(3, "field c"), (8, "parameter c"), (26, "parameter cube"), (45, "parameter planes"), (51, "field cube")], found  # not ReadsIt, LenOnly or Shallow: they keep no deep list

@@ -177,7 +177,23 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
         module_names |= {(a.asname or a.name).split(".")[0] for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
     unit_methods = {m.name for c in unit_classes.values() for m in c.body if isinstance(m, ast.FunctionDef)}
     _positions(plan, methods, selfnames, module_names, unit_methods)
-    _elements(plan, methods, selfnames)
+    _elements(plan, methods, selfnames, _module_mutables(tree, module_values))
+    # A port's type stops at List[List[List[T]]]: deeper, a field (annotated in a method or the
+    # class body) or a method's parameter (the value it brings may become a field) cannot be one.
+    deep = "a port's type stops at three (List[List[List[T]]])"
+    for stmt in cls.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and _list_depth(stmt.annotation) > 3:
+            plan.block(stmt, f"field {stmt.target.id}", f"annotated with {_list_depth(stmt.annotation)} levels of lists: {deep}")
+    shallow = _shallow_fields(cls, methods, selfnames)
+    for name, fn in methods.items():
+        a = fn.args
+        stored = _stored_names(fn, selfnames.get(name), plan.kinds, shallow)
+        for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs]:
+            if arg.annotation is not None and _list_depth(arg.annotation) > 3 and arg.arg in stored:
+                plan.block(arg, f"parameter {arg.arg}", f"{name} keeps {_list_depth(arg.annotation)} levels of lists in a field: {deep}")
+        for node in ast.walk(fn):
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Attribute) and _list_depth(node.annotation) > 3:
+                plan.block(node, f"field {node.target.attr}", f"annotated with {_list_depth(node.annotation)} levels of lists: {deep}")
     if tree is not None:
         _changed_from_outside(plan, cls, tree, module_names, unit_methods)
     # Private names as Python stores them (`self.__n` is `_Box__n`): the state's keys.
@@ -492,14 +508,161 @@ def _container_use_ok(node: ast.expr, ctx: _Context) -> bool:
     return _truth_test(node, ctx)
 
 
-def _mutable_element(value: ast.expr, params: dict) -> bool:
-    """A value stored into a container field that is known to be mutable: a display, or a
-    parameter hinted with a mutable type (an untyped one is checked by record)."""
+def _mutable_element(value: ast.expr, params: dict, shared: frozenset = frozenset()) -> bool:
+    """A value stored into a container field that is known to be mutable: a display, a parameter
+    hinted with a mutable type (an untyped one is checked by record), or a name in `shared` (a
+    module-level mutable value: stored, the field and the module would hold one object)."""
     if isinstance(value, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)):
         return True
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in FRESH_CALLS:
         return True
+    if isinstance(value, ast.Name) and value.id in shared and value.id not in params:
+        return True
     return isinstance(value, ast.Name) and value.id in params and bool(_hint_names(params[value.id]) & MUTABLE_HINTS)
+
+
+def _module_mutables(tree: ast.Module | None, module_values: dict | None) -> set[str]:
+    """Module-level names that hold a mutable value: given a display, a comprehension or
+    `list(...)` (each name of `A, B = [1], [2]` its own), or annotated with a mutable type
+    (`M: list[int] = make()`). A name given one anywhere counts, even if rebound later."""
+    if tree is None:
+        return {name for name, values in (module_values or {}).items() if any(_fresh_container(v, "", set()) for v in values)}
+    out: set[str] = set()
+
+    def bind(target, value) -> None:
+        if isinstance(target, ast.Name):
+            if value is not None and _fresh_container(value, "", set()):
+                out.add(target.id)
+        elif isinstance(target, ast.Starred) and isinstance(target.value, ast.Name):
+            out.add(target.value.id)  # `A, *R = ...`: R is always a new list
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            pairs = isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts)
+            for i, t in enumerate(target.elts):
+                bind(t, value.elts[i] if pairs else None)
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if node not in _module_statements(tree):
+            continue
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                bind(t, node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if _hint_names(node.annotation) & MUTABLE_HINTS:
+                out.add(node.target.id)
+            bind(node.target, node.value)
+    return out
+
+
+SCALAR_CALLS = {"len", "range", "sum", "abs", "int", "float", "bool", "str", "hash", "ord", "chr", "round"}
+
+
+def _value_names(e: ast.AST) -> set[str]:
+    """Names whose value may be part of `e`: not those only measured or counted (`len(cube)`)."""
+    if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in SCALAR_CALLS:
+        return set()
+    if isinstance(e, ast.Name):
+        return {e.id}
+    if isinstance(e, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):  # what it keeps is its element;
+        return _value_names(e.elt)  # the loop variables reach their iterables as flows
+    if isinstance(e, ast.DictComp):
+        return _value_names(e.key) | _value_names(e.value)
+    return {n for child in ast.iter_child_nodes(e) for n in _value_names(child)}
+
+
+def _shallow_fields(cls: ast.ClassDef, methods: dict, selfnames: dict) -> set[str]:
+    """Fields annotated with a subscripted list type three levels deep or less: what they hold is
+    typed, so a deep parameter they are filled from is not kept whole (diff checks the rest)."""
+    out: set[str] = set()
+
+    def note(name: str, annotation: ast.expr) -> None:
+        a = _unquote(annotation) if isinstance(annotation, ast.Constant) else annotation
+        if isinstance(a, ast.Subscript) and 0 < _list_depth(a) <= 3:
+            out.add(name)
+
+    for stmt in cls.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            note(stmt.target.id, stmt.annotation)
+    for name, fn in methods.items():
+        for node in ast.walk(fn):
+            if isinstance(node, ast.AnnAssign) and name in selfnames:
+                attr = _self_attr(node.target, selfnames[name])
+                if attr is not None:
+                    note(attr, node.annotation)
+    return out
+
+
+def _stored_names(fn: ast.FunctionDef, selfname: str | None, kinds: dict | None = None, shallow: set[str] = frozenset()) -> set[str]:
+    """Names whose value `fn` may keep in a container field: read in a field's value
+    (`self.c = list(c)`), in what a field's `append`/`insert`/`extend`/`add` takes, or in an
+    element assigned into a field; a scalar field (`self.n = len(c)`) keeps none. A name counts
+    too when its value flows into one of those: a loop or comprehension variable over it, or a
+    local assigned from it (`for plane in cube: self.c.append(plane)` keeps `cube`)."""
+    if selfname is None:
+        return set()
+    kinds = kinds or {}
+    deep = lambda attr: attr is not None and kinds.get(attr) != "scalar" and attr not in shallow  # noqa: E731
+    values = [value for _, attr, value in _field_values(fn, selfname) if isinstance(value, ast.expr) and deep(attr)]
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and deep(_self_attr(node.func.value, selfname)) \
+                and node.func.attr in {"append", "insert", "extend", "add", "update", "setdefault"}:
+            values.extend(node.args)
+        for t in _targets(node) if isinstance(node, ast.stmt) else []:
+            if isinstance(t, ast.Subscript) and deep(_self_attr(t.value, selfname)) and getattr(node, "value", None) is not None:
+                values.append(node.value)
+    names = _value_names
+    stored = {n for v in values for n in names(v)}
+    # Where a name's value goes: target <- source, for loops, comprehensions and plain assignments.
+    flows: list[tuple[set[str], set[str]]] = []
+    for node in ast.walk(fn):
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            flows.append((names(node.target), names(node.iter)))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and getattr(node, "value", None) is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            flows.append(({n.id for t in targets if not isinstance(t, (ast.Attribute, ast.Subscript)) for n in ast.walk(t) if isinstance(n, ast.Name)}, names(node.value)))
+    changed = True
+    while changed:  # a source counts once any target it flows into does
+        changed = False
+        for targets, sources in flows:
+            if targets & stored and not sources <= stored:
+                stored |= sources
+                changed = True
+    return stored
+
+
+def _module_statements(tree: ast.Module) -> set:
+    """The statements at module level (inside `if` and `try` blocks too, not in functions or classes)."""
+    cached = getattr(tree, "_mojo_anything_top", None)
+    if cached is None:
+        cached, todo = set(), list(tree.body)
+        while todo:
+            n = todo.pop()
+            cached.add(n)
+            if isinstance(n, (ast.If, ast.Try, ast.With, ast.For, ast.While)):
+                todo.extend(c for field in ("body", "orelse", "finalbody") for c in getattr(n, field, []))
+                todo.extend(c for h in getattr(n, "handlers", []) for c in h.body)
+        tree._mojo_anything_top = cached
+    return cached
+
+
+def _list_depth(annotation: ast.expr) -> int:
+    """How many `list[...]` (`List[...]`) an annotation nests, at its deepest."""
+    if isinstance(annotation, ast.Subscript) and isinstance(annotation.value, (ast.Name, ast.Attribute)) \
+            and (annotation.value.id if isinstance(annotation.value, ast.Name) else annotation.value.attr) in ("list", "List"):
+        return 1 + _list_depth(annotation.slice)
+    if isinstance(annotation, ast.Subscript):
+        return _list_depth(annotation.slice)
+    if isinstance(annotation, ast.Tuple):
+        return max((_list_depth(e) for e in annotation.elts), default=0)
+    if isinstance(annotation, ast.BinOp):  # `list[int] | None`
+        return max(_list_depth(annotation.left), _list_depth(annotation.right))
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            return _list_depth(ast.parse(annotation.value, mode="eval").body)
+        except SyntaxError:
+            return 0
+    return 0
 
 
 def _list_fields(methods: dict, selfnames: dict, containers: set[str]) -> set[str]:
@@ -516,7 +679,7 @@ def _list_fields(methods: dict, selfnames: dict, containers: set[str]) -> set[st
         for v in vs)}
 
 
-def _fresh_row(value: ast.expr, params: dict, level: int = 2) -> bool:
+def _fresh_row(value: ast.expr, params: dict, level: int = 2, shared: frozenset = frozenset()) -> bool:
     """A row the class builds itself for a list-of-lists field: a list display or comprehension
     whose elements are not plainly mutable (or are such rows themselves, down to the third level
     of lists, counting the field: where a port's `List[List[List[T]]]` stops), or `list(...)`.
@@ -525,11 +688,11 @@ def _fresh_row(value: ast.expr, params: dict, level: int = 2) -> bool:
     def part(e: ast.expr) -> bool:
         if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Mult) and any(isinstance(side, (ast.List, ast.ListComp)) for side in (e.left, e.right)):
             # `[x] * n`: a list at the next level
-            return level < 3 and all(_fresh_row(side, params, level + 1) for side in (e.left, e.right) if isinstance(side, (ast.List, ast.ListComp)))
-        return not _mutable_element(e, params) or (level < 3 and _fresh_row(e, params, level + 1))
+            return level < 3 and all(_fresh_row(side, params, level + 1, shared) for side in (e.left, e.right) if isinstance(side, (ast.List, ast.ListComp)))
+        return not _mutable_element(e, params, shared) or (level < 3 and _fresh_row(e, params, level + 1, shared))
 
     if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mult):
-        return all(_fresh_row(side, params, level) for side in (value.left, value.right) if isinstance(side, (ast.List, ast.ListComp)))
+        return all(_fresh_row(side, params, level, shared) for side in (value.left, value.right) if isinstance(side, (ast.List, ast.ListComp)))
     if isinstance(value, ast.List):
         return all(part(e) for e in value.elts)
     if isinstance(value, ast.ListComp):
@@ -538,7 +701,7 @@ def _fresh_row(value: ast.expr, params: dict, level: int = 2) -> bool:
     return isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in ("list", "sorted")
 
 
-def _elements(plan: ClassPlan, methods: dict, selfnames: dict) -> None:
+def _elements(plan: ClassPlan, methods: dict, selfnames: dict, module_mutables: set[str] = frozenset()) -> None:
     """A container field holds immutable elements (record checks every recorded state); what is
     plainly a mutable element is refused here, except a row the class builds itself in a list
     field (a list of lists, which record checks row by row)."""
@@ -548,9 +711,11 @@ def _elements(plan: ClassPlan, methods: dict, selfnames: dict) -> None:
         if name not in selfnames:
             continue
         selfname, params = selfnames[name], _params(fn)
+        declared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
+        shared = frozenset(module_mutables - (_local_names(fn) - set(params) - declared))  # a local of the same name is not it
 
         def refused(value: ast.expr, attr: str) -> bool:
-            return _mutable_element(value, params) and not (attr in lists and _fresh_row(value, params))
+            return _mutable_element(value, params, shared) and not (attr in lists and _fresh_row(value, params, shared=shared))
 
         for node in ast.walk(fn):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _self_attr(node.func.value, selfname) in containers \
@@ -568,7 +733,7 @@ def _elements(plan: ClassPlan, methods: dict, selfnames: dict) -> None:
         for stmt, attr, value in _field_values(fn, selfname):
             if attr in containers and isinstance(value, (ast.List, ast.Set, ast.Tuple, ast.Dict)):
                 for e in (value.values if isinstance(value, ast.Dict) else value.elts):
-                    if e is not None and _mutable_element(e, params) and not (isinstance(value, ast.List) and attr in lists and _fresh_row(e, params)):
+                    if e is not None and _mutable_element(e, params, shared) and not (isinstance(value, ast.List) and attr in lists and _fresh_row(e, params, shared=shared)):
                         plan.block(stmt, f"field {attr}", f"built with a mutable element (`{ast.unparse(e)}`): elements must be immutable")
 
 
