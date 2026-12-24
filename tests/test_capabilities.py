@@ -257,7 +257,7 @@ def test_the_docs_table_is_never_written_from_other_matrices_without_docs(tmp_pa
     shutil.copy(MATRIX, directory / MATRIX.name)
     (directory / "mojo-notes.json").write_text("{}")  # not a matrix: skipped
     assert caps.main(["--matrix-dir", str(directory), "table", "--write"]) == 2
-    assert "--matrix-dir needs --docs" in capsys.readouterr().err
+    assert "pass --docs" in capsys.readouterr().err
     assert caps.main(["--matrix-dir", str(directory), "table"]) == 0 and "| `re` |" in capsys.readouterr().out
 
 

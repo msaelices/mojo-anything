@@ -713,7 +713,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.write:
                 print(packages_table(newest))
             elif docs is None:
-                raise CapabilityError("--matrix-dir needs --docs: the docs' table shows the repo's matrices")
+                raise CapabilityError("no docs to write the table into: pass --docs (with another --matrix-dir, or where there is no docs/capabilities.md)")
             else:
                 print(f"{docs}: {'updated' if write_table(newest, docs) else 'already up to date'}")
             return 0
