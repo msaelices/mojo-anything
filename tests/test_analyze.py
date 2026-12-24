@@ -693,6 +693,52 @@ def test_plain_classes_that_share_nothing_are_accepted(tmp_path):
     assert report["classes"]["Bag"]["fields"] == ["items", "_Bag__n"]
 
 
+def test_rows_a_class_builds_itself_in_a_list_of_lists_field_are_accepted(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        class Grid:
+            def __init__(self, n: int) -> None:
+                self.cells: list[list[int]] = [[0, 0], [0, 0]]
+                for _ in range(n):
+                    self.cells.append([0 for _ in range(n)])
+
+            def put(self, i: int, n: int) -> None:
+                self.cells[i] = [n] * 2
+                self.cells.insert(0, [n, n])
+                self.cells.extend([[n], list(range(n))])
+
+
+        class Cube:
+            def __init__(self) -> None:
+                self.cells: list[list[list[int]]] = [[[0]]]
+
+            def add(self, n: int) -> None:
+                self.cells.append([[n] * 2 for _ in range(2)])
+                self.cells.append([[n * 2, 1]] * 2)
+        """))
+    report = analyze.analyze_unit(str(unit), ["Grid", "Cube"], matrix=MATRIX)
+    assert not [f for f in report["findings"] if f["kind"] == "blocks"], report["findings"]
+
+
+@pytest.mark.parametrize(("body", "line"), [
+    ("self.d: dict[int, list[int]] = {}\n\n    def put(self, k: int) -> None:\n        self.d[k] = [k, k]\n", 6),  # a dict's values are not rows
+    ("self.d: dict[int, list[int]] = {}\n\n    def put(self, k: int) -> None:\n        self.d.setdefault(k, [])\n", 6),
+    ("self.rows: list[list[int]] = []\n\n    def put(self, xs: list[int]) -> None:\n        self.rows.append(xs)\n", 6),  # the caller's list
+    ("self.rows: list[list[int]] = []\n\n    def put(self, xs: list[int]) -> None:\n        self.rows.append([xs])\n", 6),  # a row holding it
+    ("self.rows: list[list[int]] = []\n\n    def put(self, k: int) -> None:\n        self.rows.append({k: 1})\n", 6),  # not a list
+    ("self.rows = set()\n\n    def put(self, k: int) -> None:\n        self.rows.add([k])\n", 6),
+    ("self.rows: list = []\n\n    def put(self, k: int) -> None:\n        self.rows.append([[[k]]])\n", 6),  # four levels: a port stops at three
+    ("self.rows: list = [[[[0]]]]\n", 3),
+    ("self.rows: list = []\n\n    def put(self, k: int) -> None:\n        self.rows.append([[[k] * 2]])\n", 6),
+])
+def test_elements_that_are_not_rows_the_class_builds_stay_refused(tmp_path, body, line):
+    unit = tmp_path / "unit.py"
+    unit.write_text(f"class Box:\n    def __init__(self) -> None:\n        {body}")
+    report = analyze.analyze_unit(str(unit), ["Box"], matrix=MATRIX)
+    found = [(f["line"], f["why"]) for f in report["findings"] if f["kind"] == "blocks"]
+    assert any(ln == line and "mutable element" in why for ln, why in found), found
+
+
 @pytest.mark.parametrize(("body", "extra", "what"), [
     ("def __init__(self):\n        self.a = []\n        self.b = []\n\n    def f(self):\n        return max(self.a, self.b)\n", "", "field a"),
     ("def __init__(self):\n        self.items = []\n\n    def f(self):\n        return sum([], self.items)\n", "", "field items"),

@@ -502,14 +502,56 @@ def _mutable_element(value: ast.expr, params: dict) -> bool:
     return isinstance(value, ast.Name) and value.id in params and bool(_hint_names(params[value.id]) & MUTABLE_HINTS)
 
 
+def _list_fields(methods: dict, selfnames: dict, containers: set[str]) -> set[str]:
+    """The container fields that are lists: every value the class gives them is a list display, a
+    list comprehension or a `list(...)` (`sorted(...)`) call."""
+    values: dict[str, list] = {}
+    for name, fn in methods.items():
+        if name in selfnames:
+            for _, attr, value in _field_values(fn, selfnames[name]):
+                if attr in containers:
+                    values.setdefault(attr, []).append(value)
+    return {attr for attr, vs in values.items() if all(
+        isinstance(v, (ast.List, ast.ListComp)) or (isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id in ("list", "sorted"))
+        for v in vs)}
+
+
+def _fresh_row(value: ast.expr, params: dict, level: int = 2) -> bool:
+    """A row the class builds itself for a list-of-lists field: a list display or comprehension
+    whose elements are not plainly mutable (or are such rows themselves, down to the third level
+    of lists, counting the field: where a port's `List[List[List[T]]]` stops), or `list(...)`.
+    Whether a row ends up twice, or shared with another field, an argument or a result, record
+    checks in every state (#94), as it does for `[0] * n`."""
+    def part(e: ast.expr) -> bool:
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Mult) and any(isinstance(side, (ast.List, ast.ListComp)) for side in (e.left, e.right)):
+            # `[x] * n`: a list at the next level
+            return level < 3 and all(_fresh_row(side, params, level + 1) for side in (e.left, e.right) if isinstance(side, (ast.List, ast.ListComp)))
+        return not _mutable_element(e, params) or (level < 3 and _fresh_row(e, params, level + 1))
+
+    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mult):
+        return all(_fresh_row(side, params, level) for side in (value.left, value.right) if isinstance(side, (ast.List, ast.ListComp)))
+    if isinstance(value, ast.List):
+        return all(part(e) for e in value.elts)
+    if isinstance(value, ast.ListComp):
+        return part(value.elt)
+    # `list(...)`: a copy, flat at the last level (record checks what it holds, at most three levels).
+    return isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in ("list", "sorted")
+
+
 def _elements(plan: ClassPlan, methods: dict, selfnames: dict) -> None:
     """A container field holds immutable elements (record checks every recorded state); what is
-    plainly a mutable element is refused here."""
+    plainly a mutable element is refused here, except a row the class builds itself in a list
+    field (a list of lists, which record checks row by row)."""
     containers = {f for f, k in plan.kinds.items() if k == "container"}
+    lists = _list_fields(methods, selfnames, containers)
     for name, fn in methods.items():
         if name not in selfnames:
             continue
         selfname, params = selfnames[name], _params(fn)
+
+        def refused(value: ast.expr, attr: str) -> bool:
+            return _mutable_element(value, params) and not (attr in lists and _fresh_row(value, params))
+
         for node in ast.walk(fn):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _self_attr(node.func.value, selfname) in containers \
                     and node.func.attr in {"append", "insert", "add", "setdefault", "extend", "update"}:
@@ -517,16 +559,16 @@ def _elements(plan: ClassPlan, methods: dict, selfnames: dict) -> None:
                 if node.func.attr in ("extend", "update"):
                     stored = [e for a in stored if isinstance(a, (ast.List, ast.Tuple, ast.Set)) for e in a.elts]
                 for value in stored:
-                    if _mutable_element(value, params):
+                    if refused(value, node.func.value.attr):
                         plan.block(node, f"field {node.func.value.attr}", f"{name} stores a mutable element (`{ast.unparse(value)}`) in it: a caller could share it; elements must be immutable")
             for t in _targets(node) if isinstance(node, ast.stmt) else []:
                 if isinstance(t, ast.Subscript) and _self_attr(t.value, selfname) in containers and getattr(node, "value", None) is not None \
-                        and _mutable_element(node.value, params):
+                        and refused(node.value, t.value.attr):
                     plan.block(node, f"field {t.value.attr}", f"{name} stores a mutable element (`{ast.unparse(node.value)}`) in it: elements must be immutable")
         for stmt, attr, value in _field_values(fn, selfname):
             if attr in containers and isinstance(value, (ast.List, ast.Set, ast.Tuple, ast.Dict)):
                 for e in (value.values if isinstance(value, ast.Dict) else value.elts):
-                    if e is not None and _mutable_element(e, params):
+                    if e is not None and _mutable_element(e, params) and not (isinstance(value, ast.List) and attr in lists and _fresh_row(e, params)):
                         plan.block(stmt, f"field {attr}", f"built with a mutable element (`{ast.unparse(e)}`): elements must be immutable")
 
 

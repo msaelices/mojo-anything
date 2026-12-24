@@ -47,17 +47,18 @@ def _immutable(value: Any) -> bool:
     return False
 
 
-def _rows(value: Any, seen: set[int], twice: list) -> bool:
-    """A list of lists (at any depth; the port's type stops at three) of immutable values: what a
-    `List[List[T]]` field holds. A row seen before goes in `twice`: one object in the original,
-    two in the port, which a recorded state cannot tell apart."""
+def _rows(value: Any, seen: set[int], twice: list, level: int = 1) -> bool:
+    """A list of lists of immutable values, at most three levels deep (`value` is the first),
+    where the port's `List[List[List[T]]]` stops: what a list-of-lists field holds. A row seen
+    before goes in `twice`: one object in the original, two in the port, which a recorded state
+    cannot tell apart."""
     if type(value) is not list or not value or not all(type(v) is list for v in value):
         return False
     for row in value:
         if id(row) in seen:
             twice.append(row)
         seen.add(id(row))
-        if not (all(_immutable(v) for v in row) or _rows(row, seen, twice)):
+        if not (all(_immutable(v) for v in row) or (level < 2 and _rows(row, seen, twice, level + 1))):
             return False
     return True
 
@@ -102,7 +103,8 @@ def check_field(cls: type, name: str, value: Any, kind: str | None = None, rows:
     if type(value) is dict and all(_immutable(k) and _immutable(v) for k, v in value.items()):
         return
     raise NotRecordable(f"field {name} of a {cls.__name__} held {_describe(value)}: a field holds an immutable value, "
-                        "a list, dict or set of them, or a list of such lists (a caller could share anything else with the instance)")
+                        "a list, dict or set of them, or a list of such lists, three levels at most (a caller could share anything else "
+                        "with the instance, and a port's type stops at List[List[List[T]]])")
 
 
 def _describe(value: Any) -> str:
