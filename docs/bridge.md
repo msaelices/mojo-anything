@@ -85,8 +85,13 @@ the port, and when a default cannot fit the port's type (every call omitting it 
 A list of lists cannot be `mut`: writing it back would put new inner lists in the caller's list,
 where the original changes the caller's own; declare such a parameter `PythonObject`. A list the
 port changes that is also inside another argument (a row of a list of lists) is refused too. record
-refuses a function whose result holds one list twice, or a list that is inside an argument: the
-port would return separate copies, which a caller who changes them later would see.
+refuses a function whose result holds one list twice, or a list that is inside an argument, or
+whose result is a list argument itself that bridge converts to a `List` (`return xs`, even after
+changing it in place): the port would return separate copies, which a caller who changes them
+later would see. On a fresh input (fuzz, gate's held-out draws) such a call fails the verdict. An
+argument the port gets as the caller's own object (`PythonObject`: a dict, a set, an untyped
+one) may be returned as it is. A port that declares such a parameter `List` after all is not
+checked for this: keep it `PythonObject` if the original returns it.
 
 A `str` with lone surrogates cannot become a Mojo `String` and is refused too.
 

@@ -623,6 +623,7 @@ def test_a_row_of_a_field_returned_to_the_caller_is_refused(tmp_path):
     ("return [[0] * 2] * len(g)", "the same list twice inside its result"),
     ("return sorted(g)", "also inside an argument"),
     ("return g[0] if g else []", "also inside an argument"),
+    ("return g", "returned its list argument itself"),
 ])
 def test_a_result_sharing_a_row_is_refused(tmp_path, body, why):
     unit = _unit(tmp_path, f"""\
@@ -756,3 +757,33 @@ def test_a_file_a_method_reads_is_fingerprinted(tmp_path):
     out = tmp_path / "rec"
     record(unit, out, functions=["Reader"], count=20)
     assert "data.txt" in read_recording(out).fingerprint["files"]
+
+
+@pytest.mark.parametrize("code", [
+    "def f(xs: list[int]) -> list[int]:\n    return xs\n",
+    "def f(xs: list[int]) -> list[int]:\n    xs.sort()\n    return xs\n",
+    "def f(n: int, *, xs: list[int]) -> list[int]:\n    return xs\n",
+    "class C:\n    def __init__(self) -> None:\n        self.n = 0\n\n    def m(self, xs: list[int]) -> list[int]:\n        return xs\n",
+    # an instance parameter beside it: the struct's, not a reason to judge nothing copied
+    "class C:\n    def __init__(self) -> None:\n        self.n = 0\n\n    def m(self, o: \"C\", xs: list[int]) -> list[int]:\n        return xs\n",
+])
+def test_a_function_returning_its_own_list_argument_is_refused(tmp_path, code):
+    """The original returns the caller's list; a port gets a copy of a `List` parameter and
+    returns that, so a caller who changes one later would see them come apart, which no recorded
+    value shows (#95)."""
+    unit = tmp_path / "same.py"
+    unit.write_text(code)
+    with pytest.raises(RecordFailed, match="returned its list argument itself"):
+        record(str(unit), tmp_path / "rec", count=20)
+
+
+def test_an_argument_the_port_gets_as_the_callers_own_object_may_be_returned(tmp_path):
+    """A copy, an immutable value, and what bridge passes through as PythonObject (a dict, a set,
+    a list of tuples, an untyped parameter) reach the caller as the original's do."""
+    unit = tmp_path / "copy.py"
+    unit.write_text("def f(xs: list[int]) -> list[int]:\n    return list(xs)\n\n\n"
+                    "def g(t: tuple[int, ...]) -> tuple[int, ...]:\n    return t\n\n\n"
+                    "def h(d: dict[str, int]) -> dict[str, int]:\n    return d\n\n\n"
+                    "def k(ps: list[tuple[int, int]]) -> list[tuple[int, int]]:\n    return ps\n\n\n"
+                    "def u(xs):\n    return xs\n")
+    record(str(unit), tmp_path / "rec", count=20, inputs=None)

@@ -355,3 +355,26 @@ def test_a_fresh_sequence_that_returns_or_changes_an_instance_it_was_given_is_a_
     assert not result.passed and result.shared, result.text()
     assert any("returns an instance it was given" in s for s in result.shares), result.shares
     assert any("changes an instance passed to it" in s for s in result.shares), result.shares
+
+
+FIRST = '''def first(xs: list[int]) -> list[int]:
+    if len(xs) > 6:
+        return xs  # the caller's own list, only on more items than record draws
+    return list(xs)
+'''
+FIRST_PORT = '''def first(xs: List[Int]) raises -> List[Int]:
+    return xs.copy()
+'''
+
+
+def test_an_input_where_the_original_returns_its_own_argument_is_a_finding(tmp_path):
+    unit = tmp_path / "first.py"
+    unit.write_text(FIRST)
+    bridge.new(str(unit), tmp_path / "port")
+    (tmp_path / "port" / "port.mojo").write_text(FIRST_PORT)
+    bridge.build(tmp_path / "port")
+    record.record(str(unit), tmp_path / "rec", count=60, seed=1)
+    (tmp_path / "rec" / "known-diffs.jsonl").write_text(json.dumps({"fn": "first", "condition": "int-beyond-i64", "reason": "64-bit ints"}) + "\n")
+    result = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=SEED, examples=100)
+    assert not result.passed and result.shared, result.text()
+    assert any("returned its list argument itself" in s for s in result.shares), result.shares
