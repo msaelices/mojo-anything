@@ -177,7 +177,7 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
         module_names |= {(a.asname or a.name).split(".")[0] for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
     unit_methods = {m.name for c in unit_classes.values() for m in c.body if isinstance(m, ast.FunctionDef)}
     _positions(plan, methods, selfnames, module_names, unit_methods)
-    _elements(plan, methods, selfnames, _module_mutables(tree, module_values))
+    _elements(plan, methods, selfnames, _module_mutables(tree, module_values), _module_nested(tree))
     # A port's type stops at List[List[List[T]]]: deeper, a field (annotated in a method or the
     # class body) or a method's parameter (the value it brings may become a field) cannot be one.
     deep = "a port's type stops at three (List[List[List[T]]])"
@@ -509,16 +509,49 @@ def _container_use_ok(node: ast.expr, ctx: _Context) -> bool:
 
 
 def _mutable_element(value: ast.expr, params: dict, shared: frozenset = frozenset()) -> bool:
-    """A value stored into a container field that is known to be mutable: a display, a parameter
-    hinted with a mutable type (an untyped one is checked by record), or a name in `shared` (a
-    module-level mutable value: stored, the field and the module would hold one object)."""
+    """A value stored into a container field that is known to be mutable: a display, a fresh
+    container (`list(...)`), or a shared one (`_shared_value`); an `if` expression either of
+    whose branches is one, or a tuple holding one."""
     if isinstance(value, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)):
         return True
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in FRESH_CALLS:
         return True
-    if isinstance(value, ast.Name) and value.id in shared and value.id not in params:
-        return True
-    return isinstance(value, ast.Name) and value.id in params and bool(_hint_names(params[value.id]) & MUTABLE_HINTS)
+    if isinstance(value, ast.IfExp):  # either branch may be what is stored
+        return _mutable_element(value.body, params, shared) or _mutable_element(value.orelse, params, shared)
+    if isinstance(value, ast.Tuple):  # a tuple holding a mutable value is not immutable
+        return any(_mutable_element(e, params, shared) for e in value.elts)
+    return _shared_value(value, params, shared)
+
+
+def _shared_value(value: ast.expr, params: dict, shared: frozenset = frozenset()) -> bool:
+    """A mutable value someone else holds too: a parameter hinted with a mutable type (an untyped
+    one is checked by record), a name in `shared` (a module-level mutable value, or a local bound
+    to one), a row of a parameter hinted as a list of lists, or a row of a module-level display
+    (`shared` names `TABLE[]` when every element of it is a container, `TABLE[?]` when some are,
+    and `TABLE[0]`, `CONFIG['rows']` for each that is); an `if` expression or a tuple holding one."""
+    if isinstance(value, ast.Name):
+        if value.id in params:
+            return bool(_hint_names(params[value.id]) & MUTABLE_HINTS)
+        return value.id in shared
+    if isinstance(value, ast.IfExp):
+        return _shared_value(value.body, params, shared) or _shared_value(value.orelse, params, shared)
+    if isinstance(value, ast.Tuple):
+        return any(_shared_value(e, params, shared) for e in value.elts)
+    if isinstance(value, ast.Subscript) and isinstance(value.value, ast.Name) and not isinstance(value.slice, ast.Slice):
+        name = value.value.id
+        if name in params:
+            return params[name] is not None and _list_depth(_unquote(params[name]) or params[name]) >= 2
+        if f"{name}[]" in shared:
+            return True
+        key = value.slice
+        if isinstance(key, ast.UnaryOp) and isinstance(key.op, ast.USub) and isinstance(key.operand, ast.Constant):
+            key = ast.Constant(-key.operand.value)  # `LIST[-1]`
+        if isinstance(key, ast.Constant):
+            if isinstance(key.value, int) and key.value < 0:  # a negative index names the row from the end
+                return f"{name}[?]" in shared
+            return f"{name}[{key.value!r}]" in shared
+        return f"{name}[?]" in shared
+    return False
 
 
 def _module_mutables(tree: ast.Module | None, module_values: dict | None) -> set[str]:
@@ -631,6 +664,39 @@ def _stored_names(fn: ast.FunctionDef, selfname: str | None, kinds: dict | None 
     return stored
 
 
+def _module_nested(tree: ast.Module | None) -> set[str]:
+    """Rows a module-level display keeps, as `_shared_value` names them: `TABLE[]` when every
+    element is a container (a list of lists), `TABLE[?]` when some are, and the key of each that
+    is (`TABLE[0]`, `CONFIG['rows']`), so `CONFIG['name']` is not taken for a row."""
+    if tree is None:
+        return set()
+    containers = (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)
+    out: set[str] = set()
+    for node in _module_statements(tree):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        names = [t.id for t in targets if isinstance(t, ast.Name)]
+        value = getattr(node, "value", None)
+        if value is None or not names:
+            continue
+        if isinstance(value, (ast.List, ast.Tuple)):
+            keyed = list(enumerate(value.elts))
+        elif isinstance(value, ast.Dict):
+            keyed = [(k.value if isinstance(k, ast.Constant) else None, v) for k, v in zip(value.keys, value.values)]
+        elif isinstance(value, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            keyed = [(None, value.value if isinstance(value, ast.DictComp) else value.elt)] * 2
+        else:
+            continue
+        rows = [k for k, e in keyed if isinstance(e, containers)]
+        if not rows:
+            continue
+        for name in names:
+            out.add(f"{name}[]" if len(rows) == len(keyed) else f"{name}[?]")
+            out |= {f"{name}[{k!r}]" for k in rows if k is not None}
+            if any(k is None for k in rows):  # a key analyze cannot read: any constant one may be a row
+                out.add(f"{name}[?]")
+    return out
+
+
 def _module_statements(tree: ast.Module) -> set:
     """The statements at module level (inside `if` and `try` blocks too, not in functions or classes)."""
     cached = getattr(tree, "_mojo_anything_top", None)
@@ -671,9 +737,9 @@ def _list_fields(methods: dict, selfnames: dict, containers: set[str]) -> set[st
     values: dict[str, list] = {}
     for name, fn in methods.items():
         if name in selfnames:
-            for _, attr, value in _field_values(fn, selfnames[name]):
-                if attr in containers:
-                    values.setdefault(attr, []).append(value)
+            for stmt, attr, value in _field_values(fn, selfnames[name]):
+                if attr in containers:  # `self.cells += [...]` keeps a list a list
+                    values.setdefault(attr, []).append(stmt.value if isinstance(stmt, ast.AugAssign) and isinstance(stmt.op, ast.Add) else value)
     return {attr for attr, vs in values.items() if all(
         isinstance(v, (ast.List, ast.ListComp)) or (isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id in ("list", "sorted"))
         for v in vs)}
@@ -695,16 +761,21 @@ def _fresh_row(value: ast.expr, params: dict, level: int = 2, shared: frozenset 
         return all(_fresh_row(side, params, level, shared) for side in (value.left, value.right) if isinstance(side, (ast.List, ast.ListComp)))
     if isinstance(value, ast.List):
         return all(part(e) for e in value.elts)
-    if isinstance(value, ast.ListComp):
-        return part(value.elt)
+    if isinstance(value, ast.ListComp):  # its own variables are not the module's names
+        own = shared - {n.id for g in value.generators for n in ast.walk(g.target) if isinstance(n, ast.Name)}
+        return part(value.elt) if own == shared else _fresh_row(value, params, level, frozenset(own))
+    if isinstance(value, ast.IfExp):  # `[x] if c else []`: a row either way
+        return _fresh_row(value.body, params, level, shared) and _fresh_row(value.orelse, params, level, shared)
     # `list(...)`: a copy, flat at the last level (record checks what it holds, at most three levels).
     return isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in ("list", "sorted")
 
 
-def _elements(plan: ClassPlan, methods: dict, selfnames: dict, module_mutables: set[str] = frozenset()) -> None:
+def _elements(plan: ClassPlan, methods: dict, selfnames: dict, module_mutables: set[str] = frozenset(),
+              module_nested: set[str] = frozenset()) -> None:
     """A container field holds immutable elements (record checks every recorded state); what is
     plainly a mutable element is refused here, except a row the class builds itself in a list
-    field (a list of lists, which record checks row by row)."""
+    field (a list of lists, which record checks row by row). `module_nested`: module-level names
+    holding rows (`TABLE = [[1], [2]]`), whose subscripts are rows the module keeps."""
     containers = {f for f, k in plan.kinds.items() if k == "container"}
     lists = _list_fields(methods, selfnames, containers)
     for name, fn in methods.items():
@@ -712,33 +783,125 @@ def _elements(plan: ClassPlan, methods: dict, selfnames: dict, module_mutables: 
             continue
         selfname, params = selfnames[name], _params(fn)
         declared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
-        shared = frozenset(module_mutables - (_local_names(fn) - set(params) - declared))  # a local of the same name is not it
+        hiding = _local_names(fn, comprehensions=False) - set(params) - declared  # a local of the same name is not it
+        shared = set(module_mutables - hiding) | {n for n in module_nested if n.split("[")[0] not in hiding}
+        # A local every binding of which is such a value (`r = ROW`, `r = TABLE[0]`, `r = row`) is
+        # that value; one bound otherwise too (`r = [k]`, a loop's variable) is not judged here.
+        bindings: dict[str, list] = {}
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                bindings.setdefault(node.id, []).append(node)
+        simple = {id(node.targets[0] if isinstance(node, ast.Assign) else node.target): node.value for node in ast.walk(fn)
+                  if (isinstance(node, ast.Assign) and len(node.targets) == 1 or isinstance(node, ast.AnnAssign)) and node.value is not None}
+        changed = True
+        while changed:
+            changed = False
+            for local, nodes in bindings.items():
+                if local not in shared and local not in params \
+                        and all(id(n) in simple and _shared_value(simple[id(n)], params, frozenset(shared)) for n in nodes):
+                    shared.add(local)
+                    changed = True
+        # A local every binding of which is a new container: `[row] * n` repeats one such row.
+        fresh_locals = {local for local, nodes in bindings.items()
+                        if all(id(n) in simple and _new_container(simple[id(n)]) for n in nodes)}
+        shared = frozenset(shared)
 
-        def refused(value: ast.expr, attr: str) -> bool:
-            return _mutable_element(value, params, shared) and not (attr in lists and _fresh_row(value, params, shared=shared))
+        def elements(value: ast.expr) -> list[tuple[ast.expr, frozenset]]:
+            """What `value` puts in a container, each with the names shared there (a comprehension's
+            own variables are not the module's)."""
+            own = shared
+            if isinstance(value, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+                own = shared - {n.id for g in value.generators for n in ast.walk(g.target) if isinstance(n, ast.Name)}
+            return [(e, frozenset(own)) for e in _elements_of(value)]
+
+        def field_of(target: ast.expr) -> str | None:
+            """The container field a subscript target writes into, however deep (`self.cells[i][j]`)."""
+            while isinstance(target, ast.Subscript):
+                target = target.value
+            attr = _self_attr(target, selfname)
+            return attr if attr in containers else None
+
+        def refused_in(e: ast.expr, own: frozenset, attr: str, row_ok: bool = True) -> bool:
+            return _mutable_element(e, params, own) and not (row_ok and attr in lists and _fresh_row(e, params, shared=own))
+
+        def block_store(node: ast.AST, attr: str, value: ast.expr) -> None:
+            plan.block(node, f"field {attr}", f"{name} stores a mutable element (`{ast.unparse(value)}`) in it: a caller could share it; elements must be immutable")
 
         for node in ast.walk(fn):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _self_attr(node.func.value, selfname) in containers \
                     and node.func.attr in {"append", "insert", "add", "setdefault", "extend", "update"}:
+                attr = node.func.value.attr
                 stored = node.args[1:] if node.func.attr in ("insert", "setdefault") else node.args
                 if node.func.attr in ("extend", "update"):
-                    stored = [e for a in stored if isinstance(a, (ast.List, ast.Tuple, ast.Set)) for e in a.elts]
-                for value in stored:
-                    if refused(value, node.func.value.attr):
-                        plan.block(node, f"field {node.func.value.attr}", f"{name} stores a mutable element (`{ast.unparse(value)}`) in it: a caller could share it; elements must be immutable")
+                    pairs = [pair for a in stored for pair in elements(a)]
+                else:
+                    pairs = [(v, shared) for v in stored]
+                for value, own in pairs:
+                    if refused_in(value, own, attr):
+                        block_store(node, attr, value)
+            if isinstance(node, ast.AugAssign) and _self_attr(node.target, selfname) in containers:  # `self.cells += [ROW]`
+                for value, own in elements(node.value):
+                    if refused_in(value, own, node.target.attr):
+                        block_store(node, node.target.attr, value)
             for t in _targets(node) if isinstance(node, ast.stmt) else []:
-                if isinstance(t, ast.Subscript) and _self_attr(t.value, selfname) in containers and getattr(node, "value", None) is not None \
-                        and refused(node.value, t.value.attr):
-                    plan.block(node, f"field {t.value.attr}", f"{name} stores a mutable element (`{ast.unparse(node.value)}`) in it: elements must be immutable")
+                attr = field_of(t) if isinstance(t, ast.Subscript) else None
+                if attr is None or getattr(node, "value", None) is None:
+                    continue
+                if isinstance(t.slice, ast.Slice):  # `self.cells[i][:] = row` copies what row holds
+                    pairs = elements(node.value)
+                    row = ast.Subscript(value=node.value, slice=ast.Name(id="_", ctx=ast.Load()), ctx=ast.Load())
+                    if not pairs and _shared_value(row, params, shared):  # `self.cells[:] = TABLE`: its rows, shared
+                        block_store(node, attr, node.value)
+                else:
+                    pairs = [(node.value, shared)]
+                for value, own in pairs:
+                    if refused_in(value, own, attr):
+                        block_store(node, attr, value)
         for stmt, attr, value in _field_values(fn, selfname):
-            if attr in containers and isinstance(value, (ast.List, ast.Set, ast.Tuple, ast.Dict)):
-                for e in (value.values if isinstance(value, ast.Dict) else value.elts):
-                    if e is not None and _mutable_element(e, params, shared) and not (isinstance(value, ast.List) and attr in lists and _fresh_row(e, params, shared=shared)):
+            if attr not in containers or not isinstance(value, ast.expr):
+                continue
+            if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mult):  # `[row] * n`: one row n times
+                for e in (e for side in (value.left, value.right) if isinstance(side, ast.List) for e in side.elts):
+                    if _mutable_element(e, params, shared) or _new_container(e) or (isinstance(e, ast.Name) and e.id in fresh_locals):
+                        plan.block(stmt, f"field {attr}", f"built as `{ast.unparse(value)}`: the same `{ast.unparse(e)}` in every place; elements must be immutable")
+                continue
+            if isinstance(value, (ast.List, ast.Set, ast.Tuple, ast.Dict, ast.ListComp, ast.SetComp, ast.DictComp)):
+                row_ok = isinstance(value, (ast.List, ast.ListComp))
+                for e, own in elements(value):
+                    if refused_in(e, own, attr, row_ok):
                         plan.block(stmt, f"field {attr}", f"built with a mutable element (`{ast.unparse(e)}`): elements must be immutable")
 
 
-def _local_names(fn: ast.FunctionDef) -> set[str]:
-    return set(_params(fn)) | {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+def _new_container(value: ast.expr) -> bool:
+    """A container made right there: a display, a comprehension, `list(...)`, `[0] * n`."""
+    if isinstance(value, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)):
+        return True
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in FRESH_CALLS:
+        return True
+    return isinstance(value, ast.BinOp) and isinstance(value.op, (ast.Mult, ast.Add)) and any(isinstance(side, (ast.List, ast.ListComp)) for side in (value.left, value.right))
+
+
+def _elements_of(value: ast.expr) -> list[ast.expr]:
+    """What a display, a comprehension or `[x] * n` puts in a container: its elements (a dict's
+    values, a comprehension's element)."""
+    if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
+        return list(value.elts)
+    if isinstance(value, ast.Dict):
+        return [v for v in value.values if v is not None]
+    if isinstance(value, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+        return [value.elt]
+    if isinstance(value, ast.DictComp):
+        return [value.value]
+    if isinstance(value, ast.BinOp) and isinstance(value.op, (ast.Mult, ast.Add)):
+        return [e for side in (value.left, value.right) if isinstance(side, (ast.List, ast.Tuple)) for e in side.elts]
+    return []
+
+
+def _local_names(fn: ast.FunctionDef, comprehensions: bool = True) -> set[str]:
+    """Parameters and names the function binds; without `comprehensions`, not a comprehension's
+    own variables (they live inside it only)."""
+    inside = {id(n) for c in ast.walk(fn) if isinstance(c, ast.comprehension) for n in ast.walk(c.target)} if not comprehensions else set()
+    return set(_params(fn)) | {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and id(n) not in inside}
 
 
 def _positions(plan: ClassPlan, methods: dict, selfnames: dict, module_names: set[str], unit_methods: set[str]) -> None:
