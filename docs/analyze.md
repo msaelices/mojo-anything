@@ -36,6 +36,13 @@ Each finding has a kind:
 | `risk` | none: a trap to port with care, with the matrix's note (`/` on ints, slices, `round`, a missing type hint, ...) |
 | `speed` | none: with `--speed`, the original does so little work per call that porting the function alone is unlikely to be much faster (below) |
 
+Community packages' statuses come from a stored snapshot (docs/capabilities.md). When a
+finding names one, the header says the snapshot's date and age; the JSON has them under
+`packages` (`fetched`, `age_days`). `--live-packages` checks every package the matrix names
+for a Python module on the channels as analyze runs (it downloads, as `capabilities packages`
+does, and leaves the stored snapshot as it is); those findings then say "checked on the channel
+now", and `packages.live` lists them.
+
 ## What decides
 
 The rule is shared with `bridge` (DECISIONS.md F3):
