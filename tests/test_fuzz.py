@@ -244,7 +244,7 @@ def test_an_input_where_the_original_shares_a_row_is_a_finding_not_a_skip(tmp_pa
     record.record(str(unit), tmp_path / "rec", count=60, seed=1)  # at most 6 rows: no row shared
     result = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=SEED, examples=100)
     assert not result.passed and result.shared and not result.found, result.text()
-    assert "share a list the port copies" in result.first_line()
+    assert "share a list or an instance the port copies" in result.first_line()
     assert result.shares == ["head: returned a list that is also inside an argument: the port would return a copy"]
 
 
@@ -303,3 +303,55 @@ def test_a_fresh_sequence_that_puts_a_row_in_a_field_twice_is_a_finding(tmp_path
     result = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=SEED, examples=100)
     assert not result.passed and result.shared, result.text()
     assert any("row of it twice" in s for s in result.shares), result.shares
+
+
+ACC = '''class Acc:
+    def __init__(self, n: int) -> None:
+        self.n: int = n
+
+    def pick(self, other: "Acc") -> "Acc":
+        if self.n < 0:
+            return other  # the caller's own instance: only on what the recording never tries
+        return Acc(other.n)
+
+    def take(self, other: "Acc") -> None:
+        if self.n < 0:
+            o = other
+            o.n = 0  # changes the caller's instance: only on what the recording never tries
+'''
+ACC_PORT = '''struct Acc(Copyable, Movable, Writable):
+    var n: Int
+
+    def __init__(out self, n: Int) raises:
+        self.n = n
+
+    def __init__(out self, *, from_state: FromState, var n: Int):
+        self.n = n
+
+    def pick(mut self, other: Acc) raises -> Acc:
+        return Acc(other.n)
+
+    def take(mut self, other: Acc) raises:
+        pass
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("Acc")
+'''
+
+
+def test_a_fresh_sequence_that_returns_or_changes_an_instance_it_was_given_is_a_finding(tmp_path):
+    unit = tmp_path / "acc.py"
+    unit.write_text(ACC)
+    bridge.new(str(unit), tmp_path / "port")
+    stub = (tmp_path / "port" / "port.mojo").read_text()
+    (tmp_path / "port" / "port.mojo").write_text(stub[: stub.index("struct Acc(")] + ACC_PORT)
+    bridge.build(tmp_path / "port")
+    seq = {"seq": {"cls": "Acc", "init": [[1], {}], "steps": [["pick", [{"$new": ["Acc", [2], {}]}], {}], ["take", [{"$new": ["Acc", [3], {}]}], {}]]}}
+    (tmp_path / "inputs.jsonl").write_text(json.dumps(seq) + "\n")
+    record.record(str(unit), tmp_path / "rec", inputs=tmp_path / "inputs.jsonl", count=0)  # never a negative n
+    (tmp_path / "rec" / "known-diffs.jsonl").write_text("".join(
+        json.dumps({"fn": fn, "condition": "int-beyond-i64", "reason": "64-bit ints"}) + "\n" for fn in ("Acc.__init__", "Acc.pick", "Acc.take")))
+    result = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=SEED, examples=100)
+    assert not result.passed and result.shared, result.text()
+    assert any("returns an instance it was given" in s for s in result.shares), result.shares
+    assert any("changes an instance passed to it" in s for s in result.shares), result.shares
