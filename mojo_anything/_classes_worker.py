@@ -435,8 +435,7 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     shared = _shared_containers(classes, obj if obj is not None else built, [*args, *kwargs.values()], result if "err" not in line else None)
     if shared:
         raise SharesRows(f"{fn}: {shared}: a port holds its own copies, so the two would come apart")
-    shared = shared_rows(result, [*args, *kwargs.values()],
-                         copied_args(getattr(obj, method), args, kwargs) if obj is not None else []) if "err" not in line else None
+    shared = shared_rows(result, copied_args(getattr(obj, method), args, kwargs) if obj is not None else []) if "err" not in line else None
     if shared:
         raise SharesRows(f"{fn} {shared}")
     if obj is not None:  # a method: the state after, also when it raised
@@ -451,13 +450,18 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     return line, built
 
 
-def _lists_in(value, out: list, depth: int = 0) -> list:
-    """(id, depth) of every list inside `value`, `value` itself at depth 0, tuples entered too."""
+def _lists_in(value, out: list, depth: int = 0, dicts: bool = False) -> list:
+    """(id, depth) of every list inside `value`, `value` itself at depth 0, tuples entered too, and
+    with `dicts` a dict's values (a result: a port builds the dict from its own lists)."""
     if type(value) is list:
         out.append((id(value), depth))
-    if isinstance(value, (list, tuple)) and depth < 64:
-        for v in value:
-            _lists_in(v, out, depth + 1)
+    if depth < 64:
+        if isinstance(value, (list, tuple)):
+            for v in value:
+                _lists_in(v, out, depth + 1, dicts)
+        elif dicts and type(value) is dict:
+            for v in value.values():
+                _lists_in(v, out, depth + 1, dicts)
     return out
 
 
@@ -489,20 +493,23 @@ def copied_args(fn, args: list, kwargs: dict) -> list:
     return [v for name, v in bound.arguments.items() if name in _CONVERTED[func]]
 
 
-def shared_rows(result, given: list, copied: list = ()) -> str | None:
+def shared_rows(result, copied: list = ()) -> str | None:
     """Why a list inside the result is one object the port would make two of: a row that appears
-    twice, or a row of an argument; or the result is itself a list argument the port gets as a
-    copy (`copied_args`), so it returns a copy too. The value a recording keeps cannot tell; the
-    caller who changes it later can."""
+    twice; or the result is, or holds, a list argument the port gets as a copy (`copied_args`), or
+    a row of one, so it returns a copy too. An argument the port gets as the caller's own object
+    (`PythonObject`) may be returned, whole or inside another value: the port shares it too. The
+    value a recording keeps cannot tell; the caller who changes it later can."""
     if type(result) is list and any(result is v for v in copied):
         return ("returned its list argument itself: the port gets a copy of it (List) and returns that, so a caller who "
                 "changes one would not see it in the other")
-    inside = [i for i, depth in _lists_in(result, []) if depth > 0]
+    inside = [i for i, depth in _lists_in(result, [], dicts=True) if depth > 0]
     if len(inside) != len(set(inside)):
         return "returned the same list twice inside its result: the port would return two lists"
-    rows = {i for v in given for i, depth in _lists_in(v, []) if depth > 0}
-    top = {i for v in given for i, depth in _lists_in(v, []) if depth == 0}
-    if set(inside) & (rows | top) or (type(result) is list and id(result) in rows):
+    rows = {i for v in copied for i, depth in _lists_in(v, []) if depth > 0}
+    top = {id(v) for v in copied if type(v) is list}
+    if set(inside) & top:
+        return "returned one of its list arguments inside its result: the port would return a copy"
+    if set(inside) & rows or (type(result) is list and id(result) in rows):
         return "returned a list that is also inside an argument: the port would return a copy"
     return None
 
