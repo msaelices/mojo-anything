@@ -60,6 +60,10 @@ def _as_set(items: list) -> set:
         return set()
 
 
+def _as_frozenset(items: list) -> frozenset:
+    return frozenset(_as_set(items))
+
+
 def _as_dict(pairs: list) -> dict:
     out = {}
     for k, v in pairs:
@@ -99,9 +103,13 @@ def strategy(shape: Any, depth: int = 0):
     if shape == "list":
         return st.lists(strategy("unknown", depth + 1), max_size=MAX_SIZE)
     kind = shape[0]
-    if kind in ("list", "set", "list-as-tuple"):
+    if kind in ("list", "set", "frozenset", "list-as-tuple"):
         items = st.lists(strategy(shape[1], depth + 1), max_size=0 if depth > 2 else MAX_SIZE)
-        return items.map(_as_set) if kind == "set" else items.map(tuple) if kind == "list-as-tuple" else items
+        if kind == "set":
+            return items.map(_as_set)
+        if kind == "frozenset":
+            return items.map(_as_frozenset)
+        return items.map(tuple) if kind == "list-as-tuple" else items
     if kind == "tuple":
         return st.tuples(*(strategy(s, depth + 1) for s in shape[1]))
     if kind == "dict":

@@ -84,8 +84,10 @@ def shape_of(hint: Any) -> Any:
         return ("union", tuple(shape_of(a) for a in args))
     if origin in (list, typing.List) or hint is list:
         return ("list", shape_of(args[0]) if args else "unknown")
-    if origin in (set, frozenset) or hint in (set, frozenset):
+    if origin is set or hint is set:
         return ("set", shape_of(args[0]) if args else "unknown")
+    if origin is frozenset or hint is frozenset:  # drawn as one: a caller's frozenset hashes, a set does not
+        return ("frozenset", shape_of(args[0]) if args else "unknown")
     if origin is tuple or hint is tuple:
         if len(args) == 2 and args[1] is Ellipsis:
             return ("list-as-tuple", shape_of(args[0]))
@@ -199,15 +201,16 @@ class Generator:
         if shape == "unknown":
             # Walk the types, and within each type its edge values, so every edge value is reached.
             return self.value(MIXED[(i + slot) % len(MIXED)], i // len(MIXED) if edge else i, slot, depth)
-        if shape == "list" or (isinstance(shape, tuple) and shape[0] in ("list", "set", "list-as-tuple")):
+        if shape == "list" or (isinstance(shape, tuple) and shape[0] in ("list", "set", "frozenset", "list-as-tuple")):
             inner = shape[1] if isinstance(shape, tuple) else "unknown"
             n = 0 if depth > 2 else (i + slot) % 5 if edge else self.rng.randint(0, 6)
             items = [self.value(inner, i + k * 7 + 1, slot + k + 1, depth + 1) for k in range(n)]
-            if isinstance(shape, tuple) and shape[0] == "set":
+            if isinstance(shape, tuple) and shape[0] in ("set", "frozenset"):
+                kind = set if shape[0] == "set" else frozenset
                 try:
-                    return set(items)
+                    return kind(items)
                 except TypeError:
-                    return set()
+                    return kind()
             if isinstance(shape, tuple) and shape[0] == "list-as-tuple":
                 return tuple(items)
             return items

@@ -519,3 +519,14 @@ def test_a_refusal_in_a_later_step_counts_against_that_step(tmp_path):
     fuzz._fuzz_classes(["Box"], {"classes": {"Box": {"methods": ["get"]}}}, Original(), None, seed=1, examples=3, settings={},
                        known=[], counter=[0], result=result, per_call=1.0, load_timeout=1.0)
     assert result.undefined == {"Box.__init__": 0, "Box.get": 3}, result.undefined
+
+
+def test_a_frozenset_hint_draws_frozensets():
+    from hypothesis import find
+
+    from mojo_anything import generate
+
+    shape = generate.shape_of(frozenset[int])
+    assert shape == ("frozenset", "int")
+    drawn = find(fuzz.strategy(shape), lambda v: len(v) >= 2)
+    assert type(drawn) is frozenset, drawn

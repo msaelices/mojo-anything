@@ -636,6 +636,52 @@ def test_a_result_sharing_a_row_is_refused(tmp_path, body, why):
         record(unit, tmp_path / "rec", count=20)
 
 
+@pytest.mark.parametrize(("ret", "body", "why"), [
+    ("dict[str, list[int]]", 'return {"a": xs}', "one of its list arguments inside its result"),
+    ("tuple[list[int], int]", "return (xs, 1)", "one of its list arguments inside its result"),
+    ("dict[str, list[int]]", 'return {"a": [xs[0]] if xs else []}', None),  # a list of its own
+])
+def test_a_list_argument_inside_a_result_is_refused(tmp_path, ret, body, why):
+    unit = _unit(tmp_path, f"""\
+        def f(xs: list[int]) -> {ret}:
+            {body}
+        """)
+    _record_or_refuse(unit, tmp_path, why)
+
+
+@pytest.mark.parametrize("unit", [
+    "def f(x) -> dict:\n    return {'value': x}",  # untyped: the port gets the caller's object
+    "def f(xs: list) -> dict:\n    return {'value': xs}",  # a bare list stays PythonObject
+    "def f(x) -> tuple:\n    return (x, 1)",
+    "def f(d: dict[str, list[int]]) -> dict:\n    return {'a': d.get('a', [])}",  # a dict is the caller's
+    "class Box:\n    def __init__(self, n: int) -> None:\n        self.n: int = n\n\n    def wrap(self, x) -> dict:\n        return {'v': x}",
+])
+def test_an_argument_the_port_shares_may_be_inside_a_result(tmp_path, unit):
+    path = tmp_path / "unit.py"
+    path.write_text(unit + "\n")
+    record(str(path), tmp_path / "rec", count=20)
+
+
+def _record_or_refuse(unit, tmp_path, why):
+    if why is None:
+        record(unit, tmp_path / "rec", count=20)
+    else:
+        with pytest.raises(RecordFailed, match=why):
+            record(unit, tmp_path / "rec", count=20)
+
+
+def test_a_frozenset_parameter_is_drawn_as_a_frozenset(tmp_path):
+    """A caller's frozenset hashes; a set drawn in its place would raise where the caller's never does."""
+    unit = _unit(tmp_path, """\
+        def h(s: frozenset[int]) -> int:
+            return len({s: 1}) + sum(s)
+        """)
+    record(unit, tmp_path / "rec", count=30)
+    lines = [json.loads(ln) for ln in (tmp_path / "rec" / CASES_FILE).read_text().splitlines() if ln.strip()]
+    cases = [c for c in lines if c.get("fn") == "h"]
+    assert cases and all("err" not in c and "$frozenset" in json.dumps(c["args"]) for c in cases), cases[:3]
+
+
 def test_a_row_shared_by_two_fields_is_refused(tmp_path):
     unit = _unit(tmp_path, """\
         class Board:

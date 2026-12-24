@@ -482,7 +482,7 @@ def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
         except UnencodableValue as e:
             return {"dropped": f"returned a value record cannot hold: {e}"}
         fn = getattr(module, fn_name)
-        shared = cw.shared_rows(result, [*args, *kwargs.values()], cw.copied_args(fn, args, kwargs))
+        shared = cw.shared_rows(result, cw.copied_args(fn, args, kwargs))
         if shared:
             return {"dropped": shared, "shares": True}
     try:
