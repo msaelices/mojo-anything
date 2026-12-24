@@ -141,7 +141,9 @@ instance from `_from_state` behaving otherwise, shows.
 
 Two kinds of method no port can match are refused by record, with the reason: one that changes
 an instance it was given, and one that returns an instance it was given, itself (the bindings
-hand the port a copy of an instance argument, so the caller would see neither).
+hand the port a copy of an instance argument, so the caller would see neither). On a fresh draw
+(fuzz, gate's held-out checks) reaching either is a finding that fails the verdict, as a shared
+row is, never an input skipped.
 
 ## Identity
 

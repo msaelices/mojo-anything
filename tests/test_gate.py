@@ -252,3 +252,62 @@ def test_the_standalone_run_takes_a_port_folder_given_relative_to_the_working_di
     monkeypatch.chdir(tmp_path)
     case = Case.returned("f", [1], {}, 1, args_after=[1], kwargs_after={})
     assert gate.loads_alone(Path("alone"), gate.alone_calls([case]), timeout=60) is None
+
+
+ACC = '''class Acc:
+    def __init__(self, n: int) -> None:
+        self.n: int = n
+
+    def pick(self, other: "Acc", k: int) -> "Acc":
+        if k != 0:
+            return other  # the caller's own instance: only on what the recording never tries
+        return Acc(other.n)
+
+    def take(self, other: "Acc", k: int) -> None:
+        if k != 0:
+            o = other
+            o.n = 0  # changes the caller's instance: only on what the recording never tries
+'''
+ACC_PORT = '''struct Acc(Copyable, Movable, Writable):
+    var n: Int
+
+    def __init__(out self, n: Int) raises:
+        self.n = n
+
+    def __init__(out self, *, from_state: FromState, var n: Int):
+        self.n = n
+
+    def pick(mut self, other: Acc, k: Int) raises -> Acc:
+        return Acc(other.n)
+
+    def take(mut self, other: Acc, k: Int) raises:
+        pass
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("Acc")
+'''
+
+
+def test_held_out_inputs_where_the_original_shares_an_instance_fail_the_gate(tmp_path):
+    from mojo_anything import record
+
+    unit = tmp_path / "acc.py"
+    unit.write_text(ACC)
+    bridge.new(str(unit), tmp_path / "port")
+    stub = (tmp_path / "port" / "port.mojo").read_text()
+    (tmp_path / "port" / "port.mojo").write_text(stub[: stub.index("struct Acc(")] + ACC_PORT)
+    bridge.build(tmp_path / "port")
+    seq = {"seq": {"cls": "Acc", "init": [[1], {}],
+                   "steps": [["pick", [{"$new": ["Acc", [2], {}]}, 0], {}], ["take", [{"$new": ["Acc", [3], {}]}, 0], {}]]}}
+    (tmp_path / "inputs.jsonl").write_text(json.dumps(seq) + "\n")
+    record.record(str(unit), tmp_path / "rec", inputs=tmp_path / "inputs.jsonl", count=0)  # only k = 0
+    (tmp_path / "rec" / "known-diffs.jsonl").write_text("".join(
+        json.dumps({"fn": fn, "condition": "int-beyond-i64", "reason": "64-bit ints"}) + "\n" for fn in ("Acc.__init__", "Acc.pick", "Acc.take")))
+    result = gate.gate(tmp_path / "rec", tmp_path / "port", str(unit), seed=1, update_baseline=False)
+    checks = {c.name: c for c in result.checks}
+    assert not result.passed
+    for name in ("held-out-fresh", "held-out-near"):
+        check = checks[name]
+        assert not check.ok, (name, check.detail)
+        assert "returns an instance it was given" in check.detail and "changes an instance passed to it" in check.detail, (name, check.detail)
+        assert "cannot be ported as is" in check.fix, (name, check.fix)

@@ -33,8 +33,10 @@ class NotRecordable(Exception):
 
 
 class SharesRows(NotRecordable):
-    """A call whose result shares a list the port would copy (`shared_rows`): on a fresh input
-    (fuzz, gate's held-out draws) a difference, not an input to skip."""
+    """A call where the original shares what the port would copy: a list (`shared_rows`,
+    `_shared_containers`, a row twice in a field) or an instance it was given (changed, or
+    returned itself). On a fresh input (fuzz, gate's held-out draws) a difference, not an input
+    to skip."""
 
 
 def _immutable(value: Any) -> bool:
@@ -369,7 +371,7 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     else:
         given = [v for v in _instances(classes, [*args, *kwargs.values()]) if v is not obj]
         if any(v is g for v in _instances(classes, [result]) for g in given):
-            raise NotRecordable(f"{fn} returns an instance it was given, itself: a port gets a copy of it, so the caller would hold another object")
+            raise SharesRows(f"{fn} returns an instance it was given, itself: a port gets a copy of it, so the caller would hold another object")
         try:
             line["ok"] = encode_value(classes.to_value(result, me=obj))
         except UnencodableValue as e:
@@ -383,7 +385,7 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     for value, before_v, after_v in zip([*args, *kwargs.values()], [*enc_args, *enc_kwargs.values()],
                                         [*line["args_after"], *line["kwargs_after"].values()]):
         if _instances(classes, [value]) and before_v != after_v:
-            raise NotRecordable(f"{fn} changes an instance passed to it: a port gets a copy of it, so the change would not reach the caller")
+            raise SharesRows(f"{fn} changes an instance passed to it: a port gets a copy of it, so the change would not reach the caller")
     shared = _shared_containers(classes, obj if obj is not None else built, [*args, *kwargs.values()], result if "err" not in line else None)
     if shared:
         raise SharesRows(f"{fn}: {shared}: a port holds its own copies, so the two would come apart")

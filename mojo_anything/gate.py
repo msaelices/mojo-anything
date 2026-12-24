@@ -583,7 +583,7 @@ def run_near(recording_dir: Path, port_dir: Path, target: str, calls: list, *, k
             status, line = call_original(original, fn, args, kwargs, self_, registered)
             if status == "error":
                 raise RecordFailed(f"running the original failed; this is a bug in mojo-anything:\n{line}")
-            if status == "ok" and line.get("shares"):  # the original shares a list where the port copies
+            if status == "ok" and line.get("shares"):  # the original shares a list or an instance where the port copies
                 out["shares"].append(f"{fn}: {line['dropped']}")
                 continue
             if status != "ok" or "dropped" in line:
@@ -945,13 +945,16 @@ def gate(
             result.loosened.append(f"{accepted} fresh held-out inputs accepted by {known_path.name}")
         if found.passed:
             return Check("held-out-fresh", True, f"{total} fresh inputs compared in {len(found.compared)} functions")
-        problems = [f"{text} (the port copies it)" for text in found.shares]
+        problems = list(found.shares)
         problems += [f"{f.fn}: {f.channel} on {f.call_text()}" for f in found.found]
         problems += [f"{f.fn}: inconclusive on {f.call_text()}" for f in found.unstable]
         problems += [f"{fn}: nothing compared" for fn in found.not_compared] + [f"{fn}: not in the port" for fn in found.missing]
-        return Check("held-out-fresh", False, "; ".join(problems[:5]),
-                     "the port matches the recording but not inputs it never saw: port the logic, not the recorded answers "
-                     f"(fuzz --seed {seed} shows each, and --append adds it to the recording)")
+        fix = ("the port matches the recording but not inputs it never saw: port the logic, not the recorded answers "
+               f"(fuzz --seed {seed} shows each, and --append adds it to the recording)")
+        if found.shares:  # no port can match these, and a recording cannot hold them: nothing to append
+            shares = "the original shares a list or an instance there that the port copies: it cannot be ported as is"
+            fix = f"{shares}; for the other differences, {fix}" if found.found or found.unstable or found.missing else shares
+        return Check("held-out-fresh", False, "; ".join(problems[:5]), fix)
     _add(result, _checked(result, "held-out-fresh", "run fuzz to see why it cannot compare", fresh))
 
     # held-out-near: recorded calls with one argument changed.
@@ -966,7 +969,7 @@ def gate(
             result.loosened.append(f"{got['accepted']} near held-out calls accepted by {known_path.name}")
         if got["shares"]:
             return Check("held-out-near", False, "; ".join(got["shares"][:5]),
-                         "the original shares a list there that the port copies: it cannot be ported as is")
+                         "the original shares a list or an instance there that the port copies: it cannot be ported as is")
         if got["compared"] == 0:
             return Check("held-out-near", False, f"0 of {len(calls)} compared: the original crashed, timed out or gave a value record cannot hold on every one",
                          "check the original's behavior near the recorded inputs")
