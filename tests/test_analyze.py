@@ -999,3 +999,84 @@ def test_a_parameter_named_like_a_global_is_the_callers(tmp_path):
                     "def get(k: int) -> int:\n    return len(G) + k\n")
     report = analyze.analyze_unit(str(unit), ["get"], matrix=MATRIX)
     assert not any("mutable module state" in f["why"] for f in report["findings"]), report["findings"]
+
+
+@pytest.mark.parametrize("body", [
+    "self.cells += [ROW]",
+    "self.cells = [ROW] * 3",
+    "self.cells = [[0] * 2] * 3",  # one row, three times
+    "self.cells = [ROW for _ in range(3)]",
+    "self.cells.append(ROW if k else [1])",
+    "self.cells.append((ROW, 1))",
+    "r = ROW\n        self.cells.append(r)",
+    "self.cells[0][0] = ROW",
+    "self.cells.append(TABLE[0])",
+    "self.cells.append(grid[0])",  # a row of a parameter
+    "self.cells.extend([ROW for _ in range(2)])",
+    "[ROW for ROW in range(2)]\n        self.cells.append(ROW)",  # a comprehension's ROW is not the module's
+    "self.cells = [[0] * k] * k",  # one row, k times
+    "row = [0] * k\n        self.cells = [row] * k",
+    "self.cells.append(CONFIG['rows'])",
+    "self.cells[:] = TABLE",  # the rows, shared
+    "self.cells[:] = grid",
+])
+def test_each_way_of_storing_a_shared_list_in_a_field_is_refused(tmp_path, body):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        ROW: list[int] = [0, 0]
+        TABLE = [[1, 2], [3, 4]]
+        CONFIG = {"name": 1, "rows": [1, 2]}
+
+
+        class Grid:
+            def __init__(self) -> None:
+                self.cells: list[list[int]] = [[0, 0]]
+
+            def put(self, k: int, grid: list[list[int]]) -> None:
+                BODY
+        """).replace("BODY", body))
+    report = analyze.analyze_unit(str(unit), ["Grid"], matrix=MATRIX)
+    assert any(f["kind"] == "blocks" and "field cells" in f["what"] for f in report["findings"]), report["findings"]
+
+
+@pytest.mark.parametrize("body", [
+    "self.cells.append([k] if k else [])",  # a row of its own either way
+    "self.cells += [[k, k]]",
+    "self.cells = [[0] * 2 for _ in range(3)]",
+    "self.cells = [list(r) for r in TABLE]",
+    "self.cells.append(list(TABLE[0]))",
+    "self.cells.append(TABLE[0][:])",
+    "self.cells.append([TABLE[0][0], k])",
+    "r = [k]\n        self.cells.append(r)",
+    "self.cells.append([x for x in grid[0]])",
+    "self.n = (k, 1)",
+    "r = [k, k] if k > 0 else [0, 0]\n        self.cells.append(r)",
+    "r = TABLE[0][:] if k else [0]\n        self.cells.append(r)",
+    "cur = START\n        for _ in range(k):\n            cur = [cur[0] + 1, cur[1]]\n            self.cells.append(cur)",
+    "self.names.append(CONFIG['name'])",
+    "self.names.append(LEVELS[0])",
+    "self.cells = [[k] for ROW in range(3)]",
+    "self.cells = [ROW for ROW in range(3)]",  # its own ROW: ints
+    "self.cells[0][:] = START",
+])
+def test_rows_of_its_own_and_copies_are_not_refused(tmp_path, body):
+    unit = tmp_path / "unit.py"
+    unit.write_text(textwrap.dedent("""\
+        TABLE = [[1, 2], [3, 4]]
+        START = [0, 0]
+        ROW = [1, 2]
+        CONFIG = {"name": "grid", "sizes": [1, 2, 3]}
+        LEVELS = [1, 2, [3, 4]]
+
+
+        class Grid:
+            def __init__(self) -> None:
+                self.cells: list[list[int]] = [[0, 0]]
+                self.names: list[int | str] = []
+                self.n = (0, 0)
+
+            def put(self, k: int, grid: list[list[int]]) -> None:
+                BODY
+        """).replace("BODY", body))
+    report = analyze.analyze_unit(str(unit), ["Grid"], matrix=MATRIX)
+    assert not any(f["kind"] == "blocks" for f in report["findings"]), report["findings"]
