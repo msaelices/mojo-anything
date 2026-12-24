@@ -339,8 +339,9 @@ def handle(state: State, target: str, request) -> object:
         _, seq = request
         try:
             lines = cw.run(state.module, state.classes, seq)
-        except cw.NotRecordable as e:
-            return {"refused": str(e), **({"shares": True} if isinstance(e, cw.Unmatchable) else {})}
+        except cw.NotRecordable as e:  # `fn`: the call that broke the rule, when known
+            return {"refused": str(e), **({"fn": e.fn} if getattr(e, "fn", None) else {}),
+                    **({"shares": True} if isinstance(e, cw.Unmatchable) else {})}
         fields = {cls.__name__: names for cls, names in state.classes.fields.items() if names is not None}
         return {"lines": lines, "fields": fields, "qualnames": {cls.__name__: state.classes.qualname(cls) for cls in state.classes.fields}}
     if kind == "bench":

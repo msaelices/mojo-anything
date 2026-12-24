@@ -494,3 +494,28 @@ def test_a_fresh_sequence_doing_what_no_port_can_is_a_finding(tmp_path, result, 
     found = fuzz.fuzz(tmp_path / "rec", tmp_path / "port", str(unit), seed=1, examples=100)
     assert not found.passed and found.shared, found.text()
     assert any(why in s for s in found.shares), found.shares
+
+
+def test_a_refusal_in_a_later_step_counts_against_that_step(tmp_path):
+    """The worker names the step that broke a rule; fuzz counts it there, not on the constructor."""
+    unit = tmp_path / "blame.py"
+    unit.write_text(WRAP.format(result="1").replace("def get(self, k: int)", "def get(self, k)"))  # untyped: a skip, not a finding
+    seq = {"cls": "Box", "init": [[1], {}], "steps": [["get", [1], {}], ["get", [9], {}]]}
+    real = fuzz.Original(str(unit), 5.0, 30.0)
+    try:
+        real.request(("register_classes", ["Box"]), 30)
+        status, answer = real.request(("run_seq", seq), 30)
+    finally:
+        real.close()
+    assert status == "ok" and answer["fn"] == "Box.get" and not answer.get("shares"), answer
+
+    class Original:  # the real worker's answer, for planned sequences
+        def request(self, req, timeout=None):
+            if req[0] == "plan_classes":
+                return "ok", {"classes": {"Box": {"sequences": [seq] * 3}}}
+            return "ok", answer if req[0] == "run_seq" else None
+
+    result = fuzz.Result(seed=1, examples=3)
+    fuzz._fuzz_classes(["Box"], {"classes": {"Box": {"methods": ["get"]}}}, Original(), None, seed=1, examples=3, settings={},
+                       known=[], counter=[0], result=result, per_call=1.0, load_timeout=1.0)
+    assert result.undefined == {"Box.__init__": 0, "Box.get": 3}, result.undefined
