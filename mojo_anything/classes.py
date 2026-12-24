@@ -806,9 +806,6 @@ def _elements(plan: ClassPlan, methods: dict, selfnames: dict, module_mutables: 
                         if all(id(n) in simple and _new_container(simple[id(n)]) for n in nodes)}
         shared = frozenset(shared)
 
-        def refused(value: ast.expr, attr: str) -> bool:
-            return _mutable_element(value, params, shared) and not (attr in lists and _fresh_row(value, params, shared=shared))
-
         def elements(value: ast.expr) -> list[tuple[ast.expr, frozenset]]:
             """What `value` puts in a container, each with the names shared there (a comprehension's
             own variables are not the module's)."""
