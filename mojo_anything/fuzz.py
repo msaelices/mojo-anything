@@ -183,7 +183,7 @@ class Result:
     found: list[Found] = field(default_factory=list)
     unstable: list[Found] = field(default_factory=list)  # the original did something else again
     missing: list[str] = field(default_factory=list)  # recorded, but not in the port
-    shares: list[str] = field(default_factory=list)  # why the original shares a list or an instance the port copies, once each
+    shares: list[str] = field(default_factory=list)  # why the original does what no port can match (shares what the port copies, changes state outside the fields), once each
     shared: int = 0  # inputs where it does
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # from verify: not loosenings, said on the first line
@@ -206,7 +206,7 @@ class Result:
         if self.unstable:
             line += f"; {len(self.unstable)} inconclusive"
         if self.shares:
-            line += f"; {self.shared} share a list or an instance the port copies"
+            line += f"; {self.shared} do what no port can match (share a list or an instance the port copies, or keep state outside the fields)"
         loosened = []
         if sum(self.accepted.values()):
             loosened.append(f"{sum(self.accepted.values())} differences accepted by {self.known_name}")
@@ -307,7 +307,7 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
         status, line = original.request(("call", fn, args_enc, kwargs_enc))
         if status == "error":
             raise FuzzFailed(f"running the original failed; this is a bug in mojo-anything:\n{line}")
-        if status == "ok" and line.get("shares"):  # the original shares a list or an instance where the port copies
+        if status == "ok" and line.get("shares"):  # the original does what no port can match
             result.shared += 1
             if f"{fn}: {line['dropped']}" not in result.shares:
                 result.shares.append(f"{fn}: {line['dropped']}")

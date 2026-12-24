@@ -143,7 +143,12 @@ Two kinds of method no port can match are refused by record, with the reason: on
 an instance it was given, and one that returns an instance it was given, itself (the bindings
 hand the port a copy of an instance argument, so the caller would see neither). On a fresh draw
 (fuzz, gate's held-out checks) reaching either is a finding that fails the verdict, as a shared
-row is, never an input skipped.
+row is, never an input skipped; so is a method that changes a module global or a class attribute
+(the fields are all the state a port has), hands out its instance or a field's container, or
+leaves an instance with other fields. A field holding a value its rule refuses (a list in an
+`int` field) is one too when every parameter of the class's methods is typed, so the class's own
+code put it there; with an untyped (or `Any`) parameter it is skipped, since the generator draws
+lists for those and counting them would fail every such class.
 
 ## Identity
 

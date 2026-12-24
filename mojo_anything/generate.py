@@ -412,15 +412,49 @@ def mutated_module_names(module) -> set[str]:
     for func in ast.walk(tree):
         if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
+        # A local bound to a module-level name (`g = G`, `g: list = G`, `g, h = G, 0`, `(g := G)`)
+        # is that name: changing it changes the module's. A parameter is the caller's, never it.
+        a = func.args
+        params = {x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs, *([a.vararg] if a.vararg else []), *([a.kwarg] if a.kwarg else [])]}
+        alias: dict[str, set[str]] = {}
+
+        def bind(target, value) -> None:
+            if isinstance(target, ast.Name) and isinstance(value, ast.Name) and target.id not in params:
+                alias.setdefault(target.id, set()).update(alias.get(value.id, set()) | ({value.id} - params))
+            elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) and len(target.elts) == len(value.elts):
+                for t, v in zip(target.elts, value.elts):
+                    bind(t, v)
+
+        for _ in range(3):
+            for node in ast.walk(func):
+                if isinstance(node, ast.Assign):
+                    for t in node.targets:
+                        bind(t, node.value)
+                elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                    bind(node.target, node.value)
+
+        def changed(name: str) -> None:
+            if name not in params:
+                mutated.add(name)
+            mutated.update(alias.get(name, ()))
+
         for node in ast.walk(func):
             if isinstance(node, ast.Global):
                 mutated.update(node.names)
             elif isinstance(node, (ast.Subscript, ast.Attribute)) and isinstance(node.ctx, (ast.Store, ast.Del)) and isinstance(node.value, ast.Name):
-                mutated.add(node.value.id)
+                changed(node.value.id)
             elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Subscript) and isinstance(node.target.value, ast.Name):
-                mutated.add(node.target.value.id)
+                changed(node.target.value.id)
+            elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id in alias:
+                # `g += [k]` changes a list (dict, set) in place; on an int or a str it rebinds g.
+                for name in alias[node.target.id]:
+                    if isinstance(getattr(module, name, None), (list, dict, set, bytearray)):
+                        mutated.add(name)
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) and node.func.attr in MUTATING_METHODS:
-                mutated.add(node.func.value.id)
+                changed(node.func.value.id)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.NamedExpr) \
+                    and isinstance(node.func.value.target, ast.Name) and node.func.attr in MUTATING_METHODS:
+                changed(node.func.value.target.id)  # `(y := G).append(k)`
     return mutated & top
 
 
