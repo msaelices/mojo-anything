@@ -347,7 +347,23 @@ def handle(state: State, target: str, request) -> object:
         from mojo_anything import _timing
 
         _, fn_name, cases, min_time, samples, cpu, fresh, loops, _share = request
-        return _timing.time_calls(getattr(state.module, fn_name), cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops)
+        cls_name, _, method = fn_name.rpartition(".")
+        if not cls_name:
+            return _timing.time_calls(getattr(state.module, fn_name), cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops)
+        # A constructor or a method (docs/bench.md): each call on an instance rebuilt from its
+        # recorded state, as diff replays it, built before the clock starts.
+        if state.classes is None:
+            state.classes = cw.Classes(state.module)
+        classes, cls = state.classes, getattr(state.module, cls_name)
+        classes.register(cls)
+
+        def prepare(args, kwargs, self_state=None):
+            args, kwargs = [classes.from_value(a) for a in args], {k: classes.from_value(v) for k, v in kwargs.items()}
+            if method == "__init__":
+                return cls, args, kwargs
+            return getattr(classes.rebuild(cls, self_state), method), args, kwargs
+
+        return _timing.time_calls(None, cases, min_time=min_time, samples=samples, cpu=cpu, fresh=True, loops=loops, prepare=prepare)
     if kind == "speed":
         _, name, calls, count, seed, min_time, call_limit, budget, (bridge_ns, per_item_ns, crossings) = request
         return speed(state.module, name, calls, count, seed, min_time, call_limit, budget,

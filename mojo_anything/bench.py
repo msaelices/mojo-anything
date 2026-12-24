@@ -26,7 +26,7 @@ from pathlib import Path
 
 from mojo_anything import bridge, diff
 from mojo_anything.cases import _atomic_write, case_line, read_recording
-from mojo_anything.diff import KNOWN_DIFFS_FILE, DiffFailed, Port, denied_paths, preflight
+from mojo_anything.diff import KNOWN_DIFFS_FILE, DiffFailed, Port, denied_paths, in_port, preflight
 from mojo_anything._timing import MAX_LOOPS
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, Original, RecordFailed
 
@@ -289,7 +289,7 @@ def bench(
     cases: dict[str, list] = {}
     changes_args: set[str] = set()  # functions that change their arguments: fresh ones for every call
     for case in rec.cases:
-        if case.fn not in spec["functions"]:
+        if not in_port(spec, case.fn):
             result.not_benched[case.fn] = "not in the port"
         elif case.fn in differing:
             result.not_benched[case.fn] = "differs from the recording: bench times only what passes diff"
@@ -297,8 +297,10 @@ def bench(
             result.not_benched[case.fn] = "a known difference was accepted for it: bench times only what matches the recording"
         elif case.err is not None or case.has_ok:
             line = json.loads(case_line(case))
-            cases.setdefault(case.fn, []).append([line["args"], line["kwargs"]])
-            if line["args_after"] != line["args"] or line["kwargs_after"] != line["kwargs"]:
+            # A method's call carries the instance's state before it: both sides build the
+            # instance from it before the clock starts, a fresh one for every call.
+            cases.setdefault(case.fn, []).append([line["args"], line["kwargs"], *([line["self"]] if "self" in line else [])])
+            if line["args_after"] != line["args"] or line["kwargs_after"] != line["kwargs"] or "." in case.fn:
                 changes_args.add(case.fn)
     for fn in sorted({c.fn for c in rec.cases} - set(cases) - set(result.not_benched)):
         result.not_benched[fn] = "no recorded call returned or raised (only timeouts or crashes)"
@@ -315,6 +317,10 @@ def bench(
         workers = {"original": original, "port": port}
         try:
             _start_pinned([original, port], result.cpu)
+            if spec.get("classes"):  # instances given as arguments are rebuilt as the recorded classes
+                status, answer = original.request(("register_classes", sorted(spec["classes"])), load_timeout)
+                if status != "ok":
+                    raise BenchFailed(f"the original cannot register its classes: {status}: {answer}")
 
             def timing(side: str, fn: str, calls: list, *, calibrate: bool = False, share: bool = False) -> dict:
                 request = ("bench", fn, calls, min_time, 1, result.cpu, fn in changes_args, None if calibrate else loops[side, fn], share)
@@ -365,7 +371,8 @@ def bench(
                          "port it together with its caller, or pass the work in batches")
         short = [side for side in ("original", "port") if first[fn][side]["short"]]
         if short:
-            notes.append(f"samples shorter than --min-time on the {' and '.join(short)}: fresh copies of its arguments take long to "
+            what = "a fresh instance for each call takes" if "." in fn else "fresh copies of its arguments take"
+            notes.append(f"samples shorter than --min-time on the {' and '.join(short)}: {what} long to "
                          "prepare, so the numbers are noisier")
         t.note = "; ".join(notes)
         result.timings.append(t)

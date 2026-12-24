@@ -221,7 +221,7 @@ class PythonTime:
         cls.entry, cls.kept, cls.runtime_file = runtime.call.__code__, runtime.python_call.__code__, runtime.call.__code__.co_filename
 
     @classmethod
-    def share(cls, fn, cases: list, loops: int, fresh: bool) -> float | None:
+    def share(cls, fn, cases: list, loops: int, fresh: bool, prepare=None) -> float | None:
         """The share of the calls' time spent in Python functions the port calls, or None if it
         cannot be measured."""
         if cls.tool is None:
@@ -230,12 +230,33 @@ class PythonTime:
 
         events = sys.monitoring.events
         cls.depth, cls.total = 0, 0
-        sys.monitoring.set_events(cls.tool, events.PY_START | events.PY_RESUME | events.PY_RETURN | events.PY_YIELD | events.PY_UNWIND)
+        wanted = events.PY_START | events.PY_RESUME | events.PY_RETURN | events.PY_YIELD | events.PY_UNWIND
+        # On only while the clock runs: building instances from their state is not the calls' time.
+        watch = (lambda: sys.monitoring.set_events(cls.tool, wanted), lambda: sys.monitoring.set_events(cls.tool, 0))
         try:
-            elapsed, _, _ = _timing.run_passes(fn, cases, loops, fresh)
+            elapsed, _, _ = _timing.run_passes(fn, cases, loops, fresh, prepare, watch)
         finally:
             sys.monitoring.set_events(cls.tool, 0)
         return min(1.0, cls.total / elapsed) if elapsed else None
+
+
+def bench_target(shim, fn_name: str):
+    """What bench times for `fn_name`: (the function, None), or for a constructor or a method of
+    a class, (None, prepare): each call on an instance built from its recorded state with the
+    shim's `_from_state`, before the clock starts, as diff replays it."""
+    cls_name, _, method = fn_name.rpartition(".")
+    if not cls_name:
+        return getattr(shim, fn_name), None
+    classes = ShimClasses(shim)
+    cls = classes.by_name[cls_name]
+
+    def prepare(args, kwargs, self_state=None):
+        args, kwargs = [classes.from_value(a) for a in args], {k: classes.from_value(v) for k, v in kwargs.items()}
+        if method == "__init__":
+            return cls, args, kwargs
+        return getattr(cls._from_state(self_state), method), args, kwargs
+
+    return None, prepare
 
 
 _capture_file = None  # made before isolation: new files in expanded folders cannot be read after
@@ -431,9 +452,10 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
                 from mojo_anything import _timing
 
                 _, fn_name, cases, min_time, samples, cpu, fresh, loops, share = request
-                fn = getattr(loaded, fn_name)
-                timed = _timing.time_calls(fn, cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops)
-                timed["python_share"] = PythonTime.share(fn, cases, timed["loops"], fresh) if share else None
+                fn, prepare = bench_target(loaded, fn_name)
+                fresh = fresh or prepare is not None
+                timed = _timing.time_calls(fn, cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops, prepare=prepare)
+                timed["python_share"] = PythonTime.share(fn, cases, timed["loops"], fresh, prepare) if share else None
                 answer = ("ok", timed)
             elif request[0] == "chain" and loaded is not None:
                 answer = ("ok", chain(loaded, *request[1:]))

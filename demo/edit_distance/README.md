@@ -13,7 +13,7 @@ field, which bridge could not convert until [#94](https://github.com/msaelices/m
 | `original/` | the original (see `NOTICE.md`) |
 | `port/` | `port.mojo`, `test_edit_distance.mojo` (the original's doctests, code points, the table each method leaves behind, both methods agreeing, a 50,000-letter word), and what bridge generates |
 | `recording/` | 322 recorded cases and `gate.json` |
-| `time_methods.py` | the timings below, until bench times methods |
+| `time_methods.py` | the timings per word size below (bench times the recorded mix) |
 | `inputs.jsonl` | 19 sequences of calls added to the generated ones: the doctests, accents, CJK, emoji and a combining accent, code points sharing their low 16 bits, DNA-like words of 8 to 183 letters, and two words of 300 and 400 letters for the bottom-up method only |
 
 ## The verdict
@@ -87,8 +87,27 @@ class call its methods and use the distance they return.
 
 ## Speed
 
-`bench` does not time methods yet ([#100](https://github.com/msaelices/mojo-anything/issues/100)),
-so these are `timeit` through the shim (bridge included), on one pinned CPU, the best of 5
+`bench`, over the recorded calls (most words a few letters long, the longest 400), through the
+shim, on one pinned CPU, on the copy built above:
+
+```sh
+pixi run python -m mojo_anything.bench "$tmp/edit_distance/recording" "$tmp/edit_distance/port" --target "$tmp/edit_distance/original/edit_distance.py"
+```
+
+```
+bench: 3 functions timed: 2 faster, 0 same, 1 slower (both sides pinned to CPU 10, every thread)
+
+  EditDistance.__init__            slower    0.43x  original 180 ns, port 423 ns per call  (margin 18%, 69 recorded calls)
+                                   the original takes 180 ns per call, less than crossing the bridge costs: port it together with its caller, or pass the work in batches
+  EditDistance.min_dist_top_down   faster    7.68x  original 208 µs, port 26.7 µs per call  (margin 10%, 137 recorded calls)
+  EditDistance.min_dist_bottom_up  faster   18.63x  original 576 µs, port 30.7 µs per call  (margin 13%, 116 recorded calls)
+```
+
+Each method call runs on an instance built from its recorded state before the clock starts, so
+the time is the call's. The constructor only sets three empty fields: building the Mojo struct
+through the bridge costs more than that.
+
+Per word size, `timeit` through the shim (bridge included), on one pinned CPU, the best of 5
 (`taskset -c 3 pixi run python demo/edit_distance/time_methods.py`, after `bridge build`):
 
 | Method | Words | Original | Port | Speedup |
@@ -122,4 +141,4 @@ languages.
 - **The review** caught what no check could: the first port recursed on the native stack, and
   crashed the process on long words where the original raises `RecursionError`. gate and fuzz run
   short words on the main thread; the port now keeps its own stack.
-- **bench** cannot time methods yet (#100). Field reads converted the whole state, until #101.
+- **bench** could not time methods until [#100](https://github.com/msaelices/mojo-anything/issues/100). Field reads converted the whole state, until #101.

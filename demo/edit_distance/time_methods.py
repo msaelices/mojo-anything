@@ -1,4 +1,4 @@
-"""Time the original's methods and the port's through its shim, until bench times methods (#100).
+"""Time the original's methods and the port's through its shim, per word size (bench times the recorded mix).
 
 From the repo root, after `bridge build demo/edit_distance/port`:
 

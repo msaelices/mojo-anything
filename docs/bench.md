@@ -29,9 +29,19 @@ of `gate`.
   thread escaped it, the first line says so.
 - **The port through its shim:** checking arguments, converting them to Mojo and back, and
   writing back the lists it changes cost the caller, so they count.
+- **Constructors and methods of a ported class** (docs/classes.md), as `Class.method`, the way
+  diff replays them: each recorded call of a method runs on an instance built from the state the
+  recording holds for it, on each side (the original's rebuilt without `__init__`, the port's
+  with its shim's `_from_state`), a fresh one for every call, built before the clock starts. So
+  the time is the call's, not that of building the instance or converting its fields; a
+  constructor's time is building one through the shim, from its arguments. Instances given as
+  arguments are built the same way.
 - Arguments are prepared before the clock starts. A function the recording shows changing its
-  arguments gets fresh ones per call, prepared in chunks of at most 64 MiB pickled (more in
-  memory); others reuse the same ones. On both sides, output goes to /dev/null and the garbage
+  arguments gets fresh ones per call, and a method a fresh instance, prepared in chunks of about
+  64 MiB in memory (twice a pass's Python objects, measured with `tracemalloc`, for the copy a
+  port's instance holds in Mojo; never less than pickled) and at most 65,536 calls; what the
+  calls themselves keep in their instances comes on top, until the chunk is done. Others reuse
+  the same ones. On both sides, output goes to /dev/null and the garbage
   collector is off while a sample runs.
 
 ## The numbers
