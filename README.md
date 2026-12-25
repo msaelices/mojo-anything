@@ -80,7 +80,7 @@ You are told up front what can be ported and what stays in Python:
   generators (`yield`): a class hierarchy or a generator stays in Python.
 - **The tool's limit today.** A class is ported whole, as a Mojo struct, or refused whole: it
   needs no base class, no decorator (on the class or its methods), no field that holds another
-  instance, and no list field the caller passed in or the class hands out
+  instance, and no list or dict field the caller passed in or the class hands out
   ([docs/classes.md](docs/classes.md) has the full list). Ported hierarchies are
   [#85](https://github.com/msaelices/mojo-anything/issues/85).
 - **Packages.** Mojo's standard library has no regular expressions, JSON or dates. Community

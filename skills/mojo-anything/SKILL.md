@@ -102,7 +102,7 @@ $MA record path/to/unit.py --out recordings/<unit> [--fn a --fn b] [--from-tests
 ```
 
 `--fn` repeats, once per function or class. Give bridge and record the same set: gate refuses a
-bridged function left as a stub, recorded or not.
+bridged function or class left as a stub, recorded or not.
 
 Use `--from-tests` when the original has tests: their calls are the realistic ones. If record
 warns that most cases of a function raise, the generated inputs rarely reach the logic (wrong
