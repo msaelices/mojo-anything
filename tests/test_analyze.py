@@ -139,7 +139,7 @@ def test_constructs_are_found_and_weighed_by_the_matrix(tmp_path):
 
 
 def test_powers_and_find_are_risks_where_the_port_may_differ(tmp_path):
-    lines = {"n ** 2": [], "n ** k": ["float-pow", "int-negative-power"], "n ** -1": ["float-pow", "int-negative-power"],
+    lines = {"n ** 2": [], "n ** +2": [], "n ** k": ["float-pow", "int-negative-power"], "n ** -1": ["float-pow", "int-negative-power"],
              "n ** 0.5": ["float-pow"], "n ** -0.5": ["float-pow"], "pow(n, k)": ["float-pow", "int-negative-power"], "pow(n, 2)": [],
              "math.pow(n, k)": ["float-pow"], "s.find('a')": ["str-find"], "s.rfind('a')": ["str-find"]}
     ids = {"float-pow", "int-negative-power", "str-find"}
@@ -149,6 +149,8 @@ def test_powers_and_find_are_risks_where_the_port_may_differ(tmp_path):
         assert found == expected, (expression, found)
     report = _judge(tmp_path, "def f(n, k):\n    n **= k\n    return n\n", params=[("n", "Int"), ("k", "Int")])
     assert sorted(f["what"] for f in report["findings"] if f["kind"] == "risk" and f["what"] in ids) == ["float-pow", "int-negative-power"]
+    report = _judge(tmp_path, "from math import pow\n\ndef f(n, k):\n    return pow(n, k)\n", params=[("n", "Int"), ("k", "Int")])
+    assert sorted(f["what"] for f in report["findings"] if f["kind"] == "risk" and f["what"] in ids) == ["float-pow"]  # a float power
 
 
 def test_custom_exceptions_and_enums_are_traps_not_hierarchies(tmp_path):

@@ -235,11 +235,12 @@ def main() raises:
 
 ## Strings are UTF-8
 
-Python indexes, slices and measures strings by code point. Mojo strings are UTF-8 bytes:
-`len(s)` and `s[i]` are refused; say which you mean. Positions Mojo returns, such as `s.find`'s,
-are byte offsets, and `s.find` returns an `Optional`: `s.find(x) == -1` builds and is always
-false, so write `s.find(x).or_else(-1)` where the original uses -1. A slice bound past the end, a negative one, or a start past the end crashes
-the process, where Python clamps, counts from the end, or gives `""`: slice through a helper.
+Python indexes, slices and measures strings by code point. Mojo strings are UTF-8 bytes: `len(s)`
+and `s[i]` are refused; say which you mean. Positions Mojo returns, such as `s.find`'s, are byte
+offsets, and `s.find` returns an `Optional`: `s.find(x) == -1` builds and is always false, so write
+`s.find(x).or_else(-1)` where the original uses -1. A slice bound past the end, a negative one, or a
+start past the end crashes the process, where Python clamps, counts from the end, or gives `""`:
+slice through a helper.
 
 ```python
 s = "héllo wörld"

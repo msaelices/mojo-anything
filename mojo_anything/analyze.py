@@ -310,7 +310,7 @@ def _power(exponent: ast.AST) -> list[str]:
     """The risks of `**` (or `pow`) with this exponent: none for a non-negative int constant; a
     float one may round otherwise; any other may be negative, which aborts on an `Int`."""
     value = exponent.operand if isinstance(exponent, ast.UnaryOp) and isinstance(exponent.op, (ast.USub, ast.UAdd)) else exponent
-    if isinstance(exponent, ast.Constant) and type(exponent.value) is int:
+    if isinstance(value, ast.Constant) and type(value.value) is int and not (isinstance(exponent, ast.UnaryOp) and isinstance(exponent.op, ast.USub)):
         return []
     if isinstance(value, ast.Constant) and type(value.value) is float:
         return ["float-pow"]
@@ -398,6 +398,8 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
                       "bytearray": ["bytes"], "open": ["files"], "repr": ["str-repr"]}.get(func.id, [])
             if func.id == "pow" and len(node.args) == 2 and (names or {}).get("pow", "builtins.pow") == "builtins.pow":
                 found += _power(node.args[1])
+            elif func.id == "pow" and (names or {}).get("pow") == "math.pow":
+                found.append("float-pow")  # `from math import pow`: always a float power
             if func.id == "len" and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in string_params:
                 found.append("str-len")
         elif isinstance(func, ast.Attribute):

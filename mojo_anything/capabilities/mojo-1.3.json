@@ -1377,7 +1377,7 @@
       "id": "float-pow",
       "python": "`**` with a fractional exponent",
       "status": "trap",
-      "note": "Not correctly rounded in general: `3.7 ** 2.3` gives 20.27047685191644, Python 20.270476851916438 (most results are 1 to 6 ulps off). `2.0 ** 0.5`, `pow` on it and `sqrt` now match Python.",
+      "note": "Not correctly rounded in general: `3.7 ** 2.3` gives 20.27047685191644, Python 20.270476851916438 (most results are off by one or more ulps: 11 for `12.5 ** -4.25`). `2.0 ** 0.5`, `pow` on it and `sqrt` now match Python.",
       "probes": [
         {
           "code": [
