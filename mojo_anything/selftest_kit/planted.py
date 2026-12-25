@@ -1,5 +1,5 @@
-"""The unit selftest ports wrongly on purpose: values, output, an exception and a list changed in
-place.
+"""The unit selftest ports wrongly on purpose: values, output, an exception, a list changed in
+place and bytes.
 
 It imports `planted_fast` only when PLANTED_FAST is set: selftest's `new-import` row sets it, so
 the original imports a module its recording never saw. With PLANTED_TZ set, `shout` ends with the
@@ -43,6 +43,10 @@ def safe_div(a: float, b: float) -> float:
 
 def shout(s: str) -> str:
     return s.upper() + _END
+
+
+def mask(data: bytes) -> bytes:
+    return bytes(b ^ 0x5A for b in data)
 
 
 class Words:

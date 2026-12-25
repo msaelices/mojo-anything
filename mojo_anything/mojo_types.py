@@ -1,7 +1,7 @@
 """The Mojo types `bridge` converts at the boundary, and the code that converts them.
 
 A type is written as in Mojo: `Int`, `Float64`, `Bool`, `String`, `PythonObject`, `NoneType`
-(returns only), `List[T]` and `Optional[T]` with `T` one of the first four, `List[List[T]]` and
+(returns only), `List[UInt8]` for a `bytes` (copied in one go, both ways), `List[T]` and `Optional[T]` with `T` one of the first four, `List[List[T]]` and
 `List[List[List[T]]]` of those, and `Tuple[T, ...]`
 with `T` one of the first four or `PythonObject` (a result that is sometimes the caller's own
 value, an int or a float, comes back as it was).
@@ -42,6 +42,8 @@ def from_shape(shape: Any, *, is_return: bool = False) -> str:
         return _SCALAR_OF_SHAPE[shape]
     if shape == "none" and is_return:
         return "NoneType"
+    if shape == "bytes":
+        return "List[UInt8]"
     if isinstance(shape, tuple):
         if shape[0] == "list" and shape[1] in _SCALAR_OF_SHAPE:
             return f"List[{_SCALAR_OF_SHAPE[shape[1]]}]"
@@ -68,7 +70,7 @@ def to_mojo(t: MojoType, expr: str) -> str:
         return expr
     if t.name in SCALARS:
         return f"{t.name}(py={expr})"
-    return f"_to_{t.ident}({expr})"
+    return f"_to_{t.ident}({expr})"  # Bytes: _to_Bytes
 
 
 def to_python(t: MojoType, expr: str) -> str:
@@ -84,16 +86,56 @@ def to_python(t: MojoType, expr: str) -> str:
     return f"_from_{t.ident}({expr})"
 
 
-def helpers(types: set[MojoType]) -> str:
-    """Mojo helper functions the conversions of `types` need."""
-    out, every, todo = [], set(), list(types)
-    while todo:  # a List[List[Int]] needs the helpers of List[Int] too
+# A bytes crosses in one copy each way, not an item at a time (a list's ~200 ns per item): in, from
+# the address of its buffer, which Python owns and keeps for the call (`obj` is alive until the
+# copy ends); out, through `ctypes.string_at`, which copies the list's buffer into a new bytes.
+BYTES_HELPERS = """def _to_Bytes(obj: PythonObject) raises -> List[UInt8]:
+    var n = Int(py=obj.__len__())
+    var out = List[UInt8](length=n, fill=0)
+    if n == 0:
+        return out^
+    var ctypes = Python.import_module("ctypes")
+    var address = ctypes.cast(ctypes.c_char_p(obj), ctypes.c_void_p).value
+    var source = address.unsafe_get_as_pointer[DType.uint8]()
+    # SAFETY: `source` is the bytes' own buffer of `n` bytes, alive while `obj` is (to the end).
+    unsafe_memcpy(dest=out.unsafe_ptr(), src=source, count=n)
+    _ = obj
+    return out^
+
+
+def _from_Bytes(values: List[UInt8]) raises -> PythonObject:
+    if len(values) == 0:
+        return Python.import_module("builtins").bytes()
+    var ctypes = Python.import_module("ctypes")
+    var result = ctypes.string_at(PythonObject(Int(values.unsafe_ptr())), len(values))
+    _ = values  # its buffer is read by string_at above
+    return result
+"""
+
+
+def needs_helper(t: MojoType) -> bool:
+    """Whether converting `t` takes a helper function (`helpers`)."""
+    return bool(t.args) or t.name == "Bytes"
+
+
+def every_type(types: set[MojoType]) -> set[MojoType]:
+    """`types` and the types inside them that take a helper too (a List[List[Int]]'s List[Int])."""
+    every, todo = set(), list(types)
+    while todo:
         t = todo.pop()
         if t not in every:
             every.add(t)
-            todo += [a for a in t.args if a.args]
-    for t in sorted(every, key=str):
-        if t.name == "List":
+            todo += [a for a in t.args if needs_helper(a)]
+    return every
+
+
+def helpers(types: set[MojoType]) -> str:
+    """Mojo helper functions the conversions of `types` need."""
+    out = []
+    for t in sorted(every_type(types), key=str):
+        if t.name == "Bytes":
+            out.append(BYTES_HELPERS)
+        elif t.name == "List":
             item = t.args[0]
             out.append(
                 f"def _to_{t.ident}(obj: PythonObject) raises -> {t}:\n"

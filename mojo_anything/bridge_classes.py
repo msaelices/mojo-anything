@@ -238,7 +238,7 @@ def bindings(classes: dict) -> tuple[list[str], list[str], set]:
     wrappers, registrations, needed = [], [], set()
     for ci, (name, c) in enumerate(classes.items()):
         for t in [*c["fields"].values(), *c["init"]["types"], *(x for m in c["methods"].values() for x in m["types"] + [m["returns"]])]:
-            if not isinstance(t, tuple) and t.args:
+            if not isinstance(t, tuple) and mojo_types.needs_helper(t):
                 needed.add(t)
         init = c["init"]
         conv = [f"    var a{i} = {_to_mojo(t, f'args[{i}]')}" for i, t in enumerate(init["types"])]

@@ -783,6 +783,63 @@ def test_nested_list_types_parse_at_any_depth_and_only_over_scalars():
             mojo_types.parse(text)
 
 
+def test_bytes_is_a_list_of_bytes_that_is_never_a_list():
+    t = mojo_types.parse("List[UInt8]")
+    assert t.name == "Bytes" and str(t) == "List[UInt8]" and mojo_types.from_shape("bytes") == "List[UInt8]"
+    assert mojo_types.fits(b"\x00\xff", t) is None and mojo_types.fits(b"", t) is None
+    assert "not a bytes" in mojo_types.fits(bytearray(b"a"), t) and "not a bytes" in mojo_types.fits([1, 2], t)
+    assert mojo_types.from_shape(("list", "bytes")) == "PythonObject"
+    for text in ("List[List[UInt8]]", "Optional[List[UInt8]]", "List[UInt16]"):
+        with pytest.raises(mojo_types.UnsupportedType):
+            mojo_types.parse(text)
+
+
+BYTES_UNIT = """\
+def checksum(data: bytes) -> int:
+    total = 0
+    for i, b in enumerate(data):
+        total = (total + (i + 1) * b) % 65521
+    return total
+
+
+def flip(data: bytes) -> bytes:
+    return bytes(255 - b for b in reversed(data))
+"""
+
+BYTES_PORT = """\
+def checksum(data: List[UInt8]) raises -> Int:
+    var total = 0
+    for i in range(len(data)):
+        total = (total + (i + 1) * Int(data[i])) % 65521
+    return total
+
+
+def flip(data: List[UInt8]) raises -> List[UInt8]:
+    var out = List[UInt8](capacity=len(data))
+    for i in range(len(data) - 1, -1, -1):
+        out.append(255 - data[i])
+    return out^
+"""
+
+
+def test_bytes_cross_both_ways_whole(tmp_path):
+    unit = tmp_path / "sums.py"
+    unit.write_text(BYTES_UNIT)
+    out = tmp_path / "port"
+    bridge.new(str(unit), out)
+    assert "def flip(data: List[UInt8]) raises -> List[UInt8]:" in (out / "port.mojo").read_text()
+    (out / "port.mojo").write_text(BYTES_PORT)
+    bridge.build(out)
+    port, original = load(out / "sums_port.py", "sums_port"), load(unit, "sums_original")
+    big = bytes(range(256)) * 4096 + b"\x00tail"
+    for data in (b"", b"\x00", b"\x00\x00", bytes(range(256)), big):
+        assert port.checksum(data) == original.checksum(data)
+        got = port.flip(data)
+        assert type(got) is bytes and got == original.flip(data)
+    with pytest.raises(TypeError, match="not a bytes"):  # PortCannotTake
+        port.flip(bytearray(b"ab"))
+
+
 def test_match_and_case_are_renamed_in_the_port():
     assert bridge.mojo_name("match") == "match_" and bridge.mojo_name("case") == "case_"
 

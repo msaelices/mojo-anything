@@ -127,7 +127,7 @@ A finding shared by several functions is listed once, with every function and li
 A port is called through the bridge: arguments converted in, result out, through a Python shim.
 That costs about 400 ns a call with scalar arguments (`bench` measured 360 to 830 ns on
 colorsys's and bridgekit's ports), plus about 200 ns per list, tuple, set or dict item converted;
-strings are cheap. A function whose original does less work per call than three such crossings
+strings and `bytes` are cheap (one copy). A function whose original does less work per call than three such crossings
 is unlikely to be much faster ported alone, however fast its Mojo: port it with the loop that
 calls it.
 

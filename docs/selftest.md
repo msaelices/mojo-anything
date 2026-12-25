@@ -40,7 +40,7 @@ even if the refusal looks alike.
 | Row | What is wrong | Refused by |
 | --- | --- | --- |
 | `correct` | nothing: the control, must pass | |
-| `off-by-one`, `float-off`, `wrong-on-one-call` | a wrong value for some inputs; a float 1% off; wrong on one recorded call | `value` |
+| `off-by-one`, `float-off`, `wrong-on-one-call`, `one-byte-wrong` | a wrong value for some inputs; a float 1% off; wrong on one recorded call; a `bytes` result wrong in one byte value | `value` |
 | `mutation-not-performed` | the caller's list is not changed | `args_after` |
 | `self-not-changed` | a method (`Words.add`) leaves its instance as it was | `self_after` |
 | `missing-output` | prints nothing | `stdout` |
