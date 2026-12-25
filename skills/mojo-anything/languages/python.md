@@ -444,9 +444,9 @@ ValueError: invalid literal for int() with base 10: 'abc'
 
 ## Classes, hierarchies and mixed collections
 
-No classes: a class becomes a `struct` with declared fields, shared behavior a `trait`, code
-over several kinds a function generic over the trait, and a list of mixed types a `List` of a
-`Variant`. (`analyze` refuses inheritance: rewriting a hierarchy is a redesign, decided with the
+Mojo has no classes: a class becomes a `struct` with declared fields, shared behavior a `trait`,
+code over several kinds a function generic over the trait, and a list of mixed types a `List` of
+a `Variant`. (`analyze` refuses inheritance: rewriting a hierarchy is a redesign, decided with the
 user.)
 
 ```python

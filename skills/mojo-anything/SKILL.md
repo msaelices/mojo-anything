@@ -60,14 +60,18 @@ port folder.
 
 ```sh
 $MA analyze path/to/unit.py            # or a folder, to rank candidates
-$MA analyze path/to/unit.py --fn a --fn b  # only the functions the user wants ported
+$MA analyze path/to/unit.py --fn a --fn b  # only the functions or classes the user wants ported
 ```
 
 Three verdicts: `portable`; `portable with calls into Python` (each call listed); `not portable
-today` (each blocker at `file:line`). Without `--fn`, functions that cannot be ported are
-**left out**, with why. `risk` lines are traps to port carefully, each with the matrix's note.
-Only module-level functions are ported; classes and their methods stay in Python: tell the user
-which.
+today` (each blocker at `file:line`). Without `--fn`, functions and classes that cannot be ported
+are **left out**, with why. `risk` lines are traps to port carefully, each with the matrix's note.
+Module-level functions and classes are ported. A class is ported whole, as a struct with all its
+methods, or refused whole, each reason at `file:line`: it needs no base class, no decorator (on the
+class, `@dataclass` included, or on a method: `@property`, `@staticmethod`, ...), no field that
+holds another instance, and no list or dict field the caller passed in or the class hands out
+(`docs/classes.md` has the full list). A class hierarchy or a generator stays in Python: tell the
+user which.
 
 When the user wants speed, ask whether analyze may run the functions (`--speed`, with real calls
 in `--inputs` when you have them); like record, it runs the original's code. A `speed` line
@@ -87,9 +91,9 @@ porting (and analyzing) the loop that calls it instead.
 $MA bridge new path/to/unit.py --out ports/<unit> [--fn a --fn b]
 ```
 
-It writes `port.mojo` (one stub per function, typed from the hints: yours to edit, never
-overwritten), the bindings and a Python shim (generated: never edit them). It runs analyze
-itself and refuses what analyze refuses.
+It writes `port.mojo` (one stub per function and a struct stub per class, typed from the hints:
+yours to edit, never overwritten), the bindings and a Python shim (generated: never edit them). It
+runs analyze itself and refuses what analyze refuses.
 
 ## 3. record: what the original does
 
@@ -97,8 +101,8 @@ itself and refuses what analyze refuses.
 $MA record path/to/unit.py --out recordings/<unit> [--fn a --fn b] [--from-tests tests/]
 ```
 
-`--fn` repeats, once per function. Give bridge and record the same set: gate refuses a bridged
-function left as a stub, recorded or not.
+`--fn` repeats, once per function or class. Give bridge and record the same set: gate refuses a
+bridged function or class left as a stub, recorded or not.
 
 Use `--from-tests` when the original has tests: their calls are the realistic ones. If record
 warns that most cases of a function raise, the generated inputs rarely reach the logic (wrong

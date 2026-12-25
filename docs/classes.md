@@ -4,9 +4,9 @@
 This page is the design: what analyze accepts, how a call on an instance is recorded and
 compared, and what bridge generates. Where the code went further than the design, it says so.
 
-Today only module-level functions are ported, and a class stays in Python even when it is plain.
-Mojo writes such a class as a `struct`, and Mojo 1.2 binds a struct to Python as a type
-(`PythonTypeBuilder`: constructor, methods, and `Pointer[T, ...]` access to the value). A
+Before #87 and #103, only module-level functions were ported, and a class stayed in Python even when
+it was plain. Mojo writes such a class as a `struct`, and Mojo 1.2 binds a struct to Python as a
+type (`PythonTypeBuilder`: constructor, methods, and `Pointer[T, ...]` access to the value). A
 prototype with fields, a mutating method that raises, `__eq__` (`Equatable`) and `__repr__`
 (`Writable`) built and ran on Mojo 1.2. This corrects S2's reason in `DECISIONS.md` (see S6):
 Mojo lacks inheritance, not structs.

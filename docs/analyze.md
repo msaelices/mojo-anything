@@ -5,7 +5,7 @@ Says, before any port, whether the installed Mojo can port a unit, and why not. 
 
 ```sh
 pixi run python -m mojo_anything.analyze path/to/unit.py            # one unit
-pixi run python -m mojo_anything.analyze path/to/unit.py --fn name  # only these functions
+pixi run python -m mojo_anything.analyze path/to/unit.py --fn name  # only these functions/classes
 pixi run python -m mojo_anything.analyze src/                       # every .py file, best first
 pixi run python -m mojo_anything.analyze src/ --json                # the same, for agents
 ```
@@ -72,7 +72,7 @@ The rule is shared with `bridge` (DECISIONS.md F3):
 4. **The boundary.** A parameter or result hinted with a type `bridge` cannot convert crosses as
    a `PythonObject`: a call. An `Int` there may overflow: a risk.
 
-5. **Classes** (in progress: #64, docs/classes.md). Each public class, or each one `--fn` names,
+5. **Classes** (#64, docs/classes.md). Each public class, or each one `--fn` names,
    is judged as a whole by `classes.plan_class`, then each method's body is scanned as a
    function's. What gate cannot check is refused here, by what is allowed rather than by a list
    of what is not:
@@ -86,8 +86,8 @@ The rule is shared with `bridge` (DECISIONS.md F3):
    - **Each field's kind**: a *scalar* (immutable values), a *container* the class builds itself
      (a literal, `list(...)`, `sorted(...)`, `.copy()`), or *untyped* (a parameter kept as given).
      A value of any other kind (the caller's list, `xs or []`, `[xs]`, another field) blocks.
-     record will check, in every recorded state, that scalars and untyped fields hold immutable
-     values and containers immutable elements (stage 4).
+     record checks, in every recorded state, that scalars and untyped fields hold immutable
+     values and containers immutable elements.
    - **Where a container may appear**: only as the receiver of a method that does not hand it out
      (`append`, `pop`, `get`, not `keys()`), an index's base, an argument of a built-in that keeps
      nothing (`len`, `sorted`, not `map` or `zip`), a loop's iterable or an eager comprehension's,
