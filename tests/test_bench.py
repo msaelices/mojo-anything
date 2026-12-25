@@ -57,7 +57,7 @@ def test_only_functions_that_pass_diff_are_timed(kit):
     assert "add" not in {t.fn for t in result.timings}
     assert "passes diff" in result.not_benched["add"]
     # Words' constructor and methods too, __eq__ with another instance rebuilt on each side.
-    assert {t.fn for t in result.timings} == {"greet", "safe_div", "scale", "shout", "Words.__init__", "Words.add", "Words.loud", "Words.__eq__"}
+    assert {t.fn for t in result.timings} == {"greet", "safe_div", "scale", "shout", "Words.__init__", "Words.add", "Words.loud", "Words.__eq__", "mask"}
 
 
 @pytest.mark.parametrize("port", ["pyjson", "pycall"])
@@ -88,7 +88,7 @@ def test_cli_writes_a_fresh_result_file_with_the_nonce(kit, tmp_path, capsys):
             "--min-time", "0.01", "--out", str(out), "--nonce", "abc"]
     assert bench.main(args) == 0
     data = json.loads(out.read_text())
-    assert data["run"]["nonce"] == "abc" and {f["fn"] for f in data["functions"]} == {"add", "greet", "safe_div", "scale", "shout", "Words.__init__", "Words.add", "Words.loud", "Words.__eq__"}
+    assert data["run"]["nonce"] == "abc" and {f["fn"] for f in data["functions"]} == {"add", "greet", "safe_div", "scale", "shout", "Words.__init__", "Words.add", "Words.loud", "Words.__eq__", "mask"}
     assert "bench:" in capsys.readouterr().out
     # A run that cannot happen removes the old file and writes none.
     assert bench.main(args[:3] + [str(kit / "unit" / "planted.py"), "--samples", "2", "--out", str(out)]) == 2

@@ -44,7 +44,7 @@ def test_the_correct_port_passes_and_the_seed_is_printed(kit, rec):
     result = fuzz.fuzz(rec, kit / "ports" / "correct", str(kit / "unit" / "planted.py"), seed=SEED, examples=60)
     assert result.passed, result.text()
     assert all(n > 0 for n in result.compared.values()) and set(result.compared) == {
-        "add", "greet", "scale", "safe_div", "shout", "Words.__init__", "Words.add", "Words.loud", "Words.__eq__"}
+        "add", "greet", "scale", "safe_div", "shout", "Words.__init__", "Words.add", "Words.loud", "Words.__eq__", "mask"}
     assert result.text().startswith(f"fuzz: seed {SEED},")
 
 
