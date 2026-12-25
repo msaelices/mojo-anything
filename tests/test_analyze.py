@@ -12,7 +12,7 @@ import pytest
 from mojo_anything import analyze, bridge, capabilities
 
 FIXTURES = Path(__file__).parent / "fixtures" / "analyze"
-MATRIX = capabilities.load("1.2.0")
+MATRIX = capabilities.load("1.3.0")
 
 
 def _run(name: str, functions=None, matrix=MATRIX) -> dict:
@@ -132,8 +132,9 @@ def test_constructs_are_found_and_weighed_by_the_matrix(tmp_path):
         ''', params=[("xs", "PythonObject"), ("s", "String")])
     found = {(f["kind"], f["what"].split(" (")[0]) for f in report["findings"]}
     assert {("blocks", "global-variables"), ("risk", "lambda"), ("risk", "del"), ("risk", "f-strings"), ("risk", "format-spec"),
-            ("risk", "generator-expressions"), ("risk", "for-else"), ("risk", "assert"), ("risk", "slices"), ("risk", "str-index"),
+            ("risk", "generator-expressions"), ("risk", "assert"), ("risk", "slices"), ("risk", "str-index"),
             ("risk", "str-len"), ("risk", "str-case"), ("python", "json"), ("risk", "untyped xs")} <= found, found
+    assert ("risk", "for-else") not in found  # runs as in Python since Mojo 1.3
     assert report["verdict"] == analyze.BLOCKED
 
 
@@ -207,8 +208,8 @@ def test_units_are_ranked_best_first():
 
 
 def test_a_mojo_without_a_matrix_is_judged_with_the_newest_older_one():
-    matrix, note = analyze.load_matrix("1.3.0.dev2026120205")
-    assert matrix["mojo"] == "1.2" and "judged with Mojo 1.2's" in note
+    matrix, note = analyze.load_matrix("1.4.0.dev2026122505")
+    assert matrix["mojo"] == "1.3" and "judged with Mojo 1.3's" in note
     with pytest.raises(analyze.AnalyzeFailed):
         analyze.load_matrix("0.9.0")
 

@@ -55,7 +55,7 @@ FP_MODE = ("--fp-mode", "contract=off")
 # function or parameter name; analyze's MOJO_KEYWORDS and MOJO_PARAM_KEYWORDS are the ones
 # checked against the compiler) and names the generated code uses. The bindings call by position
 # and register each function under the original's name, so callers never see the rename.
-MOJO_RESERVED = {"var", "ref", "imm", "read", "mut", "out", "deinit", "struct", "trait", "comptime", "fn", "let", "match", "case",
+MOJO_RESERVED = {"var", "ref", "imm", "read", "mut", "out", "deinit", "struct", "trait", "comptime", "fn", "let", "match", "case", "enum", "union", "guard",
                  "alias", "owned", "inout", "borrowed", "raises", "self", "Self", "std", "main", "port"}
 # Names the shim uses itself; a parameter cannot take them.
 SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}

@@ -87,7 +87,7 @@ You are told up front what can be ported and what stays in Python:
   packages cover them (`mojo-regex`, `emberjson`, `mojo_datetime`, ...), and the tool keeps a
   catalog of the [modular-community](https://repo.prefix.dev/modular-community) channel, checked
   against the compiler, saying which import with it (`capabilities packages` checks again). At
-  the last check (2026-12-04) none of these imported with Mojo 1.2, so such calls go back into
+  the last check (2026-12-25) none of these imported with Mojo 1.3, so such calls go back into
   Python.
 
 ## Status

@@ -38,7 +38,7 @@ ported), each reason at `file:line`. It is accepted when:
   record checks, in every recorded state, that scalars and untyped fields hold immutable values
   and containers immutable elements (or rows of them), so no caller can hold a reference into the
   instance, which is what the port cannot reproduce (see Aliasing). A field holding an instance of
-  a class, its own included, is refused (a struct cannot contain itself: Mojo 1.2 refuses
+  a class, its own included, is refused (a struct cannot contain itself: Mojo 1.2 and 1.3 refuse
   `Optional[Node]` in `Node`).
 - **Class attributes** are immutable values, never assigned or mutated (they become `comptime`
   constants), as F4 asks of module state.

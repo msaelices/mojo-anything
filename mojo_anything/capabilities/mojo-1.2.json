@@ -998,6 +998,23 @@
       ]
     },
     {
+      "id": "str-find",
+      "python": "`str.find` / `str.rfind`",
+      "status": "supported",
+      "note": "Returns -1 when not found, as in Python.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"hello world\")",
+            "    print(s.find(\"z\"), s.find(\"o\"), s.rfind(\"o\"))"
+          ],
+          "builds": true,
+          "stdout": "-1 4 7"
+        }
+      ]
+    },
+    {
       "id": "str-case",
       "python": "case mapping",
       "status": "trap",
@@ -1159,6 +1176,25 @@
           ],
           "builds": true,
           "stdout": "0 4611686018427387904 -9223372036854775808"
+        }
+      ]
+    },
+    {
+      "id": "int-negative-power",
+      "python": "`**` on ints with a negative exponent",
+      "status": "trap",
+      "note": "Gives an `Int` (`2 ** -1` is 0), where Python gives a float (0.5): use a float base, `Float64(b) ** e`.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var b = 2",
+            "    var e = -1",
+            "    print(Float64(b) ** e)",
+            "    print(b**e)"
+          ],
+          "builds": true,
+          "stdout": "0.5\n0"
         }
       ]
     },

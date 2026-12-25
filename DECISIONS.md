@@ -45,6 +45,7 @@ Lessons behind several of them: [docs/lessons-from-rust-anything.md](docs/lesson
 | P2 | Target **Mojo 1.2 stable**; **nightly is optional**. CI runs both; a nightly failure does not fail the workflow. | Stable has the most compatible community packages; nightly shows breakage early without blocking work. |
 | P3 | **pixi** manages the toolchain (`pixi.toml`, `pixi.lock`). | Mojo ships as conda packages on Modular's channels; pixi is one of the setups Modular documents (with uv, pip and conda) and gives one lock file for both environments. |
 | P4 | Agents are pointed to Modular's **official skills** (`mojo-syntax`, `mojo-python-interop`, `new-modular-project`) and the **Mojo docs MCP server**; where they disagree with the compiler, the compiler wins. | Model knowledge of Mojo is outdated, and the skills have stale spots (see `docs/agents.md`). |
+| P5 | Target **Mojo 1.3 stable** (replaces P2); **nightly is optional** and follows the next development version. CI runs both; a nightly failure does not fail the workflow. The 1.2 matrix stays, for a checkout still on 1.2. | 1.3.0 shipped on 2026-12-17; community packages move to it, and a precompiled package imports only with the compiler that built it. The capability matrix was checked again on 1.3.0: 193 probes hold, after fixing the claims that changed (`find` returns an `Optional`, a negative `Int` power aborts, `capturing` is gone, `for ... else` and `**` on floats now match Python). |
 
 ## Process
 

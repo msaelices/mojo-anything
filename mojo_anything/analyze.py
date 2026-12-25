@@ -257,9 +257,10 @@ def _nodes(node: ast.AST):
                 todo.extend(v for v in value if isinstance(v, ast.AST))
 
 
-# Valid Python names that Mojo 1.2 refuses wherever a name is bound (`match` and `case` are soft
-# keywords in Python), and those it refuses as a parameter name only: the port renames them.
-MOJO_KEYWORDS = {"match", "case", "ref", "var", "struct", "trait", "comptime", "fn", "Self"}
+# Valid Python names that Mojo refuses wherever a name is bound (`match` and `case` are soft
+# keywords in Python; `enum`, `union` and `guard` are keywords since 1.3), and those it refuses as
+# a parameter name only: the port renames them.
+MOJO_KEYWORDS = {"match", "case", "ref", "var", "struct", "trait", "comptime", "fn", "Self", "enum", "union", "guard"}
 MOJO_PARAM_KEYWORDS = {"out", "mut", "deinit", "imm", "read"}
 
 
@@ -357,6 +358,8 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
             found.append("zero-division")
         if isinstance(node.op, ast.Pow) and not (isinstance(node.right, ast.Constant) and type(node.right.value) is int):
             found.append("float-pow")
+            if not (isinstance(node.right, ast.Constant) and type(node.right.value) is float):
+                found.append("int-negative-power")  # an exponent that may be negative: on an Int, the port aborts
     elif isinstance(node, ast.Compare):
         operands = [node.left, *node.comparators]
         if any(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops) and not any(isinstance(o, ast.Constant) and o.value is None for o in operands):
@@ -389,6 +392,8 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
                 found.append("sort")
             elif func.attr in CASE_METHODS:
                 found.append("str-case")
+            elif func.attr in ("find", "rfind"):
+                found.append("str-find")
             elif func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str) and FORMAT_SPEC.search(func.value.value):
                 found.append("format-spec")
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and node.args.kwarg is not None:

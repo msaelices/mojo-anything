@@ -62,7 +62,7 @@ suffix both words share.
 
 Python passes references and never copies on its own. A Mojo port copies when a value is
 assigned or passed to `var`, and a copy of heap memory per call or per iteration can cost more
-than the work. Mojo 1.2 refuses an implicit copy of a `List` (or of a struct holding one): "cannot
+than the work. Mojo 1.3 refuses an implicit copy of a `List` (or of a struct holding one): "cannot
 be implicitly copied". A `String` is `ImplicitlyCopyable`, so its copies are silent, and so are a
 struct's if it is declared `ImplicitlyCopyable`. Say how each value is passed:
 

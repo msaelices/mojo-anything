@@ -44,7 +44,7 @@ def test_the_python_side_prints_what_the_guide_says(title, code, out):
     assert run.stdout == out, title
 
 
-@pytest.mark.skipif(not (capabilities.installed_compiler() or "").startswith("1.2."), reason="the guide's Mojo examples are checked on Mojo 1.2")
+@pytest.mark.skipif(not (capabilities.installed_compiler() or "").startswith("1.3."), reason="the guide's Mojo examples are checked on Mojo 1.3")
 @pytest.mark.parametrize(("title", "code", "out"), [(t, c, o) for t, lang, c, o in _examples() if lang == "mojo"])
 def test_the_mojo_side_prints_what_the_guide_says(title, code, out, tmp_path):
     source = tmp_path / "example.mojo"

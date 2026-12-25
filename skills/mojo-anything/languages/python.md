@@ -1,7 +1,7 @@
 # Python to Mojo: the traps that make recorded cases fail
 
 What behaves differently between a Python original and its Mojo port, once each. Each `python` block prints
-the `output` under it on Python 3.13, each `mojo` block on Mojo 1.2
+the `output` under it on Python 3.13, each `mojo` block on Mojo 1.3
 (`tests/test_traps_guide.py` checks them all). The capability matrix (`docs/capabilities.md`)
 has the full list, with probes; this guide is the porting view.
 
@@ -266,7 +266,7 @@ def py_slice(s: String, start: Int, end: Int) -> String:
 
 def main() raises:
     var s = "héllo wörld"
-    print(s.count_codepoints(), s[codepoint=1], s[codepoint=1:3], s.byte_length(), s.find("w"))
+    print(s.count_codepoints(), s[codepoint=1], s[codepoint=1:3], s.byte_length(), s.find("w").or_else(-1))
     print(py_slice(py_slice(s, 1, 100), 0, 3), "'" + py_slice(s, 3, 1) + "'", py_slice(s, -5, -2))
 ```
 
