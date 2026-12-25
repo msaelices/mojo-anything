@@ -481,7 +481,7 @@ def copied_args(fn, args: list, kwargs: dict) -> list:
         classes = {v: n for n, v in vars(module).items() if inspect.isclass(v) and v.__module__ == module.__name__}
         try:
             params = describe.describe(func, module, classes)["params"]
-            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[")}
+            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[") and p["mojo"] != "List[UInt8]"}  # a bytes is no list
         except generate.Unrecordable:  # bridge does not bridge it either: there is no port of it
             _CONVERTED[func] = set()
     if not _CONVERTED[func]:

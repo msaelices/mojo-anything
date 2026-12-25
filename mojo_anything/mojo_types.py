@@ -87,8 +87,10 @@ def to_python(t: MojoType, expr: str) -> str:
 
 
 # A bytes crosses in one copy each way, not an item at a time (a list's ~200 ns per item): in, from
-# the address of its buffer, which Python owns and keeps for the call (`obj` is alive until the
-# copy ends); out, through `ctypes.string_at`, which copies the list's buffer into a new bytes.
+# the address of its buffer, which Python owns and the caller keeps alive for the call; out, as the
+# `.raw` of a ctypes char array over the list's buffer, which copies it into a new bytes
+# (`ctypes.string_at` takes its size as a C int: it fails beyond 2 GiB). Each way costs a few ctypes
+# calls, about 2 µs in and 1 µs out, plus about 0.1 ms per megabyte.
 BYTES_HELPERS = """def _to_Bytes(obj: PythonObject) raises -> List[UInt8]:
     var n = Int(py=obj.__len__())
     var out = List[UInt8](length=n, fill=0)
@@ -97,9 +99,8 @@ BYTES_HELPERS = """def _to_Bytes(obj: PythonObject) raises -> List[UInt8]:
     var ctypes = Python.import_module("ctypes")
     var address = ctypes.cast(ctypes.c_char_p(obj), ctypes.c_void_p).value
     var source = address.unsafe_get_as_pointer[DType.uint8]()
-    # SAFETY: `source` is the bytes' own buffer of `n` bytes, alive while `obj` is (to the end).
+    # SAFETY: `source` is the bytes' own buffer of `n` bytes; `obj` is borrowed, so it outlives the copy.
     unsafe_memcpy(dest=out.unsafe_ptr(), src=source, count=n)
-    _ = obj
     return out^
 
 
@@ -107,9 +108,9 @@ def _from_Bytes(values: List[UInt8]) raises -> PythonObject:
     if len(values) == 0:
         return Python.import_module("builtins").bytes()
     var ctypes = Python.import_module("ctypes")
-    var result = ctypes.string_at(PythonObject(Int(values.unsafe_ptr())), len(values))
-    _ = values  # its buffer is read by string_at above
-    return result
+    # `values` is borrowed: its buffer outlives the copy `.raw` makes.
+    var view = (ctypes.c_char * len(values)).from_address(PythonObject(Int(values.unsafe_ptr())))
+    return view.raw
 """
 
 

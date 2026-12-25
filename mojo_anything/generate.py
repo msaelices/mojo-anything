@@ -197,7 +197,8 @@ class Generator:
         if shape == "bytes":
             if edge or self.rng.random() < 0.3:
                 return pick(EDGE_BYTES)
-            return bytes(self.rng.randrange(256) for _ in range(self.rng.choice((self.rng.randint(0, 16), self.rng.randint(0, 300)))))
+            length = self.rng.randint(0, 16) if self.rng.random() < 0.5 else self.rng.randint(0, 300)
+            return bytes(self.rng.randrange(256) for _ in range(length))
         if shape == "none":
             return None
         if shape == "unknown":

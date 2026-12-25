@@ -61,7 +61,7 @@ with `--fn` that cannot be bridged makes `new` fail.
 | `int` | `Int` | an `int` within 64 bits (not a `bool`) |
 | `float` | `Float64` | a `float` (not an `int`) |
 | `bool`, `str` | `Bool`, `String` | exactly that type |
-| `bytes` | `List[UInt8]` | a `bytes` (not a `bytearray`), copied in one go each way: a megabyte crosses in about 0.1 ms, where a list pays per item |
+| `bytes` | `List[UInt8]` | a `bytes` (not a `bytearray`), copied in one go each way: about 2 µs in and 1 µs out, plus 0.1 ms per megabyte, where a list pays per item |
 | `list[T]` | `List[T]` | a `list` whose items are exactly `T` |
 | `list[list[T]]`, `list[list[list[T]]]` | `List[List[T]]`, `List[List[List[T]]]` | a `list` of `list`s, down to items exactly `T` |
 | `tuple[T, U]` | `Tuple[T, U]` | a `tuple` of that length and those types |
