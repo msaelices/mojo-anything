@@ -1,10 +1,10 @@
 """The Mojo types `bridge` converts at the boundary, and the code that converts them.
 
 A type is written as in Mojo: `Int`, `Float64`, `Bool`, `String`, `PythonObject`, `NoneType`
-(returns only), `List[UInt8]` for a `bytes` (copied in one go, both ways), `List[T]` and `Optional[T]` with `T` one of the first four, `List[List[T]]` and
-`List[List[List[T]]]` of those, and `Tuple[T, ...]`
-with `T` one of the first four or `PythonObject` (a result that is sometimes the caller's own
-value, an int or a float, comes back as it was).
+(returns only), `List[UInt8]` for a `bytes` (copied in one go, both ways), `List[T]` and
+`Optional[T]` with `T` one of the first four, `List[List[T]]` and `List[List[List[T]]]` of those,
+and `Tuple[T, ...]` with `T` one of the first four or `PythonObject` (a result that is sometimes the
+caller's own value, an int or a float, comes back as it was).
 Anything else is refused with the list of what is supported.
 
 Conversion is strict: a value is converted only when its Python type is exactly the one the
@@ -70,7 +70,7 @@ def to_mojo(t: MojoType, expr: str) -> str:
         return expr
     if t.name in SCALARS:
         return f"{t.name}(py={expr})"
-    return f"_to_{t.ident}({expr})"  # Bytes: _to_Bytes
+    return f"_to_{t.ident}({expr})"
 
 
 def to_python(t: MojoType, expr: str) -> str:
@@ -89,8 +89,8 @@ def to_python(t: MojoType, expr: str) -> str:
 # A bytes crosses in one copy each way, not an item at a time (a list's ~200 ns per item): in, from
 # the address of its buffer, which Python owns and the caller keeps alive for the call; out, through
 # `ctypes.string_at`, which copies the list's buffer into a new bytes. Its size is a C int, so
-# beyond 2 GiB the copy is the `.raw` of a ctypes char array (a new array type per length: slower). Each way costs a few ctypes
-# calls, about 2 µs in and 1 µs out, plus about 0.1 ms per megabyte.
+# beyond 2 GiB the copy is the `.raw` of a ctypes char array (a new array type per length: slower).
+# Each way costs a few ctypes calls, about 2 µs in and 1 µs out, plus about 0.1 ms per megabyte.
 BYTES_HELPERS = """def _to_Bytes(obj: PythonObject) raises -> List[UInt8]:
     var n = Int(py=obj.__len__())
     var out = List[UInt8](length=n, fill=0)
