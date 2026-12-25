@@ -20,14 +20,15 @@ One file per Mojo minor version: `mojo_anything/capabilities/mojo-1.3.json` (the
 | `stdlib` | Python modules | `partial`: the Mojo modules (`mojo`) covering part of it, and which part; `missing`: no Mojo module, with community packages that may cover it (`community`, by name: check them), and `fallback: rewrite` where the note gives an easy rewrite (`analyze` then reports a risk, not a call into Python) |
 | `packages` | every package of the [modular-community](https://repo.prefix.dev/modular-community) channel | `imports` (newest version importable with the matrix's compiler), `lags` (no build can), `unknown` (nothing tells; `why` says what is missing) |
 
-The traps are those a port meets without an error: `Int` wraps at 64 bits (`2 ** 100` is 0) and
-`2 ** -1` aborts the process, `a / b` on `Int` values truncates (7 and 2 give 3), `1 // 0` is 0,
-`assert` does not stop, an index or slice bound out of range (`xs[-2:]`, `xs[1:100]`) crashes the
-process instead of raising or clamping, `s.find(x)` returns an `Optional`, so `s.find(x) == -1` is
-always false, `sort` is not stable by default, `floor` and `round` return floats, `round(2.675, 2)`
-is 2.68, `a * b + c` on floats is fused into one FMA unless built with `--fp-mode contract=off`, and
-a loop does not add floats the way `sum()` does (compensated since Python 3.12). Read the matrix's
-notes before porting.
+The traps are those a port meets without an error: `Int` wraps at 64 bits (`2 ** 100` is 0),
+`n ** -1` on an `Int` value aborts the process (the literal `2 ** -1` is 0.5), `a / b` on `Int`
+values truncates (7 and 2 give 3), `1 // 0` is 0, `assert` does not stop, an index or slice bound
+out of range (`xs[-2:]`, `xs[1:100]`) crashes the process instead of raising or clamping,
+`s.find(x)` returns an `Optional`, so `s.find(x) == -1` is always false, `sort` is not stable by
+default, `floor` and `round` return floats, `x ** y` on floats is not correctly rounded
+(`3.7 ** 2.3` is 1 ulp off), `round(2.675, 2)` is 2.68, `a * b + c` on floats is fused into one
+FMA unless built with `--fp-mode contract=off`, and a loop does not add floats the way `sum()`
+does (compensated since Python 3.12). Read the matrix's notes before porting.
 
 ## Probes
 

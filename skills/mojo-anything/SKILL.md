@@ -133,8 +133,8 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
   `a / b` on `Int` values truncates (7 and 2 give 3; the literal `7 / 2` is 3.5); `1 // 0` is 0
   and `x / 0.0` is `inf` (check and raise where Python raises); an out-of-range index or slice
   bound crashes the process instead of raising or clamping; `assert` does not stop; `round` and
-  `floor` return floats; `sort` is unstable unless `sort[stable=True]`; `for ... else` over
-  `range` never runs its `else`. `a * b + c` on floats is fused into one FMA (another last
+  `floor` return floats; `sort` is unstable unless `sort[stable=True]`; `s.find(x)` returns an
+  `Optional`, so `s.find(x) == -1` is always false; `n ** -1` on an `Int` aborts. `a * b + c` on floats is fused into one FMA (another last
   digit) unless built with `--fp-mode contract=off`, which bridge and gate use; use it for your
   own `mojo run` too. `sum()` of floats is compensated (Neumaier) since Python 3.12: a plain
   loop is not.

@@ -306,6 +306,17 @@ def _float_sum(node: ast.Call, names: dict[str, str]) -> bool:
     return target == "builtins.sum" and not (node.args and _int_valued(node.args[0]))
 
 
+def _power(exponent: ast.AST) -> list[str]:
+    """The risks of `**` (or `pow`) with this exponent: none for a non-negative int constant; a
+    float one may round otherwise; any other may be negative, which aborts on an `Int`."""
+    value = exponent.operand if isinstance(exponent, ast.UnaryOp) and isinstance(exponent.op, (ast.USub, ast.UAdd)) else exponent
+    if isinstance(exponent, ast.Constant) and type(exponent.value) is int:
+        return []
+    if isinstance(value, ast.Constant) and type(value.value) is float:
+        return ["float-pow"]
+    return ["float-pow", "int-negative-power"]
+
+
 def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | None = None) -> list[str]:
     """The matrix's language ids a node is an instance of (`names`: what the imports bind)."""
     found = []
@@ -356,10 +367,10 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
             found.append("int-division")
         if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and not (isinstance(node.right, ast.Constant) and node.right.value):
             found.append("zero-division")
-        if isinstance(node.op, ast.Pow) and not (isinstance(node.right, ast.Constant) and type(node.right.value) is int):
-            found.append("float-pow")
-            if not (isinstance(node.right, ast.Constant) and type(node.right.value) is float):
-                found.append("int-negative-power")  # an exponent that may be negative: on an Int, the port aborts
+        if isinstance(node.op, ast.Pow):
+            found += _power(node.right)
+    elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Pow):
+        found += _power(node.value)
     elif isinstance(node, ast.Compare):
         operands = [node.left, *node.comparators]
         if any(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops) and not any(isinstance(o, ast.Constant) and o.value is None for o in operands):
@@ -385,9 +396,13 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
         if isinstance(func, ast.Name):
             found += {"round": ["round"], "sorted": ["sort"], "set": ["sets"], "frozenset": ["sets"], "bytes": ["bytes"],
                       "bytearray": ["bytes"], "open": ["files"], "repr": ["str-repr"]}.get(func.id, [])
+            if func.id == "pow" and len(node.args) == 2 and (names or {}).get("pow", "builtins.pow") == "builtins.pow":
+                found += _power(node.args[1])
             if func.id == "len" and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in string_params:
                 found.append("str-len")
         elif isinstance(func, ast.Attribute):
+            if func.attr == "pow" and isinstance(func.value, ast.Name) and (names or {}).get(func.value.id, func.value.id) == "math":
+                found.append("float-pow")  # math.pow is always a float power
             if func.attr == "sort":
                 found.append("sort")
             elif func.attr in CASE_METHODS:

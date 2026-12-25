@@ -48,6 +48,11 @@ def _index(repodata):
     return records
 
 
+@pytest.mark.parametrize("path", sorted(caps.MATRIX_DIR.glob("mojo-*.json")), ids=lambda p: p.stem)
+def test_every_matrix_follows_the_schema(path):
+    assert caps.schema_problems(json.loads(path.read_text())) == []
+
+
 def test_the_matrix_for_mojo_1_3_is_well_formed():
     matrix = json.loads(MATRIX.read_text())
     assert caps.schema_problems(matrix) == []

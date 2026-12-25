@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         env: [default, nightly]
-    # Mojo 1.2 stable is the target; nightly breakage is reported but does not block.
+    # Mojo 1.3 stable is the target; nightly breakage is reported but does not block.
     continue-on-error: ${{ matrix.env == 'nightly' }}
     steps:
       - uses: actions/checkout@v4

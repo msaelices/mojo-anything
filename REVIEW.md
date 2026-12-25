@@ -39,7 +39,7 @@ The tooling must refuse wrong ports. For any change to it, ask how a wrong port 
 
 ### Mojo code
 
-- Written for Mojo 1.2, in the syntax of Modular's `mojo-syntax` skill (no `fn`, `inout`, `owned`,
+- Written for Mojo 1.3, in the syntax of Modular's `mojo-syntax` skill (no `fn`, `inout`, `owned`,
   `alias`, `@value`; explicit `raises`; `std.` imports). When the skill and the compiler disagree,
   the compiler wins.
 - Formatted by `pixi run format`, and covered by that task if in a new directory.
@@ -63,4 +63,4 @@ The tooling must refuse wrong ports. For any change to it, ask how a wrong port 
 ### Repository rules
 
 - No personal data, secrets or machine-specific paths.
-- Scope stays Python and C, with Mojo 1.2 as the target (see `DECISIONS.md`).
+- Scope stays Python and C, with Mojo 1.3 as the target (see `DECISIONS.md`).

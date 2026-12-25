@@ -138,6 +138,19 @@ def test_constructs_are_found_and_weighed_by_the_matrix(tmp_path):
     assert report["verdict"] == analyze.BLOCKED
 
 
+def test_powers_and_find_are_risks_where_the_port_may_differ(tmp_path):
+    lines = {"n ** 2": [], "n ** k": ["float-pow", "int-negative-power"], "n ** -1": ["float-pow", "int-negative-power"],
+             "n ** 0.5": ["float-pow"], "n ** -0.5": ["float-pow"], "pow(n, k)": ["float-pow", "int-negative-power"], "pow(n, 2)": [],
+             "math.pow(n, k)": ["float-pow"], "s.find('a')": ["str-find"], "s.rfind('a')": ["str-find"]}
+    ids = {"float-pow", "int-negative-power", "str-find"}
+    for expression, expected in lines.items():
+        report = _judge(tmp_path, f"import math\n\ndef f(n, k, s):\n    return {expression}\n", params=[("n", "Int"), ("k", "Int"), ("s", "String")])
+        found = sorted(f["what"] for f in report["findings"] if f["kind"] == "risk" and f["what"] in ids)
+        assert found == expected, (expression, found)
+    report = _judge(tmp_path, "def f(n, k):\n    n **= k\n    return n\n", params=[("n", "Int"), ("k", "Int")])
+    assert sorted(f["what"] for f in report["findings"] if f["kind"] == "risk" and f["what"] in ids) == ["float-pow", "int-negative-power"]
+
+
 def test_custom_exceptions_and_enums_are_traps_not_hierarchies(tmp_path):
     report = _judge(tmp_path, '''
         from enum import Enum
@@ -222,10 +235,10 @@ def test_an_unsupported_construct_must_say_what_a_port_does_instead():
 
 
 def test_cli_exit_code_and_json(capsys):
-    assert analyze.main([str(FIXTURES / "mixed.py"), "--version", "1.2.0"]) == 0
+    assert analyze.main([str(FIXTURES / "mixed.py"), "--version", "1.3.0"]) == 0
     out = capsys.readouterr().out
     assert "mixed.py: portable: 1 function (clamp)" in out and "left out evens" in out
-    assert analyze.main([str(FIXTURES / "shapes.py"), str(FIXTURES / "words.py"), "--version", "1.2.0", "--json"]) == 1
+    assert analyze.main([str(FIXTURES / "shapes.py"), str(FIXTURES / "words.py"), "--version", "1.3.0", "--json"]) == 1
     data = json.loads(capsys.readouterr().out)
     assert [u["verdict"] for u in data["units"]] == [analyze.PYTHON, analyze.BLOCKED]
     assert analyze.main([str(FIXTURES / "shapes.py"), str(FIXTURES / "words.py"), "--fn", "words"]) == 2
@@ -338,7 +351,7 @@ def test_every_report_has_the_same_keys():
 
 
 def test_one_target_that_cannot_be_judged_keeps_the_others(capsys):
-    assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.2.0"]) == 2
+    assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.3.0"]) == 2
     captured = capsys.readouterr()
     assert "words.py: portable with calls into Python" in captured.out and "missing.py" in captured.err
 
@@ -384,7 +397,7 @@ def test_an_installed_package_is_scanned_though_it_lives_under_the_stdlib_folder
 
 
 def test_targets_that_could_not_be_judged_are_in_the_json(capsys):
-    assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.2.0", "--json"]) == 2
+    assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.3.0", "--json"]) == 2
     data = json.loads(capsys.readouterr().out)
     assert len(data["units"]) == 1 and "missing.py" in data["failed"][0]
 
@@ -404,13 +417,13 @@ def test_a_function_doing_real_work_per_call_is_not_flagged():
 
 def test_speed_is_only_estimated_when_asked(capsys):
     assert not [f for f in _run("mixed.py")["findings"] if f["kind"] == "speed"]  # bridge's call
-    assert analyze.main([str(FIXTURES / "mixed.py"), "--version", "1.2.0"]) == 0
+    assert analyze.main([str(FIXTURES / "mixed.py"), "--version", "1.3.0"]) == 0
     assert "speed" not in capsys.readouterr().out
 
 
 def test_a_call_that_never_ends_costs_only_its_own_function(capfd, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert analyze.main([str(FIXTURES / "speedy.py"), "--version", "1.2.0", "--speed", "--json", "--fn", "count_to",
+    assert analyze.main([str(FIXTURES / "speedy.py"), "--version", "1.3.0", "--speed", "--json", "--fn", "count_to",
                          "--fn", "tiny", "--fn", "noisy", "--fn", "touch"]) == 0
     captured = capfd.readouterr()  # file descriptors: the worker's raw writes would show here
     data = json.loads(captured.out)  # the functions' own output reached neither stdout nor stderr
@@ -597,6 +610,17 @@ def test_names_that_are_mojo_keywords_are_risks(tmp_path):
     assert found == [(1, "mojo-keywords (case)"), (1, "mojo-keywords (out)"), (2, "mojo-keywords (match)"),
                      (3, "mojo-keywords (ref)"), (7, "mojo-keywords (var)")], found  # re.match is not a binding
     assert report["verdict"] == analyze.PORTABLE
+
+
+def test_the_keywords_of_mojo_1_3_are_risks_and_renamed(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text("def union(guard, enum=0):\n    return guard + enum\n")
+    params = [{"name": "guard", "mojo": "Int"}, {"name": "enum", "mojo": "Int"}]
+    described = {"functions": {"union": {"params": params, "returns": "Int"}}, "skipped": {}}
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX, described=described)
+    found = sorted(f["what"] for f in report["findings"] if f["what"].startswith("mojo-keywords"))
+    assert found == ["mojo-keywords (enum)", "mojo-keywords (guard)", "mojo-keywords (union)"], found
+    assert [bridge.mojo_name(n) for n in ("union", "guard", "enum")] == ["union_", "guard_", "enum_"]
 
 
 # ---------------------------------------------------------------------------------------------

@@ -236,10 +236,10 @@
     },
     {
       "id": "self-referential-struct",
-      "python": "a class with a field holding an instance of itself (a linked node)",
+      "python": "a class with a field holding an instance of itself (a linked node, a tree)",
       "status": "unsupported",
       "fallback": "none",
-      "note": "A struct cannot contain itself: `Optional[Node]` in `Node` is refused (\"non-copyable and non-movable type\", or \"recursive reference\" with an `__init__` of its own). Such a class stays in Python.",
+      "note": "A struct cannot contain itself by value: `Optional[Node]` in `Node` is refused (\"non-copyable and non-movable type\", or \"recursive reference\" with an `__init__` of its own). Through a collection it can: `List[Node]` in `Node` builds and runs since 1.3. The tools refuse both for now (docs/classes.md), so such a class stays in Python.",
       "probes": [
         {
           "code": [
@@ -255,6 +255,22 @@
           "builds": false,
           "error": "has non-copyable and non-movable type",
           "line": 4
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Node(Copyable, Movable):",
+            "    var value: Int",
+            "    var children: List[Node]",
+            "",
+            "",
+            "def main():",
+            "    var leaf = Node(2, [])",
+            "    var root = Node(1, [leaf^])",
+            "    print(root.value, len(root.children), root.children[0].value)"
+          ],
+          "builds": true,
+          "stdout": "1 1 2"
         }
       ]
     },
@@ -467,6 +483,24 @@
           "builds": false,
           "error": "Could not infer capture convention",
           "line": 5
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var k = 1",
+            "",
+            "    def bump() {mut k}:",
+            "        k += 1",
+            "",
+            "    bump()",
+            "",
+            "    def own() {var k} -> Int:",
+            "        return k * 10",
+            "",
+            "    print(k, own())"
+          ],
+          "builds": true,
+          "stdout": "2 20"
         }
       ]
     },
@@ -1020,7 +1054,7 @@
       "id": "str-find",
       "python": "`str.find` / `str.rfind`",
       "status": "trap",
-      "note": "Returns an `Optional[Int]`, not -1: `s.find(x) == -1` still builds and is always false. Write `s.find(x).or_else(-1)` where the original uses -1, or `if case .some(i) = s.find(x):`.",
+      "note": "Returns an `Optional[Int]`, not -1: `s.find(x) == -1` still builds and is always false, `!= -1` always true, and `if s.find(x):` is true when `x` is found, at 0 too (in Python it is false at 0). Write `s.find(x).or_else(-1)` where the original uses the number, `if case .some(i) = s.find(x):`, or `x in s` for a containment test.",
       "probes": [
         {
           "code": [
@@ -1032,6 +1066,17 @@
           ],
           "builds": true,
           "stdout": "False -1 4 7\n6"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"hello\")",
+            "    if s.find(\"h\"):",
+            "        print(\"found at 0 is true\")",
+            "    print(s.find(\"z\") != -1, \"ell\" in s)"
+          ],
+          "builds": true,
+          "stdout": "found at 0 is true\nTrue True"
         }
       ]
     },
@@ -1204,8 +1249,16 @@
       "id": "int-negative-power",
       "python": "`**` on ints with a negative exponent",
       "status": "trap",
-      "note": "Aborts the process (\"an integer cannot be raised to a negative power\"), where Python gives a float (`2 ** -1` is 0.5): use a float base, `Float64(b) ** e`.",
+      "note": "On an `Int` value, `n ** -1` (and `pow(n, -1)`, `n **= -1`) aborts the process (\"an integer cannot be raised to a negative power\"), where Python gives a float (0.5): use a float base, `Float64(n) ** e`. The literal `2 ** -1` is 0.5, which hides the trap in a quick test.",
       "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    print(2 ** -1)"
+          ],
+          "builds": true,
+          "stdout": "0.5"
+        },
         {
           "code": [
             "def main() raises:",
@@ -1323,8 +1376,8 @@
     {
       "id": "float-pow",
       "python": "`**` with a fractional exponent",
-      "status": "supported",
-      "note": "Matches Python on the values checked: `2.0 ** 0.5`, `pow` and `sqrt` give 1.4142135623730951, and fractional and negative exponents agree.",
+      "status": "trap",
+      "note": "Not correctly rounded in general: `3.7 ** 2.3` gives 20.27047685191644, Python 20.270476851916438 (most results are 1 to 6 ulps off). `2.0 ** 0.5`, `pow` on it and `sqrt` now match Python.",
       "probes": [
         {
           "code": [
@@ -1334,10 +1387,10 @@
             "def main() raises:",
             "    var two = Float64(2.0)",
             "    print(two**0.5, pow(two, Float64(0.5)), sqrt(two))",
-            "    print(Float64(3.0) ** 0.1, Float64(10.0) ** -2.0, Float64(1.1) ** Float64(2.5), Float64(7.0) ** Float64(1.0 / 3.0))"
+            "    print(Float64(3.7) ** Float64(2.3), Float64(12.5) ** Float64(-4.25), Float64(1.5) ** Float64(7.1))"
           ],
           "builds": true,
-          "stdout": "1.4142135623730951 1.4142135623730951 1.4142135623730951\n1.1161231740339044 0.01 1.2690587062858836 1.912931182772389"
+          "stdout": "1.4142135623730951 1.4142135623730951 1.4142135623730951\n20.27047685191644 2.1783739993886637e-05 17.79294921962033"
         }
       ]
     },
@@ -1437,7 +1490,7 @@
       "id": "match",
       "python": "`match`",
       "status": "trap",
-      "note": "Works as in Python: literal cases on ints, floats and strings, `|`, guards, `as`, captures, `_`, dotted constants (`Color.RED`), keyword struct patterns (`case Point(x=0, y=y)`, fields compared, not `__eq__`), `.some(v)` and `.none` on an `Optional`, negative literals (`case -1`); no case matching does nothing. Two differences build without an error: a capture is a new name for that case only, so an outer variable of the same name keeps its old value (Python overwrites it, even when the guard fails), and `*rest` is a `Span` of the matched list, writable when the subject is, so changing it changes the subject; `*var rest`, documented as a copy, is the same view (copy it with `List(rest)`). Refused, with a rewrite: `case None` (`.none`), `case True` on an `Int` (`case 1`), `case 1.0` on an `Int` (`case 1`); sequence patterns on a `String` or a `PythonObject`, `*rest` in a tuple (fixed-length tuple patterns work), patterns nested inside a list pattern. A new name a case binds cannot be used after the `match`. Mapping and class patterns have their own entries.",
+      "note": "Works as in Python: literal cases on ints, floats and strings, `|`, guards, `as`, captures, `_`, dotted constants (`Color.RED`), keyword struct patterns (`case Point(x=0, y=y)`, fields compared, not `__eq__`), `.some(v)` and `.none` on an `Optional`, negative literals (`case -1`); no case matching does nothing. Two differences build without an error: a capture is a new name for that case only, so an outer variable of the same name keeps its old value (Python overwrites it, even when the guard fails), and `*rest` is a `Span` of the matched list, writable when the subject is, so changing it changes the subject; `*var rest`, documented as a copy, is the same view (copy it with `List(rest)`). Refused, with a rewrite: `case None` (`.none`), `case True` on an `Int` (`case 1`), `case 1.0` on an `Int` (`case 1`); sequence patterns on a `String` or a `PythonObject`, `*rest` in a tuple (fixed-length tuple patterns work). List patterns nest (`case [[a, b], [c]]`). A new name a case binds cannot be used after the `match`. Mapping and class patterns have their own entries.",
       "probes": [
         {
           "code": [
@@ -1604,6 +1657,19 @@
           "builds": false,
           "error": "is not a valid match pattern",
           "line": 4
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[List[Int]] = [[1, 2], [3]]",
+            "    match xs:",
+            "        case [[a, b], [c]]:",
+            "            print(\"nested\", a, b, c)",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": true,
+          "stdout": "nested 1 2 3"
         }
       ]
     },
@@ -1797,6 +1863,16 @@
           "builds": false,
           "error": "cannot be used as a function name",
           "line": 1
+        },
+        {
+          "code": [
+            "def main():",
+            "    var enum = 1",
+            "    print(enum)"
+          ],
+          "builds": false,
+          "error": "unexpected token in expression",
+          "line": 2
         }
       ]
     },

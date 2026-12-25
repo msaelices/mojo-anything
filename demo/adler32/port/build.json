@@ -1,8 +1,8 @@
 {
   "compiler_warnings": [],
   "extension": "_mojo_adler32.so",
-  "extension_sha256": "272a6114618aba45f2425e7c93f71dbc3aebb0330d2c3eb4ea6dd1abb351d887",
-  "mojo": "Mojo 1.2.0 (2016d0cd)",
+  "extension_sha256": "f80f83e89a70e4f8f892742acbe755a31c4ffa2a929bd0fcf4d3f40d4469d2d7",
+  "mojo": "Mojo 1.3.0 (421b1046)",
   "python_calls": [],
   "sources": {
     "_mojo_adler32.mojo": "657a54d012e0413be1b5fd05d2bb25d577fe75492dd8ff204332319095a0e31f",
