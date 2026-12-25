@@ -1,0 +1,4613 @@
+{
+  "mojo": "1.3",
+  "compiler": "1.3.0",
+  "verified_with": "Mojo 1.3.0 (421b1046)",
+  "statuses": {
+    "supported": "works as in Python",
+    "trap": "has a Mojo form, but it is spelled differently or behaves differently from Python: the note says how",
+    "unsupported": "no Mojo form; the note gives the usual rewrite",
+    "partial": "a Mojo module covers part of the Python module: the note says which part",
+    "missing": "no Mojo module; `community` names packages that may cover it (by name: check them)"
+  },
+  "language": [
+    {
+      "id": "class",
+      "python": "class",
+      "status": "unsupported",
+      "note": "`class` is refused; use `struct` (fields declared, methods take `self`), and traits for shared behavior.",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "class Point:",
+            "    var x: Int",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "classes are not supported",
+          "line": 1
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Point(Copyable, Writable):",
+            "    var x: Int",
+            "    var y: Int",
+            "",
+            "",
+            "def main() raises:",
+            "    var p = Point(1, 2)",
+            "    print(p.x + p.y)"
+          ],
+          "builds": true,
+          "stdout": "3"
+        }
+      ]
+    },
+    {
+      "id": "inheritance",
+      "python": "class inheritance",
+      "status": "unsupported",
+      "note": "A struct conforms to traits only; share behavior through a trait and generic functions. A closed hierarchy matched by kind can be a tagged union: `union` with a payload per case (`enum` when no case has one), read with `match` (a missing case is warned about, not refused). The tools do not port it yet (issue #85).",
+      "fallback": "none",
+      "probes": [
+        {
+          "code": [
+            "struct A:",
+            "    pass",
+            "",
+            "",
+            "struct B(A):",
+            "    pass",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "structs only conform to traits",
+          "line": 5
+        },
+        {
+          "code": [
+            "trait Shape:",
+            "    def area(self) -> Float64:",
+            "        ...",
+            "",
+            "",
+            "@fieldwise_init",
+            "struct Sq(Shape):",
+            "    var s: Float64",
+            "",
+            "    def area(self) -> Float64:",
+            "        return self.s * self.s",
+            "",
+            "",
+            "def total[T: Shape](x: T) -> Float64:",
+            "    return x.area()",
+            "",
+            "",
+            "def main() raises:",
+            "    print(total(Sq(2.0)))"
+          ],
+          "builds": true,
+          "stdout": "4.0"
+        },
+        {
+          "code": [
+            "union Shape:",
+            "    case Circle(Float64)",
+            "    case Square(Float64)",
+            "",
+            "",
+            "def area(s: Shape) -> Float64:",
+            "    match s:",
+            "        case .Circle(r):",
+            "            return 3.0 * r * r",
+            "        case .Square(a):",
+            "            return a * a",
+            "",
+            "",
+            "def main() raises:",
+            "    print(area(Shape.Square(2.0)), area(Shape.Circle(1.0)))"
+          ],
+          "builds": true,
+          "stdout": "4.0 3.0"
+        }
+      ]
+    },
+    {
+      "id": "struct-equality",
+      "python": "`__eq__` / `__hash__` of a class ported as a struct",
+      "status": "trap",
+      "note": "Declaring `Equatable` or `Hashable` gives a struct field-by-field `==` and a hash by default, with no method written; a Python class without `__eq__` compares by identity, and Mojo's hash is not Python's. The shim exposes only the special methods the original defines, and a `__hash__` must return the original's own value (docs/classes.md).",
+      "probes": [
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Q(Equatable, Hashable, Writable):",
+            "    var x: Int",
+            "    var s: String",
+            "",
+            "",
+            "def main():",
+            "    print(Q(1, \"a\") == Q(1, \"a\"), Q(1, \"a\") == Q(2, \"a\"), hash(Q(1, \"a\")) == hash(Q(1, \"a\")))"
+          ],
+          "builds": true,
+          "stdout": "True False True"
+        }
+      ]
+    },
+    {
+      "id": "struct-comparison",
+      "python": "`__lt__`, `__le__`, `__gt__`, `__ge__` of a class ported as a struct",
+      "status": "trap",
+      "note": "`Comparable` asks for `__lt__` and `__eq__` and derives `__le__`, `__gt__` and `__ge__`; Python only reflects (`a > b` tries `b < a`) and raises `TypeError` for `a <= b` without `__le__` or `__ge__`. The shim defines only the comparisons the original defines.",
+      "probes": [
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct L(Comparable):",
+            "    var v: Int",
+            "",
+            "    def __lt__(self, rhs: Self) -> Bool:",
+            "        return self.v < rhs.v",
+            "",
+            "    def __eq__(self, rhs: Self) -> Bool:",
+            "        return self.v == rhs.v",
+            "",
+            "",
+            "def main():",
+            "    print(L(1) < L(2), L(1) <= L(2), L(1) > L(2), L(1) >= L(2))"
+          ],
+          "builds": true,
+          "stdout": "True True False False"
+        }
+      ]
+    },
+    {
+      "id": "struct-printing",
+      "python": "`__str__` / `__repr__` of a class ported as a struct",
+      "status": "trap",
+      "note": "`Writable`'s default formats fields its own way (`Q(x=1, s=a)`, and `Q(x=Int(1), s='a')` for `repr`), not as Python does, and Python's default `__repr__` holds a memory address: port the original's `__str__`/`__repr__` and format values as Python does (float-printing).",
+      "probes": [
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Q(Equatable, Hashable, Writable):",
+            "    var x: Int",
+            "    var s: String",
+            "",
+            "",
+            "def main():",
+            "    print(Q(1, \"a\") == Q(1, \"a\"), Q(1, \"a\") == Q(2, \"a\"), hash(Q(1, \"a\")) == hash(Q(1, \"a\")))",
+            "    print(Q(1, \"a\"))",
+            "    print(repr(Q(1, \"a\")))"
+          ],
+          "builds": true,
+          "stdout": "True False True\nQ(x=1, s=a)\nQ(x=Int(1), s='a')"
+        }
+      ]
+    },
+    {
+      "id": "struct-special-methods",
+      "python": "`__len__`, `__bool__`, `__getitem__`, `__contains__`, `__add__` and other operators of a class ported as a struct",
+      "status": "supported",
+      "note": "Methods of the same name (`Sized`, `Boolable` for `len()` and `Bool()`); Python's fallbacks (`bool` to `__len__`, `in` to iteration, `a += b` to `__add__`) stay with the shim, which defines only what the original defines.",
+      "probes": [
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct V(Boolable, Copyable, Sized):",
+            "    var items: List[Int]",
+            "",
+            "    def __add__(self, rhs: Self) -> Self:",
+            "        var out = self.items.copy()",
+            "        for x in rhs.items:",
+            "            out.append(x)",
+            "        return Self(out^)",
+            "",
+            "    def __len__(self) -> Int:",
+            "        return len(self.items)",
+            "",
+            "    def __bool__(self) -> Bool:",
+            "        return len(self.items) > 0",
+            "",
+            "    def __getitem__(self, i: Int) -> Int:",
+            "        return self.items[i]",
+            "",
+            "    def __contains__(self, x: Int) -> Bool:",
+            "        return x in self.items",
+            "",
+            "",
+            "def main():",
+            "    var a = V([1, 2])",
+            "    var b = V([3])",
+            "    var c = a + b",
+            "    print(len(c), Bool(c), c[2], 3 in c, 9 in c, Bool(V([])))"
+          ],
+          "builds": true,
+          "stdout": "3 True 3 True False False"
+        }
+      ]
+    },
+    {
+      "id": "self-referential-struct",
+      "python": "a class with a field holding an instance of itself (a linked node, a tree)",
+      "status": "unsupported",
+      "fallback": "none",
+      "note": "A struct cannot contain itself by value: `Optional[Node]` in `Node` is refused (\"non-copyable and non-movable type\", or \"recursive reference\" with an `__init__` of its own). Through a collection it can: `List[Node]` in `Node` builds and runs since 1.3. The tools refuse both for now (docs/classes.md), so such a class stays in Python.",
+      "probes": [
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Node(Movable):",
+            "    var value: Int",
+            "    var next: Optional[Node]",
+            "",
+            "",
+            "def main():",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "has non-copyable and non-movable type",
+          "line": 4
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Node(Copyable, Movable):",
+            "    var value: Int",
+            "    var children: List[Node]",
+            "",
+            "",
+            "def main():",
+            "    var leaf = Node(2, [])",
+            "    var root = Node(1, [leaf^])",
+            "    print(root.value, len(root.children), root.children[0].value)"
+          ],
+          "builds": true,
+          "stdout": "1 1 2"
+        }
+      ]
+    },
+    {
+      "id": "custom-exceptions",
+      "python": "custom exception classes",
+      "status": "trap",
+      "note": "No exception classes or hierarchy. A function raises one error type: `Error`, or a struct of its own (`raises ValueErr`). For ports, put the Python exception's name first in an `Error`'s message (`raise Error(\"ValueError: ...\")`): bridge raises that Python exception (docs/bridge.md).",
+      "probes": [
+        {
+          "code": [
+            "class MyError(Exception):",
+            "    pass",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "classes are not supported",
+          "line": 1
+        },
+        {
+          "code": [
+            "def f(x: Int) raises -> Int:",
+            "    if x < 0:",
+            "        raise Error(\"ValueError: negative\")",
+            "    return x",
+            "",
+            "",
+            "def main() raises:",
+            "    try:",
+            "        _ = f(-1)",
+            "    except e:",
+            "        print(\"caught\", e)",
+            "    finally:",
+            "        print(\"done\")"
+          ],
+          "builds": true,
+          "stdout": "caught ValueError: negative\ndone"
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct ValueErr(Copyable, Writable):",
+            "    var msg: String",
+            "",
+            "",
+            "def f(x: Int) raises ValueErr -> Int:",
+            "    if x < 0:",
+            "        raise ValueErr(\"negative\")",
+            "    return x",
+            "",
+            "",
+            "def main() raises:",
+            "    try:",
+            "        _ = f(-1)",
+            "    except e:",
+            "        print(\"caught\", e.msg)"
+          ],
+          "builds": true,
+          "stdout": "caught negative"
+        }
+      ]
+    },
+    {
+      "id": "generators",
+      "python": "generators (`yield`)",
+      "status": "unsupported",
+      "note": "`yield` is refused; write a struct that implements `Iterator` (`__next__` raising `StopIteration`), or build a `List`.",
+      "fallback": "none",
+      "probes": [
+        {
+          "code": [
+            "def gen() -> Int:",
+            "    yield 1",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unexpected token",
+          "line": 2
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Countdown(ImplicitlyCopyable, Iterator):",
+            "    comptime Element = Int",
+            "    var n: Int",
+            "",
+            "    def __next__(mut self) raises StopIteration -> Int:",
+            "        if self.n == 0:",
+            "            raise StopIteration()",
+            "        self.n -= 1",
+            "        return self.n",
+            "",
+            "    def __iter__(ref self) -> Self:",
+            "        return self",
+            "",
+            "",
+            "def main() raises:",
+            "    for x in Countdown(3):",
+            "        print(x)"
+          ],
+          "builds": true,
+          "stdout": "2\n1\n0"
+        }
+      ]
+    },
+    {
+      "id": "async",
+      "python": "`async def` / `await`",
+      "status": "unsupported",
+      "note": "Compiles and runs in the simplest case, but async is not a stable part of Mojo: no form to port to.",
+      "fallback": "none",
+      "probes": [
+        {
+          "code": [
+            "async def f() -> Int:",
+            "    return 1",
+            "",
+            "",
+            "def main() raises:",
+            "    var x = await f()",
+            "    print(x)"
+          ],
+          "builds": true,
+          "stdout": "1"
+        }
+      ]
+    },
+    {
+      "id": "lambda",
+      "python": "`lambda`",
+      "status": "trap",
+      "note": "With no function type to fill them in, `lambda x: ...` is refused (\"lambda is not fully typed\"): type the parameters, `lambda (x: Int): x + 1` (the result type is inferred). Passed where a function type is expected, `lambda x: x * 2` takes its types from it. A lambda that reads outer variables lists them as a closure does (`lambda x {k}: x * k`). A nested `def` also works.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var f = lambda x: x + 1",
+            "    print(f(1))"
+          ],
+          "builds": false,
+          "error": "lambda is not fully typed",
+          "line": 2
+        },
+        {
+          "code": [
+            "def apply[F: def(Int) -> Int](f: F, x: Int) -> Int:",
+            "    return f(x)",
+            "",
+            "",
+            "def main() raises:",
+            "    var k = 10",
+            "    var f = lambda (x: Int): x + 1",
+            "    print(f(1), apply(lambda x {k}: x * k, 2))"
+          ],
+          "builds": true,
+          "stdout": "2 20"
+        }
+      ]
+    },
+    {
+      "id": "closures",
+      "python": "nested functions and closures",
+      "status": "supported",
+      "note": "A nested `def` works. One that reads outer variables lists them after its parameters: `def add(x: Int) {k} -> Int` (`{mut k}` to change one, `{var k}` to own a copy); without the list the build fails (\"Could not infer capture convention\"). `capturing` is gone.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    def helper(x: Int) -> Int:",
+            "        return x * 2",
+            "",
+            "    print(helper(3))"
+          ],
+          "builds": true,
+          "stdout": "6"
+        },
+        {
+          "code": [
+            "def apply[F: def(Int) -> Int](f: F, x: Int) -> Int:",
+            "    return f(x)",
+            "",
+            "",
+            "def main() raises:",
+            "    var k = 10",
+            "",
+            "    def add(x: Int) {k} -> Int:",
+            "        return x + k",
+            "",
+            "    print(apply(add, 1))"
+          ],
+          "builds": true,
+          "stdout": "11"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var k = 10",
+            "",
+            "    def add(x: Int) -> Int:",
+            "        return x + k",
+            "",
+            "    print(add(1))"
+          ],
+          "builds": false,
+          "error": "Could not infer capture convention",
+          "line": 5
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var k = 1",
+            "",
+            "    def bump() {mut k}:",
+            "        k += 1",
+            "",
+            "    bump()",
+            "",
+            "    def own() {var k} -> Int:",
+            "        return k * 10",
+            "",
+            "    print(k, own())"
+          ],
+          "builds": true,
+          "stdout": "2 20"
+        }
+      ]
+    },
+    {
+      "id": "comprehensions",
+      "python": "list and dict comprehensions",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs = [x * x for x in range(5)]",
+            "    print(xs)"
+          ],
+          "builds": true,
+          "stdout": "[0, 1, 4, 9, 16]"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var d = {x: x * x for x in range(3)}",
+            "    print(len(d))"
+          ],
+          "builds": true,
+          "stdout": "3"
+        }
+      ]
+    },
+    {
+      "id": "generator-expressions",
+      "python": "generator expressions (`sum(x for x in xs)`)",
+      "status": "unsupported",
+      "note": "Refused; build the list with a comprehension, or loop.",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    print(sum(x for x in range(3)))"
+          ],
+          "builds": false,
+          "error": "expected ')'",
+          "line": 2
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var total = 0",
+            "    for x in [y for y in range(3)]:",
+            "        total += x",
+            "    print(total)"
+          ],
+          "builds": true,
+          "stdout": "3"
+        }
+      ]
+    },
+    {
+      "id": "f-strings",
+      "python": "f-strings",
+      "status": "trap",
+      "note": "`f\"...\"` is refused; t-strings (`t\"x={x}\"`) and `\"{}\".format(...)` work, but neither takes a format spec (see format-spec).",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 3",
+            "    print(f\"x={x}\")"
+          ],
+          "builds": false,
+          "error": "expected ')'",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 3",
+            "    print(t\"x={x}\")"
+          ],
+          "builds": true,
+          "stdout": "x=3"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    print(\"x={} y={}\".format(1, \"a\"))"
+          ],
+          "builds": true,
+          "stdout": "x=1 y=a"
+        }
+      ]
+    },
+    {
+      "id": "format-spec",
+      "python": "format specs (`{:.2f}`, `{:>8}`)",
+      "status": "unsupported",
+      "note": "Refused in `.format` and in t-strings: format the number by hand (round, pad) before interpolating.",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = Float64(3.14159)",
+            "    print(\"{:.2f}\".format(x))"
+          ],
+          "builds": false,
+          "error": "Index :.2f not in kwargs",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = Float64(3.14159)",
+            "    print(t\"{x:.2f}\")"
+          ],
+          "builds": false,
+          "error": "format specifiers are not supported in t-strings",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "id": "varargs",
+      "python": "`*args`",
+      "status": "supported",
+      "note": "Of one type (`*xs: Int`), or of several through a parameter pack (`def show[*Ts: Writable](*args: *Ts)`).",
+      "probes": [
+        {
+          "code": [
+            "def total(*xs: Int) -> Int:",
+            "    var s = 0",
+            "    for x in xs:",
+            "        s += x",
+            "    return s",
+            "",
+            "",
+            "def main() raises:",
+            "    print(total(1, 2, 3))"
+          ],
+          "builds": true,
+          "stdout": "6"
+        },
+        {
+          "code": [
+            "def show[*Ts: Writable](*args: *Ts):",
+            "    comptime for i in range(args.__len__()):",
+            "        print(args[i], end=\" \")",
+            "    print()",
+            "",
+            "",
+            "def main() raises:",
+            "    show(1, \"a\", 2.5)"
+          ],
+          "builds": true,
+          "stdout": "1 a 2.5 "
+        }
+      ]
+    },
+    {
+      "id": "kwargs",
+      "python": "`**kwargs`",
+      "status": "trap",
+      "note": "Needs the `var` convention (`var **kw: Int`), and all values have one type.",
+      "probes": [
+        {
+          "code": [
+            "def f(**kw: Int) -> Int:",
+            "    return len(kw)",
+            "",
+            "",
+            "def main() raises:",
+            "    print(f(a=1, b=2))"
+          ],
+          "builds": false,
+          "error": "variadic keyword arguments only support the 'var' convention",
+          "line": 1
+        },
+        {
+          "code": [
+            "def f(var **kw: Int) -> Int:",
+            "    return len(kw)",
+            "",
+            "",
+            "def main() raises:",
+            "    print(f(a=1, b=2))"
+          ],
+          "builds": true,
+          "stdout": "2"
+        }
+      ]
+    },
+    {
+      "id": "star-call",
+      "python": "`f(*args)` into fixed parameters",
+      "status": "unsupported",
+      "note": "Unpacking works only into a variadic parameter; pass the items one by one.",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "def f(a: Int, b: Int) -> Int:",
+            "    return a + b",
+            "",
+            "",
+            "def main() raises:",
+            "    var t = (1, 2)",
+            "    print(f(*t))"
+          ],
+          "builds": false,
+          "error": "unpack is only supported when the callee accepts a variadic",
+          "line": 7
+        }
+      ]
+    },
+    {
+      "id": "defaults",
+      "python": "default and keyword-only arguments",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def f(a: Int, b: Int = 2, *, c: Int = 3) -> Int:",
+            "    return a + b + c",
+            "",
+            "",
+            "def main() raises:",
+            "    print(f(1, c=10))"
+          ],
+          "builds": true,
+          "stdout": "13"
+        }
+      ]
+    },
+    {
+      "id": "global-variables",
+      "python": "module-level mutable variables",
+      "status": "unsupported",
+      "note": "Refused; pass state explicitly, or use `comptime` for a constant.",
+      "fallback": "none",
+      "probes": [
+        {
+          "code": [
+            "var counter = 0",
+            "",
+            "",
+            "def bump():",
+            "    counter += 1",
+            "",
+            "",
+            "def main() raises:",
+            "    bump()",
+            "    print(counter)"
+          ],
+          "builds": false,
+          "error": "global variables are not supported",
+          "line": 1
+        },
+        {
+          "code": [
+            "comptime LIMIT = 10",
+            "",
+            "",
+            "def main() raises:",
+            "    print(LIMIT * 2)"
+          ],
+          "builds": true,
+          "stdout": "20"
+        }
+      ]
+    },
+    {
+      "id": "tuples",
+      "python": "tuple unpacking, swap, several return values",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var a = 1",
+            "    var b = 2",
+            "    a, b = b, a",
+            "    print(a, b)"
+          ],
+          "builds": true,
+          "stdout": "2 1"
+        },
+        {
+          "code": [
+            "def divmod2(a: Int, b: Int) -> Tuple[Int, Int]:",
+            "    return (a // b, a % b)",
+            "",
+            "",
+            "def main() raises:",
+            "    var q, r = divmod2(7, 2)",
+            "    print(q, r)"
+          ],
+          "builds": true,
+          "stdout": "3 1"
+        }
+      ]
+    },
+    {
+      "id": "list-literal",
+      "python": "list literals",
+      "status": "trap",
+      "note": "An untyped `[1, 2]` is a fixed-size `Array`, which has no `append`; write `var xs: List[Int] = [1, 2]`.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var a = [1, 2]",
+            "    a.append(3)"
+          ],
+          "builds": false,
+          "error": "has no attribute 'append'",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2]",
+            "    xs.append(3)",
+            "    print(len(xs))"
+          ],
+          "builds": true,
+          "stdout": "3"
+        }
+      ]
+    },
+    {
+      "id": "list-copy",
+      "python": "assigning a list",
+      "status": "trap",
+      "note": "Python shares the list; Mojo refuses the implicit copy. Write `.copy()` where the original copies, and pass by reference where it shares.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2]",
+            "    var ys = xs",
+            "    ys.append(3)"
+          ],
+          "builds": false,
+          "error": "cannot be implicitly copied",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2]",
+            "    var ys = xs.copy()",
+            "    ys.append(3)",
+            "    print(len(xs), len(ys))"
+          ],
+          "builds": true,
+          "stdout": "2 3"
+        }
+      ]
+    },
+    {
+      "id": "negative-index",
+      "python": "negative indexes",
+      "status": "trap",
+      "note": "`xs[-1]` is refused; a negative index computed at run time crashes the process. Write `xs[len(xs) - 1]`.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    print(xs[-1])"
+          ],
+          "builds": false,
+          "error": "negative indexing is not supported",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    var i = len(xs) - 4",
+            "    print(xs[i])"
+          ],
+          "builds": true,
+          "crash": "out of bounds"
+        }
+      ]
+    },
+    {
+      "id": "index-error",
+      "python": "an index out of range",
+      "status": "trap",
+      "note": "Crashes the process instead of raising `IndexError`, and cannot be caught: check the bounds and `raise Error(\"IndexError: ...\")` where the original raises.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2]",
+            "    var i = 5",
+            "    print(xs[i])"
+          ],
+          "builds": true,
+          "crash": "out of bounds"
+        }
+      ]
+    },
+    {
+      "id": "slices",
+      "python": "list slices",
+      "status": "trap",
+      "note": "Steps work (`xs[::-1]`, `xs[::2]`), but a negative or out-of-range bound crashes the process: `xs[-2:]` and `xs[1:100]`, which Python clamps. Compute the bounds with `len(xs)` and clamp them.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3, 4]",
+            "    var ys = xs[1:3]",
+            "    print(len(ys), ys[0])"
+          ],
+          "builds": true,
+          "stdout": "2 2"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3, 4]",
+            "    print(xs[::-1], xs[::2])"
+          ],
+          "builds": true,
+          "stdout": "[4, 3, 2, 1] [1, 3]"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3, 4]",
+            "    var ys = xs[-2:]",
+            "    print(len(ys))"
+          ],
+          "builds": true,
+          "crash": "out of bounds"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3, 4]",
+            "    var ys = xs[1:100]",
+            "    print(len(ys))"
+          ],
+          "builds": true,
+          "crash": "out of bounds"
+        }
+      ]
+    },
+    {
+      "id": "str-index",
+      "python": "`s[i]` and `s[a:b]` on a string",
+      "status": "trap",
+      "note": "Both refused: strings are UTF-8. Python indexes code points: `s[codepoint=i]`, `s[codepoint=a:b]`; `s[byte=i]` and `s[byte=a:b]` index bytes.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = \"héllo\"",
+            "    print(s[1])"
+          ],
+          "builds": false,
+          "error": "String does not support direct positional indexing",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"hello\")",
+            "    print(s[1:3])"
+          ],
+          "builds": false,
+          "error": "does not support direct positional slicing",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = \"héllo\"",
+            "    print(s[byte=0], s.byte_length())"
+          ],
+          "builds": true,
+          "stdout": "h 6"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"héllo\")",
+            "    print(s[byte=0:1], s[codepoint=1:3], s[codepoint=1])"
+          ],
+          "builds": true,
+          "stdout": "h él é"
+        }
+      ]
+    },
+    {
+      "id": "str-len",
+      "python": "`len(s)` on a string",
+      "status": "trap",
+      "note": "Refused; Python's `len` counts code points: `s.count_codepoints()`. `s.byte_length()` counts bytes.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"héllo\")",
+            "    print(len(s))"
+          ],
+          "builds": false,
+          "error": "is not supported because Mojo strings are UTF-8 encoded",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"héllo\")",
+            "    var n = 0",
+            "    for c in s.codepoints():",
+            "        n += 1",
+            "    print(n, s.byte_length(), s.count_codepoints())"
+          ],
+          "builds": true,
+          "stdout": "5 6 5"
+        }
+      ]
+    },
+    {
+      "id": "str-methods",
+      "python": "common string methods",
+      "status": "supported",
+      "note": "split, strip, upper, replace, startswith, join. `find` returns an `Optional` (the `str-find` entry).",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"  a,b,c  \")",
+            "    var parts = s.strip().split(\",\")",
+            "    print(len(parts), s.upper(), s.replace(\"a\", \"x\"), s.find(\"b\"), s.startswith(\"  a\"), \",\".join(parts))"
+          ],
+          "builds": true,
+          "stdout": "3   A,B,C     x,b,c   4 True a,b,c"
+        }
+      ]
+    },
+    {
+      "id": "str-find",
+      "python": "`str.find` / `str.rfind`",
+      "status": "trap",
+      "note": "Returns an `Optional[Int]`, not -1: `s.find(x) == -1` still builds and is always false, `!= -1` always true, and `if s.find(x):` is true when `x` is found, at 0 too (in Python it is false at 0). Write `s.find(x).or_else(-1)` where the original uses the number, `if case .some(i) = s.find(x):`, or `x in s` for a containment test.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"hello world\")",
+            "    print(s.find(\"z\") == -1, s.find(\"z\").or_else(-1), s.find(\"o\").or_else(-1), s.rfind(\"o\").or_else(-1))",
+            "    if case .some(i) = s.find(\"w\"):",
+            "        print(i)"
+          ],
+          "builds": true,
+          "stdout": "False -1 4 7\n6"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"hello\")",
+            "    if s.find(\"h\"):",
+            "        print(\"found at 0 is true\")",
+            "    print(s.find(\"z\") != -1, \"ell\" in s)"
+          ],
+          "builds": true,
+          "stdout": "found at 0 is true\nTrue True"
+        }
+      ]
+    },
+    {
+      "id": "str-case",
+      "python": "case mapping",
+      "status": "trap",
+      "note": "Common cases match Python (`\"Straße\".upper()` is `\"STRASSE\"`, `\"İ\".lower()` is 3 bytes as in Python); context-dependent ones do not: `\"ΣΑΣ\".lower()` is `\"σασ\"`, Python's `\"σας\"` (a final sigma).",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"Straße\")",
+            "    print(s.upper(), s.lower(), String(\"İ\").lower().byte_length(), String(\"ΣΑΣ\").lower())"
+          ],
+          "builds": true,
+          "stdout": "STRASSE straße 3 σασ"
+        }
+      ]
+    },
+    {
+      "id": "str-repr",
+      "python": "`repr` of a string",
+      "status": "trap",
+      "note": "Quotes differ: Mojo gives `'a\\\\'b'`, Python `\"a'b\"`.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    print(repr(\"a'b\"))"
+          ],
+          "builds": true,
+          "stdout": "'a\\'b'"
+        }
+      ]
+    },
+    {
+      "id": "conversions",
+      "python": "`int()`, `float()`, `str()` of numbers and strings",
+      "status": "supported",
+      "note": "Parsing ints accepts spaces, `_`, `+` and leading zeros as Python's `int()` does, but not values past 64 bits or non-ASCII digits (`Int(\"9223372036854775808\")` and `Int(\"١٢\")` raise); `Float64` refuses `_` (`\"1_0.5\"` raises). A bad string raises, with another message than Python's.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    print(Int(\"42\"), atol(\"-7\"), Float64(\"1.5\"), String(3.0), String(10))"
+          ],
+          "builds": true,
+          "stdout": "42 -7 1.5 3.0 10"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    print(Int(\" 42 \"), Int(\"1_000\"))",
+            "    try:",
+            "        print(Int(\"abc\"))",
+            "    except e:",
+            "        print(\"raised:\", e)"
+          ],
+          "builds": true,
+          "stdout": "42 1000\nraised: String is not convertible to integer with base 10: 'abc'"
+        },
+        {
+          "code": [
+            "def tries(s: String) -> String:",
+            "    try:",
+            "        return String(Int(s))",
+            "    except:",
+            "        return \"raises\"",
+            "",
+            "",
+            "def triesf(s: String) -> String:",
+            "    try:",
+            "        return String(Float64(s))",
+            "    except:",
+            "        return \"raises\"",
+            "",
+            "",
+            "def main() raises:",
+            "    print(tries(\"9223372036854775808\"), tries(\"١٢\"), triesf(\"1_0.5\"))"
+          ],
+          "builds": true,
+          "stdout": "raises raises raises"
+        }
+      ]
+    },
+    {
+      "id": "print-options",
+      "python": "`print(sep=..., end=...)`",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    print(1, 2, sep=\"-\", end=\"!\\n\")"
+          ],
+          "builds": true,
+          "stdout": "1-2!"
+        }
+      ]
+    },
+    {
+      "id": "bytes",
+      "python": "`bytes`",
+      "status": "trap",
+      "note": "No `bytes` type: `s.as_bytes()` gives a span of `UInt8`, and a `List[UInt8]` holds bytes.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = String(\"hi\")",
+            "    var b = s.as_bytes()",
+            "    print(len(b), b[0])"
+          ],
+          "builds": true,
+          "stdout": "2 104"
+        }
+      ]
+    },
+    {
+      "id": "files",
+      "python": "reading and writing files (`open`)",
+      "status": "supported",
+      "note": "Works, but a port that reads files is a call gate requires declaring (docs/gate.md).",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var path = \"probe.txt\"  # in the scratch directory the probe runs in",
+            "    with open(path, \"w\") as f:",
+            "        f.write(\"hello\")",
+            "    with open(path, \"r\") as f:",
+            "        print(f.read())"
+          ],
+          "builds": true,
+          "stdout": "hello"
+        }
+      ]
+    },
+    {
+      "id": "int-overflow",
+      "python": "int arithmetic beyond 64 bits",
+      "status": "trap",
+      "note": "`Int` is 64 bits and wraps silently, where Python's int grows: guard the range (`int-beyond-i64` known difference, DECISIONS.md V5) or keep big values in `PythonObject`.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 9223372036854775806",
+            "    x += 2",
+            "    print(x)"
+          ],
+          "builds": true,
+          "stdout": "-9223372036854775808"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var b = 2",
+            "    var e = 100",
+            "    print(b**e, b**62, b**63)"
+          ],
+          "builds": true,
+          "stdout": "0 4611686018427387904 -9223372036854775808"
+        }
+      ]
+    },
+    {
+      "id": "int-negative-power",
+      "python": "`**` on ints with a negative exponent",
+      "status": "trap",
+      "note": "On an `Int` value, `n ** -1` (and `pow(n, -1)`, `n **= -1`) aborts the process (\"an integer cannot be raised to a negative power\"), where Python gives a float (0.5): use a float base, `Float64(n) ** e`. The literal `2 ** -1` is 0.5, which hides the trap in a quick test.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    print(2 ** -1)"
+          ],
+          "builds": true,
+          "stdout": "0.5"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var b = 2",
+            "    var e = -1",
+            "    print(Float64(b) ** e)",
+            "    print(b**e)"
+          ],
+          "builds": true,
+          "crash": "an integer cannot be raised to a negative power"
+        }
+      ]
+    },
+    {
+      "id": "fixed-width",
+      "python": "fixed-width integer types",
+      "status": "trap",
+      "note": "`UInt8` and friends wrap.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var b = UInt8(250)",
+            "    b += 10",
+            "    print(b)"
+          ],
+          "builds": true,
+          "stdout": "4"
+        }
+      ]
+    },
+    {
+      "id": "int-division",
+      "python": "`/` on ints",
+      "status": "trap",
+      "note": "On `Int` values `/` truncates: `a / b` with 7 and 2 is `3`, and `-7 / 2` is `-3` (Python: `3.5`, `-3.5`); convert to `Float64` first. The literal `7 / 2` is `3.5`, which hides the trap in a quick test. `//` and `%` on negatives match Python.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var a = 7",
+            "    var b = 2",
+            "    print(a / b, a // b, (-a) // b, (-a) % 3)"
+          ],
+          "builds": true,
+          "stdout": "3 3 -4 2"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var a: Int = -7",
+            "    var b: Int = 2",
+            "    print(a / b, 7 / 2)"
+          ],
+          "builds": true,
+          "stdout": "-3 3.5"
+        }
+      ]
+    },
+    {
+      "id": "zero-division",
+      "python": "division by zero",
+      "status": "trap",
+      "note": "No `ZeroDivisionError`: an int `// 0` gives 0 and a float `/ 0.0` gives `inf`. Check and raise where the original would.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var a = 1",
+            "    var z = 0",
+            "    var f = Float64(1.0)",
+            "    var fz = Float64(0.0)",
+            "    print(a // z, f / fz)"
+          ],
+          "builds": true,
+          "stdout": "0 inf"
+        }
+      ]
+    },
+    {
+      "id": "float-literals",
+      "python": "arithmetic on float literals",
+      "status": "trap",
+      "note": "Literal arithmetic is exact at compile time: `0.1 + 0.2` prints `0.3`; on `Float64` values it is `0.30000000000000004`, as in Python.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    print(0.1 + 0.2)",
+            "    var a = Float64(0.1)",
+            "    print(a + 0.2)"
+          ],
+          "builds": true,
+          "stdout": "0.3\n0.30000000000000004"
+        }
+      ]
+    },
+    {
+      "id": "float-printing",
+      "python": "printing floats",
+      "status": "supported",
+      "note": "Matches Python's shortest repr.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = Float64(100.0)",
+            "    print(x, Float64(1e-5), Float64(12345678901234567890.0), Float64(1e16), Float64(1.5e-7), Float64(1) / 3)"
+          ],
+          "builds": true,
+          "stdout": "100.0 1e-05 1.2345678901234567e+19 1e+16 1.5e-07 0.3333333333333333"
+        }
+      ]
+    },
+    {
+      "id": "float-pow",
+      "python": "`**` with a fractional exponent",
+      "status": "trap",
+      "note": "Not correctly rounded in general: `3.7 ** 2.3` gives 20.27047685191644, Python 20.270476851916438 (most results are off by one or more ulps: 11 for `12.5 ** -4.25`). `2.0 ** 0.5`, `pow` on it and `sqrt` now match Python.",
+      "probes": [
+        {
+          "code": [
+            "from std.math import pow, sqrt",
+            "",
+            "",
+            "def main() raises:",
+            "    var two = Float64(2.0)",
+            "    print(two**0.5, pow(two, Float64(0.5)), sqrt(two))",
+            "    print(Float64(3.7) ** Float64(2.3), Float64(12.5) ** Float64(-4.25), Float64(1.5) ** Float64(7.1))"
+          ],
+          "builds": true,
+          "stdout": "1.4142135623730951 1.4142135623730951 1.4142135623730951\n20.27047685191644 2.1783739993886637e-05 17.79294921962033"
+        }
+      ]
+    },
+    {
+      "id": "fp-contract",
+      "python": "`a * b + c` on floats",
+      "status": "trap",
+      "note": "`mojo build` and `mojo run` fuse it into one FMA by default (`--fp-mode contract=fast`): one rounding where Python rounds twice, so results differ in the last digit. bridge and gate build ports with `--fp-mode contract=off`; pass it to any other build or run of code that must match Python.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var r = Float64(atof(\"0.0\"))",
+            "    var g = Float64(atof(\"-0.5\"))",
+            "    var b = Float64(atof(\"2.5\"))",
+            "    print(0.30 * r + 0.59 * g + 0.11 * b)  # Python: -0.019999999999999962"
+          ],
+          "builds": true,
+          "stdout": "-0.019999999999999983"
+        }
+      ]
+    },
+    {
+      "id": "float-sum",
+      "python": "`sum` of floats, `math.fsum`",
+      "status": "trap",
+      "note": "Since Python 3.12, `sum()` adds floats with Neumaier's compensated summation, and `math.fsum` rounds the exact sum once; a plain loop rounds after every addition: `sum([1e16, 1.0, -1e16, 1.0])` is 2.0, a loop 1.0. Port `sum` with the same compensation (traps guide, `sum` of floats): it matches CPython 3.12 and 3.13 bit for bit on a non-empty list of floats with no `start`. A sum of ints only is exact, as before; ints mixed into a float list, `float` subclasses and `sum([])` (the int 0) differ, as the guide says. `fsum` (not in `std.math`) needs an exact algorithm that raises as it does, or stays a call into Python.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Float64] = [1.0e16, 1.0, -1.0e16, 1.0]",
+            "    var loop = 0.0",
+            "    for x in xs:",
+            "        loop += x",
+            "    print(loop)  # Python's sum(): 2.0"
+          ],
+          "builds": true,
+          "stdout": "1.0"
+        },
+        {
+          "code": [
+            "from std.math import fsum",
+            "",
+            "",
+            "def main() raises:",
+            "    print(fsum)"
+          ],
+          "builds": false,
+          "error": "does not contain 'fsum'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "id": "round",
+      "python": "`round`",
+      "status": "trap",
+      "note": "Returns a float: `round(2.5)` is `2.0` (Python: the int `2`). Halves round to even as in Python, but `round(2.675, 2)` is 2.68 (Python: 2.67).",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    print(round(Float64(2.5)), round(Float64(0.5)), round(Float64(-1.5)), round(Float64(2.675), 2))"
+          ],
+          "builds": true,
+          "stdout": "2.0 0.0 -2.0 2.68"
+        }
+      ]
+    },
+    {
+      "id": "optional",
+      "python": "`None` and optional values",
+      "status": "supported",
+      "note": "`Optional[T]`.",
+      "probes": [
+        {
+          "code": [
+            "def find(xs: List[Int], v: Int) -> Optional[Int]:",
+            "    for i in range(len(xs)):",
+            "        if xs[i] == v:",
+            "            return i",
+            "    return None",
+            "",
+            "",
+            "def main() raises:",
+            "    var r = find([1, 2], 2)",
+            "    if r:",
+            "        print(r.value())"
+          ],
+          "builds": true,
+          "stdout": "1"
+        }
+      ]
+    },
+    {
+      "id": "match",
+      "python": "`match`",
+      "status": "trap",
+      "note": "Works as in Python: literal cases on ints, floats and strings, `|`, guards, `as`, captures, `_`, dotted constants (`Color.RED`), keyword struct patterns (`case Point(x=0, y=y)`, fields compared, not `__eq__`), `.some(v)` and `.none` on an `Optional`, negative literals (`case -1`); no case matching does nothing. Two differences build without an error: a capture is a new name for that case only, so an outer variable of the same name keeps its old value (Python overwrites it, even when the guard fails), and `*rest` is a `Span` of the matched list, writable when the subject is, so changing it changes the subject; `*var rest`, documented as a copy, is the same view (copy it with `List(rest)`). Refused, with a rewrite: `case None` (`.none`), `case True` on an `Int` (`case 1`), `case 1.0` on an `Int` (`case 1`); sequence patterns on a `String` or a `PythonObject`, `*rest` in a tuple (fixed-length tuple patterns work). List patterns nest (`case [[a, b], [c]]`). A new name a case binds cannot be used after the `match`. Mapping and class patterns have their own entries.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 1",
+            "    match x:",
+            "        case 1:",
+            "            print(\"one\")",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": true,
+          "stdout": "one"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 4",
+            "    match x:",
+            "        case 1 | 2:",
+            "            print(\"small\")",
+            "        case (3 | 4) as n if n > 3:",
+            "            print(\"got\", n)",
+            "        case _:",
+            "            print(\"other\")",
+            "    match x:",
+            "        case 9:",
+            "            print(\"nine\")",
+            "    print(\"after\")"
+          ],
+          "builds": true,
+          "stdout": "got 4\nafter"
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Point(Copyable):",
+            "    var x: Int",
+            "    var y: Int",
+            "",
+            "",
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    match xs:",
+            "        case [a, b]:",
+            "            print(\"two\", a, b)",
+            "        case [a, *rest]:",
+            "            print(a, len(rest))",
+            "        case _:",
+            "            print(\"other\")",
+            "    match Point(0, 5):",
+            "        case Point(x=0, y=y):",
+            "            print(\"on the y axis at\", y)",
+            "        case _:",
+            "            print(\"elsewhere\")",
+            "    var o: Optional[Int] = 4",
+            "    match o:",
+            "        case .some(v):",
+            "            print(\"some\", v)",
+            "        case .none:",
+            "            print(\"none\")"
+          ],
+          "builds": true,
+          "stdout": "1 2\non the y axis at 5\nsome 4"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 5",
+            "    match x:",
+            "        case n:",
+            "            pass",
+            "    print(n)"
+          ],
+          "builds": false,
+          "error": "use of unknown declaration 'n'",
+          "line": 6
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var n = 0",
+            "    match 5:",
+            "        case n if n > 10:",
+            "            print(\"big\")",
+            "        case _:",
+            "            pass",
+            "    match 5:",
+            "        case n:",
+            "            print(\"in case\", n)",
+            "    print(\"after\", n)"
+          ],
+          "builds": true,
+          "stdout": "in case 5\nafter 0"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    match xs:",
+            "        case [a, *rest]:",
+            "            rest[0] = 99",
+            "        case _:",
+            "            pass",
+            "    print(xs[0], xs[1], xs[2])"
+          ],
+          "builds": true,
+          "stdout": "1 99 3"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    match -1:",
+            "        case -1:",
+            "            print(\"minus one\")",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": true,
+          "stdout": "minus one"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var t = (1, 2, 3)",
+            "    match t:",
+            "        case (a, *rest):",
+            "            print(a)",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": false,
+          "error": "cannot match value of 'Tuple[Int, Int, Int]' of 3 elements against a pattern with 2 elements",
+          "line": 4
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    match xs:",
+            "        case [_, *var rest]:",
+            "            rest[0] = 99",
+            "        case _:",
+            "            pass",
+            "    match 3:",
+            "        case == -1:",
+            "            print(\"minus one\")",
+            "        case _:",
+            "            print(xs[0], xs[1], xs[2])"
+          ],
+          "builds": true,
+          "stdout": "1 99 3"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var o: Optional[Int] = None",
+            "    match o:",
+            "        case None:",
+            "            print(\"none\")",
+            "        case _:",
+            "            pass"
+          ],
+          "builds": false,
+          "error": "is not a valid match pattern",
+          "line": 4
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[List[Int]] = [[1, 2], [3]]",
+            "    match xs:",
+            "        case [[a, b], [c]]:",
+            "            print(\"nested\", a, b, c)",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": true,
+          "stdout": "nested 1 2 3"
+        }
+      ]
+    },
+    {
+      "id": "match-mapping",
+      "python": "mapping patterns in `match` (`case {\"a\": v}`)",
+      "status": "unsupported",
+      "note": "Refused (\"is not a valid match pattern\"): test the keys with `in` and read the values.",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var d: Dict[String, Int] = {\"a\": 1}",
+            "    match d:",
+            "        case {\"a\": v}:",
+            "            print(v)",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": false,
+          "error": "is not a valid match pattern",
+          "line": 4
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var d: Dict[String, Int] = {\"a\": 1}",
+            "    if \"a\" in d:",
+            "        print(d[\"a\"])"
+          ],
+          "builds": true,
+          "stdout": "1"
+        }
+      ]
+    },
+    {
+      "id": "match-class-pattern",
+      "python": "class patterns in `match` with positional arguments (`case Point(0, y)`) or as a type test (`case str()`, `case int(n)`)",
+      "status": "unsupported",
+      "note": "Positional arguments are refused (\"struct patterns do not support positional or unpacked arguments\"): name the fields that `__match_args__` gives (`case Point(x=0, y=y)`). A type test has no form: a Mojo value has one type, so `case Int()` on an `Int` always matches (with a warning) and `case String()` on an `Int` is refused; dispatch on type is a `Variant` (`isa[T]()`) or a tagged union (inheritance).",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Point(Copyable):",
+            "    var x: Int",
+            "    var y: Int",
+            "",
+            "",
+            "def main() raises:",
+            "    match Point(0, 5):",
+            "        case Point(0, y):",
+            "            print(y)",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": false,
+          "error": "struct patterns do not support positional or unpacked arguments",
+          "line": 9
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 5",
+            "    match x:",
+            "        case Int():",
+            "            print(\"an int\")",
+            "        case _:",
+            "            print(\"other\")"
+          ],
+          "builds": true,
+          "stdout": "an int"
+        }
+      ]
+    },
+    {
+      "id": "mojo-keywords",
+      "python": "a variable, parameter, function, class or field named `match`, `case`, `ref`, `var`, `struct`, `trait`, `comptime`, `fn`, `Self`, `enum`, `union` or `guard`; a parameter named `out`, `mut`, `deinit`, `imm` or `read`",
+      "status": "trap",
+      "note": "Valid in Python (`match` and `case` are soft keywords), refused in Mojo, with messages that vary (\"unexpected token in expression\", \"expected argument name\", \"cannot be used as a function name\", \"'fn' has been removed\"). Rename it in the port (`match_`); bridge renames the port's functions and parameters itself, and the bindings keep the original's names for callers.",
+      "probes": [
+        {
+          "code": [
+            "def main():",
+            "    var match = 1",
+            "    print(match)"
+          ],
+          "builds": false,
+          "error": "unexpected token in expression",
+          "line": 2
+        },
+        {
+          "code": [
+            "def f(match: Int) -> Int:",
+            "    return match",
+            "",
+            "",
+            "def main():",
+            "    print(f(1))"
+          ],
+          "builds": false,
+          "error": "expected argument name",
+          "line": 1
+        },
+        {
+          "code": [
+            "def main():",
+            "    var match_ = 1",
+            "    print(match_)"
+          ],
+          "builds": true,
+          "stdout": "1"
+        },
+        {
+          "code": [
+            "def match() -> Int:",
+            "    return 1",
+            "",
+            "",
+            "def main():",
+            "    print(match())"
+          ],
+          "builds": false,
+          "error": "cannot be used as a function name",
+          "line": 1
+        },
+        {
+          "code": [
+            "def main():",
+            "    var fn = 1",
+            "    print(fn)"
+          ],
+          "builds": false,
+          "error": "'fn' has been removed",
+          "line": 2
+        },
+        {
+          "code": [
+            "def main():",
+            "    var Self = 1",
+            "    print(Self)"
+          ],
+          "builds": false,
+          "error": "'Self' type may only be used inside a struct",
+          "line": 2
+        },
+        {
+          "code": [
+            "def main():",
+            "    var comptime = 1",
+            "    print(comptime)"
+          ],
+          "builds": false,
+          "error": "expected '(' after 'comptime'",
+          "line": 2
+        },
+        {
+          "code": [
+            "def f(out: Int) -> Int:",
+            "    return out",
+            "",
+            "",
+            "def main():",
+            "    print(f(1))"
+          ],
+          "builds": false,
+          "error": "expected argument name",
+          "line": 1
+        },
+        {
+          "code": [
+            "def main():",
+            "    var guard = 1",
+            "    print(guard)"
+          ],
+          "builds": false,
+          "error": "unexpected token in expression",
+          "line": 2
+        },
+        {
+          "code": [
+            "def union(x: Int) -> Int:",
+            "    return x",
+            "",
+            "",
+            "def main():",
+            "    print(union(1))"
+          ],
+          "builds": false,
+          "error": "cannot be used as a function name",
+          "line": 1
+        },
+        {
+          "code": [
+            "def main():",
+            "    var enum = 1",
+            "    print(enum)"
+          ],
+          "builds": false,
+          "error": "unexpected token in expression",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "id": "walrus",
+      "python": "`:=`",
+      "status": "trap",
+      "note": "`:=` assigns but does not declare: it works on a variable declared before (`var n = 0`).",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    if (n := 3) > 2:",
+            "        print(n)"
+          ],
+          "builds": false,
+          "error": "use of unknown declaration 'n'",
+          "line": 2
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var n = 0",
+            "    if (n := 3) > 2:",
+            "        print(n)"
+          ],
+          "builds": true,
+          "stdout": "3"
+        }
+      ]
+    },
+    {
+      "id": "with",
+      "python": "`with`",
+      "status": "supported",
+      "note": "A struct with `__enter__` and `__exit__`.",
+      "probes": [
+        {
+          "code": [
+            "struct Guard:",
+            "    def __init__(out self):",
+            "        pass",
+            "",
+            "    def __enter__(self) -> Int:",
+            "        print(\"enter\")",
+            "        return 1",
+            "",
+            "    def __exit__(self):",
+            "        print(\"exit\")",
+            "",
+            "",
+            "def main() raises:",
+            "    with Guard() as g:",
+            "        print(g)"
+          ],
+          "builds": true,
+          "stdout": "enter\n1\nexit"
+        }
+      ]
+    },
+    {
+      "id": "decorators",
+      "python": "user-defined decorators",
+      "status": "unsupported",
+      "note": "Apply the wrapper by hand.",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "def deco(f: def() thin -> Int) -> def() thin -> Int:",
+            "    return f",
+            "",
+            "",
+            "@deco",
+            "def g() -> Int:",
+            "    return 1",
+            "",
+            "",
+            "def main() raises:",
+            "    print(g())"
+          ],
+          "builds": false,
+          "error": "unsupported compiler decorator",
+          "line": 5
+        }
+      ]
+    },
+    {
+      "id": "property",
+      "python": "`@property`",
+      "status": "unsupported",
+      "note": "Write a method.",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "struct P:",
+            "    var x: Int",
+            "",
+            "    def __init__(out self):",
+            "        self.x = 1",
+            "",
+            "    @property",
+            "    def double(self) -> Int:",
+            "        return self.x * 2",
+            "",
+            "",
+            "def main() raises:",
+            "    print(P().double)"
+          ],
+          "builds": false,
+          "error": "use of unknown declaration 'property'",
+          "line": 7
+        }
+      ]
+    },
+    {
+      "id": "operators",
+      "python": "operator overloading",
+      "status": "supported",
+      "note": "Dunder methods on a struct.",
+      "probes": [
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct V(Copyable, Writable):",
+            "    var x: Int",
+            "",
+            "    def __add__(self, o: Self) -> Self:",
+            "        return V(self.x + o.x)",
+            "",
+            "",
+            "def main() raises:",
+            "    print((V(1) + V(2)).x)"
+          ],
+          "builds": true,
+          "stdout": "3"
+        }
+      ]
+    },
+    {
+      "id": "dict-order",
+      "python": "dict insertion order",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var d = Dict[String, Int]()",
+            "    d[\"b\"] = 1",
+            "    d[\"a\"] = 2",
+            "    for k in d.keys():",
+            "        print(k)"
+          ],
+          "builds": true,
+          "stdout": "b\na"
+        }
+      ]
+    },
+    {
+      "id": "dict-missing-key",
+      "python": "a missing dict key",
+      "status": "trap",
+      "note": "Raises, but the error is `DictKeyError[String]()`, not `KeyError: 'missing'`; `.get(k, default)` and `in` match.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var d = Dict[String, Int]()",
+            "    d[\"a\"] = 1",
+            "    print(d.get(\"a\", 0), d.get(\"z\", 5), \"a\" in d)",
+            "    try:",
+            "        print(d[\"missing\"])",
+            "    except e:",
+            "        print(e)"
+          ],
+          "builds": true,
+          "stdout": "1 5 True\nDictKeyError[String]()"
+        }
+      ]
+    },
+    {
+      "id": "sets",
+      "python": "`set`",
+      "status": "trap",
+      "note": "`Set` is not built in: import it from `std.collections`.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var s = Set[Int](1, 2)",
+            "    print(len(s))"
+          ],
+          "builds": false,
+          "error": "use of unknown declaration 'Set'",
+          "line": 2
+        },
+        {
+          "code": [
+            "from std.collections import Set",
+            "",
+            "",
+            "def main() raises:",
+            "    var s = Set[Int](1, 2, 3)",
+            "    var t = Set[Int](2, 3, 4)",
+            "    print(len(s & t), len(s | t), 2 in s)"
+          ],
+          "builds": true,
+          "stdout": "2 4 True"
+        }
+      ]
+    },
+    {
+      "id": "sort",
+      "python": "sorting",
+      "status": "trap",
+      "note": "`sort(xs)` sorts comparable items in place (strings in Python's order), but is not stable unless `sort[stable=True](xs)`, where Python's sort always is. For another order, `sort(xs, cmp)` with a `def cmp(a, b) -> Bool`, or items whose `__lt__` gives it. No `sorted`, no `.sort()` method, no `key=`.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [3, 1, 2]",
+            "    xs.sort()"
+          ],
+          "builds": false,
+          "error": "has no attribute 'sort'",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[String] = [\"b\", \"a\", \"C\"]",
+            "    sort(xs)",
+            "    print(xs)"
+          ],
+          "builds": true,
+          "stdout": "[C, a, b]"
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Desc(Comparable, Copyable, Writable):",
+            "    var v: Int",
+            "",
+            "    def __lt__(self, o: Self) -> Bool:",
+            "        return self.v > o.v",
+            "",
+            "    def __eq__(self, o: Self) -> Bool:",
+            "        return self.v == o.v",
+            "",
+            "",
+            "def main() raises:",
+            "    var xs: List[Desc] = [Desc(3), Desc(1), Desc(2)]",
+            "    sort(xs)",
+            "    print(xs[0].v, xs[1].v, xs[2].v)"
+          ],
+          "builds": true,
+          "stdout": "3 2 1"
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Item(Comparable, Copyable, Writable):",
+            "    var key: Int",
+            "    var order: Int",
+            "",
+            "    def __lt__(self, o: Self) -> Bool:",
+            "        return self.key < o.key",
+            "",
+            "    def __eq__(self, o: Self) -> Bool:",
+            "        return self.key == o.key",
+            "",
+            "",
+            "def stable_after(xs: List[Item]) -> Bool:",
+            "    for i in range(1, len(xs)):",
+            "        if xs[i - 1].key == xs[i].key and xs[i - 1].order > xs[i].order:",
+            "            return False",
+            "    return True",
+            "",
+            "",
+            "def main() raises:",
+            "    var a = List[Item]()",
+            "    var b = List[Item]()",
+            "    for i in range(40):",
+            "        a.append(Item(i % 3, i))",
+            "        b.append(Item(i % 3, i))",
+            "    sort(a)",
+            "    sort[stable=True](b)",
+            "    print(stable_after(a), stable_after(b))"
+          ],
+          "builds": true,
+          "stdout": "False True"
+        },
+        {
+          "code": [
+            "def gt(a: Int, b: Int) -> Bool:",
+            "    return a > b",
+            "",
+            "",
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 3, 2]",
+            "    sort(xs, gt)",
+            "    print(xs)"
+          ],
+          "builds": true,
+          "stdout": "[3, 2, 1]"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [3, 1, 2]",
+            "    print(sorted(xs))"
+          ],
+          "builds": false,
+          "error": "use of unknown declaration 'sorted'",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "id": "iteration",
+      "python": "`enumerate`, `zip`, `range`",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2]",
+            "    var ys: List[String] = [\"a\", \"b\"]",
+            "    for i, x in enumerate(xs):",
+            "        print(i, x)",
+            "    for x, y in zip(xs, ys):",
+            "        print(x, y)"
+          ],
+          "builds": true,
+          "stdout": "0 1\n1 2\n1 a\n2 b"
+        }
+      ]
+    },
+    {
+      "id": "truthiness",
+      "python": "truthiness of containers",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs = List[Int]()",
+            "    if not xs:",
+            "        print(\"empty\")",
+            "    var s = String(\"\")",
+            "    if not s:",
+            "        print(\"empty str\")"
+          ],
+          "builds": true,
+          "stdout": "empty\nempty str"
+        }
+      ]
+    },
+    {
+      "id": "for-else",
+      "python": "`for ... else`",
+      "status": "supported",
+      "note": "Runs as in Python, over a `range` or a list: the `else` runs when the loop ends without `break`.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var n = 3",
+            "    for i in range(n):",
+            "        if i == 5:",
+            "            break",
+            "    else:",
+            "        print(\"else ran\")",
+            "    print(\"after\")"
+          ],
+          "builds": true,
+          "stdout": "else ran\nafter"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    for x in xs:",
+            "        if x == 9:",
+            "            break",
+            "    else:",
+            "        print(\"else ran\")"
+          ],
+          "builds": true,
+          "stdout": "else ran"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var n = 3",
+            "    for i in range(0, n):",
+            "        if i == 5:",
+            "            break",
+            "    else:",
+            "        print(\"else ran\")",
+            "    for i in range(0, n, 1):",
+            "        if i == 5:",
+            "            break",
+            "    else:",
+            "        print(\"else ran with a step\")"
+          ],
+          "builds": true,
+          "stdout": "else ran\nelse ran with a step"
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var n = 3",
+            "    for i in range(n):",
+            "        if i == 1:",
+            "            break",
+            "    else:",
+            "        print(\"else ran\")",
+            "    print(\"after\")"
+          ],
+          "builds": true,
+          "stdout": "after"
+        }
+      ]
+    },
+    {
+      "id": "while-else",
+      "python": "`while ... else`",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var i = 0",
+            "    while i < 3:",
+            "        i += 1",
+            "    else:",
+            "        print(\"done\", i)"
+          ],
+          "builds": true,
+          "stdout": "done 3"
+        }
+      ]
+    },
+    {
+      "id": "assert",
+      "python": "`assert`",
+      "status": "trap",
+      "note": "Compiles but does not stop the program (nor does `debug_assert`, in a default build): raise an `Error(\"AssertionError: ...\")` where the original's assert matters.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 1",
+            "    assert x == 2, \"boom\"",
+            "    debug_assert(x == 2, \"boom\")",
+            "    print(\"not stopped\")"
+          ],
+          "builds": true,
+          "stdout": "not stopped"
+        }
+      ]
+    },
+    {
+      "id": "del",
+      "python": "`del`",
+      "status": "unsupported",
+      "note": "`del xs[i]` is refused; `xs.pop(i)`, `d.pop(k)`.",
+      "fallback": "rewrite",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var xs: List[Int] = [1, 2, 3]",
+            "    del xs[0]"
+          ],
+          "builds": false,
+          "error": "unexpected token",
+          "line": 3
+        },
+        {
+          "code": [
+            "def main() raises:",
+            "    var d = Dict[String, Int]()",
+            "    d[\"a\"] = 1",
+            "    _ = d.pop(\"a\")",
+            "    print(len(d))"
+          ],
+          "builds": true,
+          "stdout": "0"
+        }
+      ]
+    },
+    {
+      "id": "dynamic-typing",
+      "python": "a variable changing type",
+      "status": "unsupported",
+      "note": "Every variable has one type; for a value of any type, a `PythonObject` (a declared call back into Python, DECISIONS.md S3).",
+      "fallback": "python",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 1",
+            "    x = \"a\""
+          ],
+          "builds": false,
+          "error": "cannot implicitly convert",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "id": "identity",
+      "python": "`is` on values",
+      "status": "trap",
+      "note": "`is` works on few types; compare with `==`.",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var a: List[Int] = [1]",
+            "    var b: List[Int] = [1]",
+            "    print(a is b)"
+          ],
+          "builds": false,
+          "error": "does not implement the '__is__' method",
+          "line": 4
+        }
+      ]
+    },
+    {
+      "id": "enums",
+      "python": "`enum`",
+      "status": "trap",
+      "note": "No Python-style `Enum` class. Members only compared or matched can be a native `enum` (`enum Color:` with `case red`, read with `match`); members with values used as values are constants of a small struct.",
+      "probes": [
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct Color(Equatable, ImplicitlyCopyable):",
+            "    var v: Int",
+            "    comptime RED = Color(0)",
+            "    comptime GREEN = Color(1)",
+            "",
+            "",
+            "def main() raises:",
+            "    print(Color.RED == Color.GREEN)"
+          ],
+          "builds": true,
+          "stdout": "False"
+        },
+        {
+          "code": [
+            "enum Color:",
+            "    case red",
+            "    case green",
+            "",
+            "",
+            "def main() raises:",
+            "    var c = Color.green",
+            "    match c:",
+            "        case .red:",
+            "            print(\"red\")",
+            "        case .green:",
+            "            print(\"green\", Color.red == Color.red)"
+          ],
+          "builds": true,
+          "stdout": "green True"
+        }
+      ]
+    },
+    {
+      "id": "recursion",
+      "python": "recursion",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def fib(n: Int) -> Int:",
+            "    return n if n < 2 else fib(n - 1) + fib(n - 2)",
+            "",
+            "",
+            "def main() raises:",
+            "    print(fib(20))"
+          ],
+          "builds": true,
+          "stdout": "6765"
+        }
+      ]
+    },
+    {
+      "id": "comparisons",
+      "python": "chained comparisons, conditional expressions",
+      "status": "supported",
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "def main() raises:",
+            "    var x = 5",
+            "    print(1 < x < 10, \"big\" if x > 3 else \"small\")"
+          ],
+          "builds": true,
+          "stdout": "True big"
+        }
+      ]
+    },
+    {
+      "id": "python-interop",
+      "python": "calling into Python",
+      "status": "supported",
+      "note": "`Python.import_module`: a call back into Python, which gate requires declared (DECISIONS.md S3).",
+      "probes": [
+        {
+          "code": [
+            "from std.python import Python",
+            "",
+            "",
+            "def main() raises:",
+            "    var json = Python.import_module(\"json\")",
+            "    print(json.dumps([1, 2]))"
+          ],
+          "builds": true,
+          "stdout": "[1, 2]"
+        }
+      ]
+    }
+  ],
+  "stdlib": [
+    {
+      "python": "math",
+      "status": "partial",
+      "mojo": [
+        "std.math"
+      ],
+      "community": [],
+      "note": "All imported by the probe: sqrt, floor, ceil, log, exp, sin, cos, gcd, lcm, isclose, pi, inf, isnan, trunc, log2, log10, atan2, hypot, factorial. `floor`, `ceil` and `trunc` return a float (`2.0`), where Python returns an int. See float-pow for `**`; `fsum` is missing (see float-sum).",
+      "probes": [
+        {
+          "code": [
+            "from std.math import sqrt, floor, ceil, log, exp, sin, cos, gcd, isclose, pi, inf, isnan, trunc, log2, log10, atan2, hypot, lcm, factorial",
+            "",
+            "",
+            "def main() raises:",
+            "    print(sqrt(Float64(2)), floor(Float64(2.5)), gcd(12, 18), lcm(4, 6), log10(Float64(1000)), factorial(5))"
+          ],
+          "builds": true,
+          "stdout": "1.4142135623730951 2.0 6 12 3.0 120"
+        },
+        {
+          "code": [
+            "from std.math import floor, ceil, trunc",
+            "",
+            "",
+            "def main() raises:",
+            "    print(floor(Float64(2.5)), ceil(Float64(2.5)), trunc(Float64(-2.5)))"
+          ],
+          "builds": true,
+          "stdout": "2.0 3.0 -2.0"
+        }
+      ]
+    },
+    {
+      "python": "random",
+      "status": "partial",
+      "mojo": [
+        "std.random"
+      ],
+      "community": [],
+      "note": "Another generator: after `seed(42)`, `random_float64(0, 1)` is 0.6129598811894158; Python's `random()` gives 0.6394267984578837. A port that depends on the sequence cannot match.",
+      "probes": [
+        {
+          "code": [
+            "from std.random import seed, random_float64, random_si64, shuffle",
+            "",
+            "",
+            "def main() raises:",
+            "    seed(42)",
+            "    print(random_float64(0, 1) < 1.0, random_si64(1, 6) >= 1)"
+          ],
+          "builds": true,
+          "stdout": "True True"
+        },
+        {
+          "code": [
+            "from std.random import seed, random_float64",
+            "",
+            "",
+            "def main() raises:",
+            "    seed(42)",
+            "    print(random_float64(0, 1))"
+          ],
+          "builds": true,
+          "stdout": "0.6129598811894158"
+        }
+      ]
+    },
+    {
+      "python": "collections",
+      "status": "partial",
+      "mojo": [
+        "std.collections"
+      ],
+      "community": [],
+      "note": "`Deque`, `Counter`, `Dict`, `Set`, `Optional`, `LinkedList`, `BitSet`; no `defaultdict` or `OrderedDict` (`Dict` keeps insertion order).",
+      "probes": [
+        {
+          "code": [
+            "from std.collections import Deque, Counter, Dict, Set, Optional, LinkedList, BitSet",
+            "",
+            "",
+            "def main() raises:",
+            "    var d = Deque[Int]()",
+            "    d.append(1)",
+            "    d.appendleft(0)",
+            "    var c = Counter[String]()",
+            "    c[\"a\"] += 1",
+            "    print(len(d), c[\"a\"])"
+          ],
+          "builds": true,
+          "stdout": "2 1"
+        },
+        {
+          "code": [
+            "from std.collections import OrderedDict",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'OrderedDict'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "collections.defaultdict",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "A `Dict` where each `d[k]` becomes `if k not in d: d[k] = <factory>()` then `d[k]`: reading a missing key inserts it (`len` and iteration see it), which `.get(k, default)` does not. Nested ones nest the same way.",
+      "probes": [
+        {
+          "code": [
+            "from std.collections import defaultdict",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'defaultdict'",
+          "line": 1
+        }
+      ],
+      "fallback": "rewrite"
+    },
+    {
+      "python": "heapq",
+      "status": "partial",
+      "mojo": [
+        "std.collections.BinaryHeap"
+      ],
+      "community": [],
+      "note": "`BinaryHeap` (a max-heap here: `pop` gave the largest).",
+      "probes": [
+        {
+          "code": [
+            "from std.collections import BinaryHeap",
+            "",
+            "",
+            "def main() raises:",
+            "    var h = BinaryHeap[Int]()",
+            "    h.push(3)",
+            "    h.push(1)",
+            "    print(h.pop())"
+          ],
+          "builds": true,
+          "stdout": "3"
+        }
+      ]
+    },
+    {
+      "python": "itertools",
+      "status": "partial",
+      "mojo": [
+        "std.itertools"
+      ],
+      "community": [],
+      "note": "`count`, `cycle`, `drop`, `drop_while`, `product` (2 to 4 iterables), `repeat`, `take`, `take_while`; no `accumulate`, `permutations`, `combinations`, `groupby`, `islice`.",
+      "probes": [
+        {
+          "code": [
+            "from std.itertools import product, count, repeat",
+            "",
+            "",
+            "def main() raises:",
+            "    var n = 0",
+            "    for p in product(range(2), range(3)):",
+            "        n += 1",
+            "    print(n)"
+          ],
+          "builds": true,
+          "stdout": "6"
+        },
+        {
+          "code": [
+            "from std.itertools import cycle, drop, drop_while, take, take_while",
+            "",
+            "",
+            "def main() raises:",
+            "    print(\"ok\")"
+          ],
+          "builds": true,
+          "stdout": "ok"
+        },
+        {
+          "code": [
+            "from std.itertools import accumulate",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'accumulate'",
+          "line": 1
+        },
+        {
+          "code": [
+            "from std.itertools import permutations",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'permutations'",
+          "line": 1
+        },
+        {
+          "code": [
+            "from std.itertools import combinations",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'combinations'",
+          "line": 1
+        },
+        {
+          "code": [
+            "from std.itertools import groupby",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'groupby'",
+          "line": 1
+        },
+        {
+          "code": [
+            "from std.itertools import islice",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'islice'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "base64",
+      "status": "partial",
+      "mojo": [
+        "std.base64"
+      ],
+      "community": [],
+      "note": "`b64encode` gives a `String` and `b64decode` a list of byte values, where Python uses `bytes`; `b16encode` too.",
+      "probes": [
+        {
+          "code": [
+            "from std.base64 import b64encode, b64decode, b16encode",
+            "",
+            "",
+            "def main() raises:",
+            "    print(b64encode(\"hello\"), b64decode(\"aGVsbG8=\"))"
+          ],
+          "builds": true,
+          "stdout": "aGVsbG8= [104, 101, 108, 108, 111]"
+        }
+      ]
+    },
+    {
+      "python": "hashlib",
+      "status": "missing",
+      "mojo": [],
+      "community": [
+        "crypto",
+        "mcrypto"
+      ],
+      "note": "`std.hash` is for hash tables, not a cryptographic hash.",
+      "probes": [
+        {
+          "code": [
+            "import std.hashlib",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'hashlib'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "os",
+      "status": "partial",
+      "mojo": [
+        "std.os",
+        "std.os.path"
+      ],
+      "community": [],
+      "note": "Probed: getenv, listdir, makedirs, remove; os.path: exists, join, isdir, basename, dirname. No `getcwd` in `std.os`, no `splitext` in `std.os.path`.",
+      "probes": [
+        {
+          "code": [
+            "from std.os import getenv, listdir, makedirs, remove",
+            "from std.os.path import exists, join, isdir, basename, dirname",
+            "",
+            "",
+            "def main() raises:",
+            "    print(exists(\"/\"), join(\"a\", \"b\"), basename(\"/x/y.txt\"), dirname(\"/x/y.txt\"))"
+          ],
+          "builds": true,
+          "stdout": "True a/b y.txt /x"
+        },
+        {
+          "code": [
+            "from std.os.path import splitext",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'splitext'",
+          "line": 1
+        },
+        {
+          "code": [
+            "from std.os import getcwd",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'getcwd'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "pathlib",
+      "status": "partial",
+      "mojo": [
+        "std.pathlib"
+      ],
+      "community": [],
+      "note": "`Path`, `cwd`.",
+      "probes": [
+        {
+          "code": [
+            "from std.pathlib import Path, cwd",
+            "",
+            "",
+            "def main() raises:",
+            "    var p = Path(\"/tmp\")",
+            "    print(p.exists())"
+          ],
+          "builds": true,
+          "stdout": "True"
+        }
+      ]
+    },
+    {
+      "python": "sys",
+      "status": "partial",
+      "mojo": [
+        "std.sys"
+      ],
+      "community": [],
+      "note": "`argv`, `exit`.",
+      "probes": [
+        {
+          "code": [
+            "from std.sys import argv, exit",
+            "",
+            "",
+            "def main() raises:",
+            "    print(len(argv()) >= 1)"
+          ],
+          "builds": true,
+          "stdout": "True"
+        }
+      ]
+    },
+    {
+      "python": "time",
+      "status": "partial",
+      "mojo": [
+        "std.time"
+      ],
+      "community": [],
+      "note": "Monotonic clocks and `sleep`; no wall-clock formatting (`strftime`, `localtime`).",
+      "probes": [
+        {
+          "code": [
+            "from std.time import perf_counter_ns, monotonic, sleep, time_function",
+            "",
+            "",
+            "def main() raises:",
+            "    var t = perf_counter_ns()",
+            "    sleep(0.001)",
+            "    print(perf_counter_ns() > t)"
+          ],
+          "builds": true,
+          "stdout": "True"
+        }
+      ]
+    },
+    {
+      "python": "time.strftime",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "from std.time import strftime",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "does not contain 'strftime'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "subprocess",
+      "status": "partial",
+      "mojo": [
+        "std.subprocess"
+      ],
+      "community": [],
+      "note": "`run` (a shell command; output as a string).",
+      "probes": [
+        {
+          "code": [
+            "from std.subprocess import run",
+            "",
+            "",
+            "def main() raises:",
+            "    print(run(\"echo hi\"))"
+          ],
+          "builds": true,
+          "stdout": "hi"
+        }
+      ]
+    },
+    {
+      "python": "tempfile",
+      "status": "partial",
+      "mojo": [
+        "std.tempfile"
+      ],
+      "community": [],
+      "note": "`mkdtemp`, `gettempdir`, `NamedTemporaryFile`, `TemporaryDirectory`.",
+      "probes": [
+        {
+          "code": [
+            "from std.tempfile import mkdtemp, gettempdir, NamedTemporaryFile, TemporaryDirectory",
+            "",
+            "",
+            "def main() raises:",
+            "    print(gettempdir().value().byte_length() > 0)"
+          ],
+          "builds": true,
+          "stdout": "True"
+        }
+      ]
+    },
+    {
+      "python": "logging",
+      "status": "partial",
+      "mojo": [
+        "std.logger"
+      ],
+      "community": [],
+      "note": "`Logger`.",
+      "probes": [
+        {
+          "code": [
+            "from std.logger import Logger",
+            "",
+            "",
+            "def main() raises:",
+            "    var log = Logger()",
+            "    log.info(\"x\")"
+          ],
+          "builds": true,
+          "stdout": ""
+        }
+      ]
+    },
+    {
+      "python": "cmath",
+      "status": "partial",
+      "mojo": [
+        "std.complex"
+      ],
+      "community": [],
+      "note": "`ComplexFloat64` arithmetic.",
+      "probes": [
+        {
+          "code": [
+            "from std.complex import ComplexFloat64",
+            "",
+            "",
+            "def main() raises:",
+            "    var z = ComplexFloat64(1, 2)",
+            "    print((z * z).re, (z * z).im)"
+          ],
+          "builds": true,
+          "stdout": "-3.0 4.0"
+        }
+      ]
+    },
+    {
+      "python": "json",
+      "status": "missing",
+      "mojo": [],
+      "community": [
+        "emberjson"
+      ],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.json",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'json'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "re",
+      "status": "missing",
+      "mojo": [],
+      "community": [
+        "mojo-regex"
+      ],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.re",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 're'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "datetime",
+      "status": "missing",
+      "mojo": [],
+      "community": [
+        "mojo_datetime",
+        "morrow",
+        "small_time"
+      ],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.datetime",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'datetime'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "decimal",
+      "status": "missing",
+      "mojo": [],
+      "community": [
+        "decimojo",
+        "decimo"
+      ],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.decimal",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'decimal'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "fractions",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.fractions",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'fractions'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "functools",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.functools",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'functools'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "csv",
+      "status": "missing",
+      "mojo": [],
+      "community": [
+        "mojo_csv"
+      ],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.csv",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'csv'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "uuid",
+      "status": "missing",
+      "mojo": [],
+      "community": [
+        "uuid"
+      ],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.uuid",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'uuid'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "unicodedata",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.unicodedata",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'unicodedata'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "socket",
+      "status": "missing",
+      "mojo": [],
+      "community": [
+        "lightbug_http"
+      ],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.socket",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'socket'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "urllib",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.urllib",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'urllib'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "http",
+      "status": "missing",
+      "mojo": [],
+      "community": [
+        "lightbug_http"
+      ],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.http",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'http'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "threading",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.threading",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'threading'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "multiprocessing",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.multiprocessing",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'multiprocessing'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "statistics",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.statistics",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'statistics'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "bisect",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.bisect",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'bisect'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "zlib",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.zlib",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'zlib'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "textwrap",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.textwrap",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'textwrap'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "difflib",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.difflib",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'difflib'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "string",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.string",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'string'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "enum",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "`enum` is a Mojo keyword (a native enum: the `enums` entry), so no such module. As a class base: members become comptime constants of a small struct (the `enums` trap). `auto()` numbers 1, 2, 3 for `Enum` and `IntEnum`, gives powers of two for `Flag` and `IntFlag`, and the lower-case name for `StrEnum`. `Kind(v)`, `Kind[\"N\"]`, iterating the class and the str of a flag combination need code of their own. Any other use (`Enum(\"E\", names)`, `isinstance(x, Enum)`) has no rewrite.",
+      "probes": [
+        {
+          "code": [
+            "import std.enum",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "expected module name",
+          "line": 1
+        }
+      ],
+      "fallback": "rewrite"
+    },
+    {
+      "python": "dataclasses",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.dataclasses",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'dataclasses'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "copy",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.copy",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'copy'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "typing",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.typing",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'typing'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "array",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "",
+      "probes": [
+        {
+          "code": [
+            "import std.array",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "unable to locate module 'array'",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "python": "struct",
+      "status": "missing",
+      "mojo": [],
+      "community": [],
+      "note": "`struct` is a keyword: no such module can exist.",
+      "probes": [
+        {
+          "code": [
+            "import std.struct",
+            "",
+            "",
+            "def main() raises:",
+            "    pass"
+          ],
+          "builds": false,
+          "error": "expected module name",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "packages": {
+    "channel": "https://repo.prefix.dev/modular-community",
+    "compiler": "1.3.0",
+    "fetched": "2026-12-25",
+    "entries": [
+      {
+        "name": "apn_mojo",
+        "latest": "1.0.2",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<1.3.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.2.0,<1.3.0a0"
+      },
+      {
+        "name": "argmojo",
+        "latest": "0.11.0",
+        "latest_needs": [
+          "mojo-compiler >=1.3.0,<1.4.0"
+        ],
+        "status": "imports",
+        "imports": "0.11.0",
+        "why": ""
+      },
+      {
+        "name": "axisweave-mojo",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0",
+          "max-core ==26.7.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "balsa",
+        "latest": "0.2.1",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0",
+          "max-core ==26.7.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "bridge",
+        "latest": "1.0.0",
+        "latest_needs": [
+          "max >=25.4.0,<26.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=25.4.0,<26.0a0"
+      },
+      {
+        "name": "create",
+        "latest": "0.1.1",
+        "latest_needs": [
+          "mojo-compiler >=1.1.0,<1.2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.1.0,<1.2.0a0"
+      },
+      {
+        "name": "crypto",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "cvc5_mojo",
+        "latest": "1.4.1.1",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<1.3.0a0",
+          "apn_mojo 1.0.2.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.2.0,<1.3.0a0"
+      },
+      {
+        "name": "decimo",
+        "latest": "0.17.0",
+        "latest_needs": [
+          "mojo-compiler >=1.3.0,<1.4.0"
+        ],
+        "status": "imports",
+        "imports": "0.17.0",
+        "why": ""
+      },
+      {
+        "name": "decimojo",
+        "latest": "0.7.0",
+        "latest_needs": [
+          "mojo-compiler 0.26.1.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 0.26.1.*"
+      },
+      {
+        "name": "difpatch",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "dodo",
+        "latest": "0.0.1",
+        "latest_needs": [
+          "mojo-compiler 1.2.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 1.2.0.*"
+      },
+      {
+        "name": "duckdb-mojo",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "mojo-compiler ==1.1.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.1.0"
+      },
+      {
+        "name": "emberjson",
+        "latest": "0.4.0",
+        "latest_needs": [
+          "mojo-compiler >=1.1.0,<2.0a0",
+          "emberserde 0.1.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs emberserde 0.1.0.*: precompiled by Mojo 1.1.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "emberserde",
+        "latest": "0.2.1",
+        "latest_needs": [
+          "mojo-compiler >=1.3.0,<2.0a0"
+        ],
+        "status": "imports",
+        "imports": "0.2.1",
+        "why": ""
+      },
+      {
+        "name": "endia",
+        "latest": "24.6.0",
+        "latest_needs": [
+          "max >=24.6.0,<25.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=24.6.0,<25.0a0"
+      },
+      {
+        "name": "extramojo",
+        "latest": "0.23.0",
+        "latest_needs": [
+          "mojo-compiler 1.0.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 1.0.0.*"
+      },
+      {
+        "name": "filelock-mojo",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "flare-routegen",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<2.0a0"
+        ],
+        "status": "unknown",
+        "imports": null,
+        "why": "its pins admit the compiler, but it ships no precompiled Mojo to tell which compiler built it"
+      },
+      {
+        "name": "fp_mojo",
+        "latest": "1.0.2",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<1.3.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.2.0,<1.3.0a0"
+      },
+      {
+        "name": "grpc-mojo",
+        "latest": "0.2.8",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<1.1.0",
+          "mojo-http2 >=0.2.7,<0.3.0",
+          "mojo-net >=0.2.7,<0.3.0",
+          "mojo-tls >=0.3.3,<0.4.0",
+          "protomojo >=0.4.3,<0.5.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
+      },
+      {
+        "name": "hdf5-mojo",
+        "latest": "0.3.0",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<1.3.0",
+          "numojo ==0.12.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.2.0,<1.3.0"
+      },
+      {
+        "name": "heat-url",
+        "latest": "1.0.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "hue",
+        "latest": "0.0.1",
+        "latest_needs": [
+          "max >=24.6.0,<25.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=24.6.0,<25.0a0"
+      },
+      {
+        "name": "infrared",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "max >=24.5.0,<25.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=24.5.0,<25.0a0"
+      },
+      {
+        "name": "ish",
+        "latest": "1.4.0",
+        "latest_needs": [
+          "mojo-compiler 0.25.6.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 0.25.6.*"
+      },
+      {
+        "name": "judgment",
+        "latest": "1.0.1",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<1.3.0a0",
+          "apn_mojo 1.0.2.*",
+          "fp_mojo 1.0.2.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.2.0,<1.3.0a0"
+      },
+      {
+        "name": "kelvin",
+        "latest": "0.3.1",
+        "latest_needs": [
+          "mojo-compiler >=1.1.0,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.1.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "knap",
+        "latest": "1.0.0",
+        "latest_needs": [
+          "mojo-compiler ==1.0.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.0.0"
+      },
+      {
+        "name": "lambda_runtime",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0b1,<2.0a0",
+          "emberjson >=0.3.2,<0.3.3"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs emberjson >=0.3.2,<0.3.3: precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "libc",
+        "latest": "0.1.9",
+        "latest_needs": [
+          "max >=24.6.0,<25.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=24.6.0,<25.0a0"
+      },
+      {
+        "name": "libclang_mojo",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0b2,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "lightbug_http",
+        "latest": "25.4.0",
+        "latest_needs": [
+          "max >=25.4.0,<26.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=25.4.0,<26.0a0"
+      },
+      {
+        "name": "linamo",
+        "latest": "0.3.0",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<1.3.0",
+          "decimo >=0.16.0,<0.17",
+          "max-core >=26.7.0,<26.8"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.2.0,<1.3.0"
+      },
+      {
+        "name": "magma-mojo",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0",
+          "max-core"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "mav",
+        "latest": "0.0.5",
+        "latest_needs": [
+          "mojo-compiler 1.2.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 1.2.0.*"
+      },
+      {
+        "name": "mbpe",
+        "latest": "0.1.1",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.2.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "mcrypto",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<1.1.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
+      },
+      {
+        "name": "mimage",
+        "latest": "0.2.3",
+        "latest_needs": [
+          "max >=25.2.0,<26.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=25.2.0,<26.0a0"
+      },
+      {
+        "name": "mist",
+        "latest": "26.3.0",
+        "latest_needs": [
+          "mojo-compiler 1.2.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 1.2.0.*"
+      },
+      {
+        "name": "mog",
+        "latest": "0.4.0",
+        "latest_needs": [
+          "mojo-compiler 1.2.0.*",
+          "mist 26.3.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 1.2.0.*"
+      },
+      {
+        "name": "mogo-tester",
+        "latest": "2.3.1",
+        "latest_needs": [
+          "mojo-compiler"
+        ],
+        "status": "unknown",
+        "imports": null,
+        "why": "pins no compiler version"
+      },
+      {
+        "name": "mojmelo",
+        "latest": "0.1.8",
+        "latest_needs": [
+          "mojo-compiler >=1.3.0,<2.0a0"
+        ],
+        "status": "imports",
+        "imports": "0.1.8",
+        "why": ""
+      },
+      {
+        "name": "mojo-dotenv",
+        "latest": "0.2.2",
+        "latest_needs": [
+          "mojo-compiler >=0.26.1.0,<1.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=0.26.1.0,<1.0a0"
+      },
+      {
+        "name": "mojo-http2",
+        "latest": "0.2.10",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<1.1.0",
+          "mojo-net >=0.2.7,<0.3.0",
+          "mojo-tls >=0.3.3,<0.4.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
+      },
+      {
+        "name": "mojo-ini",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "max >=25.4.0,<26.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=25.4.0,<26.0a0"
+      },
+      {
+        "name": "mojo-intel-gpu",
+        "latest": "0.2.1",
+        "latest_needs": [
+          "mojo-compiler 1.2.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 1.2.0.*"
+      },
+      {
+        "name": "mojo-net",
+        "latest": "0.2.8",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<1.1.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
+      },
+      {
+        "name": "mojo-regex",
+        "latest": "0.21.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "mojo-snappy",
+        "latest": "0.2.1",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "mojo-tls",
+        "latest": "0.3.5",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<1.1.0",
+          "mojo-net >=0.2.8,<0.3.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
+      },
+      {
+        "name": "mojo-toml",
+        "latest": "0.5.1",
+        "latest_needs": [
+          "mojo-compiler >=0.26.1.0,<1.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=0.26.1.0,<1.0a0"
+      },
+      {
+        "name": "mojo-wayland",
+        "latest": "1.3.0",
+        "latest_needs": [
+          "mojo-compiler ==1.3.0"
+        ],
+        "status": "imports",
+        "imports": "1.3.0",
+        "why": ""
+      },
+      {
+        "name": "mojo-window",
+        "latest": "0.3.0",
+        "latest_needs": [
+          "mojo-compiler >=1.1.0,<1.2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.1.0,<1.2.0a0"
+      },
+      {
+        "name": "mojo-yaml",
+        "latest": "0.1.2",
+        "latest_needs": [
+          "mojo-compiler >=0.26.1.0,<1.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=0.26.1.0,<1.0a0"
+      },
+      {
+        "name": "mojo_csv",
+        "latest": "1.9.0",
+        "latest_needs": [
+          "mojo-compiler >=1.3.0,<1.3.9",
+          "max-core >=26.8.0,<27.0"
+        ],
+        "status": "imports",
+        "imports": "1.9.0",
+        "why": ""
+      },
+      {
+        "name": "mojo_datetime",
+        "latest": "0.1.3",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "mojo_raylib",
+        "latest": "0.2.1",
+        "latest_needs": [
+          "mojo-compiler 1.0.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 1.0.0.*"
+      },
+      {
+        "name": "mojoblas",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "mojo-compiler ==1.0.0",
+          "max-core ==26.5.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.0.0"
+      },
+      {
+        "name": "mojogp",
+        "latest": "0.26.7.0",
+        "latest_needs": [
+          "mojo 1.0.0b2.*",
+          "max 26.4.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo 1.0.0b2.*"
+      },
+      {
+        "name": "mojolearn",
+        "latest": "0.8.44",
+        "latest_needs": [
+          "mojo-compiler ==1.0.0",
+          "max-core ==26.5.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.0.0"
+      },
+      {
+        "name": "mojolt",
+        "latest": "1.2.0",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "mojopt",
+        "latest": "0.4.0",
+        "latest_needs": [
+          "mojo-compiler 1.0.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 1.0.0.*"
+      },
+      {
+        "name": "molina",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "mojo-compiler ==1.3.0"
+        ],
+        "status": "imports",
+        "imports": "0.1.0",
+        "why": ""
+      },
+      {
+        "name": "morrow",
+        "latest": "1.2.0",
+        "latest_needs": [
+          "mojo-compiler ==1.3.0"
+        ],
+        "status": "imports",
+        "imports": "1.2.0",
+        "why": ""
+      },
+      {
+        "name": "mosaic",
+        "latest": "0.0.1",
+        "latest_needs": [
+          "max >=25.4.0,<26.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=25.4.0,<26.0a0"
+      },
+      {
+        "name": "mosaic-mojo",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<2.0a0",
+          "max-core >=26.7.0,<27.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.2.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "msl",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "mojo-compiler ==1.0.0",
+          "mojoblas"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.0.0"
+      },
+      {
+        "name": "mtest",
+        "latest": "1.2.0",
+        "latest_needs": [
+          "mojo-compiler ==1.1.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.1.0"
+      },
+      {
+        "name": "nabla",
+        "latest": "25.3.0",
+        "latest_needs": [
+          "max >=25.3.0,<26.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=25.3.0,<26.0a0"
+      },
+      {
+        "name": "nanoid",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "max >=25.3.0,<26.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=25.3.0,<26.0a0"
+      },
+      {
+        "name": "numojo",
+        "latest": "0.12.0",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<1.3.0",
+          "max-core >=26.7.0,<26.8"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.2.0,<1.3.0"
+      },
+      {
+        "name": "pion",
+        "latest": "1.1.2",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "pion-resp",
+        "latest": "1.1.0",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.2.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "pion-simd",
+        "latest": "1.1.0",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.2.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "pion-slab",
+        "latest": "1.1.0",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.2.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "polars-mojo",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<2.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "poly_mojo",
+        "latest": "1.0.2",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<1.3.0a0",
+          "apn_mojo 1.0.2.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.2.0,<1.3.0a0"
+      },
+      {
+        "name": "projectodyssey",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0b1"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "proptest",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "mojo-compiler ==1.3.0"
+        ],
+        "status": "imports",
+        "imports": "0.1.0",
+        "why": ""
+      },
+      {
+        "name": "protomojo",
+        "latest": "0.4.4",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<1.1.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.0.0,<1.1.0"
+      },
+      {
+        "name": "pyroquet",
+        "latest": "0.1.1",
+        "latest_needs": [
+          "mojo-compiler ==1.0.0",
+          "max-core ==26.5.0",
+          "numojo ==0.10.0",
+          "modular-community::mojo-snappy ==0.2.0 hb0f4dca_0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.0.0"
+      },
+      {
+        "name": "qhull-mojo",
+        "latest": "0.1.1",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "rendercanvas-mojo",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0b"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "req",
+        "latest": "0.3.0",
+        "latest_needs": [
+          "mojo-compiler ==1.3.0"
+        ],
+        "status": "imports",
+        "imports": "0.3.0",
+        "why": ""
+      },
+      {
+        "name": "safetensors-mojo",
+        "latest": "0.10.0",
+        "latest_needs": [
+          "mojo-compiler ==1.3.0"
+        ],
+        "status": "imports",
+        "imports": "0.10.0",
+        "why": ""
+      },
+      {
+        "name": "scijo",
+        "latest": "0.4.0",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0",
+          "max-core ==26.7.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "small_time",
+        "latest": "26.2.0",
+        "latest_needs": [
+          "mojo-compiler 0.26.2.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 0.26.2.0.*"
+      },
+      {
+        "name": "stamojo",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "mojo-compiler 1.0.0b1.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 1.0.0b1.*"
+      },
+      {
+        "name": "strata",
+        "latest": "0.2.4",
+        "latest_needs": [
+          "mojo-compiler >=1.3.0,<1.4.0"
+        ],
+        "status": "imports",
+        "imports": "0.2.4",
+        "why": ""
+      },
+      {
+        "name": "symspell",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<1.3.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.2.0,<1.3.0"
+      },
+      {
+        "name": "usd-mojo",
+        "latest": "0.3.0",
+        "latest_needs": [
+          "mojo-compiler ==1.2.0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler ==1.2.0"
+      },
+      {
+        "name": "uuid",
+        "latest": "1.2.0",
+        "latest_needs": [
+          "mojo-compiler >=1.0.0,<2.0a0",
+          "crypto >=0.2.0,<1.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs crypto >=0.2.0,<1.0a0: precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import"
+      },
+      {
+        "name": "vulkan-mojo",
+        "latest": "0.1.0",
+        "latest_needs": [
+          "max >=25.6.0,<26.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=25.6.0,<26.0a0"
+      },
+      {
+        "name": "websockets",
+        "latest": "0.2.0",
+        "latest_needs": [
+          "max >=25.2.0,<26.0a0"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs max >=25.2.0,<26.0a0"
+      },
+      {
+        "name": "wgpu-mojo",
+        "latest": "0.4.0",
+        "latest_needs": [
+          "mojo-compiler 1.2.0.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler 1.2.0.*"
+      },
+      {
+        "name": "z3_mojo",
+        "latest": "5.3.3.0",
+        "latest_needs": [
+          "mojo-compiler >=1.2.0,<1.3.0a0",
+          "apn_mojo 1.0.2.*"
+        ],
+        "status": "lags",
+        "imports": null,
+        "why": "needs mojo-compiler >=1.2.0,<1.3.0a0"
+      }
+    ]
+  }
+}

@@ -21,7 +21,7 @@ def test_every_code_block_is_mojo_followed_by_its_output():
     assert text.count("```mojo") == len(BLOCK.findall(text)) >= 2
 
 
-@pytest.mark.skipif(not (capabilities.installed_compiler() or "").startswith("1.2."), reason="the guide's examples are checked on Mojo 1.2")
+@pytest.mark.skipif(not (capabilities.installed_compiler() or "").startswith("1.3."), reason="the guide's examples are checked on Mojo 1.3")
 @pytest.mark.parametrize(("code", "out"), BLOCK.findall(GUIDE.read_text()))
 def test_the_example_prints_what_the_guide_says(code, out, tmp_path):
     source = tmp_path / "example.mojo"

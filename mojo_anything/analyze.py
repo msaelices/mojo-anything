@@ -257,9 +257,10 @@ def _nodes(node: ast.AST):
                 todo.extend(v for v in value if isinstance(v, ast.AST))
 
 
-# Valid Python names that Mojo 1.2 refuses wherever a name is bound (`match` and `case` are soft
-# keywords in Python), and those it refuses as a parameter name only: the port renames them.
-MOJO_KEYWORDS = {"match", "case", "ref", "var", "struct", "trait", "comptime", "fn", "Self"}
+# Valid Python names that Mojo refuses wherever a name is bound (`match` and `case` are soft
+# keywords in Python; `enum`, `union` and `guard` are keywords since 1.3), and those it refuses as
+# a parameter name only: the port renames them.
+MOJO_KEYWORDS = {"match", "case", "ref", "var", "struct", "trait", "comptime", "fn", "Self", "enum", "union", "guard"}
 MOJO_PARAM_KEYWORDS = {"out", "mut", "deinit", "imm", "read"}
 
 
@@ -303,6 +304,17 @@ def _float_sum(node: ast.Call, names: dict[str, str]) -> bool:
     if target == "math.fsum":
         return True
     return target == "builtins.sum" and not (node.args and _int_valued(node.args[0]))
+
+
+def _power(exponent: ast.AST) -> list[str]:
+    """The risks of `**` (or `pow`) with this exponent: none for a non-negative int constant; a
+    float one may round otherwise; any other may be negative, which aborts on an `Int`."""
+    value = exponent.operand if isinstance(exponent, ast.UnaryOp) and isinstance(exponent.op, (ast.USub, ast.UAdd)) else exponent
+    if isinstance(value, ast.Constant) and type(value.value) is int and not (isinstance(exponent, ast.UnaryOp) and isinstance(exponent.op, ast.USub)):
+        return []
+    if isinstance(value, ast.Constant) and type(value.value) is float:
+        return ["float-pow"]
+    return ["float-pow", "int-negative-power"]
 
 
 def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | None = None) -> list[str]:
@@ -355,8 +367,10 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
             found.append("int-division")
         if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and not (isinstance(node.right, ast.Constant) and node.right.value):
             found.append("zero-division")
-        if isinstance(node.op, ast.Pow) and not (isinstance(node.right, ast.Constant) and type(node.right.value) is int):
-            found.append("float-pow")
+        if isinstance(node.op, ast.Pow):
+            found += _power(node.right)
+    elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Pow):
+        found += _power(node.value)
     elif isinstance(node, ast.Compare):
         operands = [node.left, *node.comparators]
         if any(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops) and not any(isinstance(o, ast.Constant) and o.value is None for o in operands):
@@ -382,13 +396,21 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
         if isinstance(func, ast.Name):
             found += {"round": ["round"], "sorted": ["sort"], "set": ["sets"], "frozenset": ["sets"], "bytes": ["bytes"],
                       "bytearray": ["bytes"], "open": ["files"], "repr": ["str-repr"]}.get(func.id, [])
+            if func.id == "pow" and len(node.args) == 2 and (names or {}).get("pow", "builtins.pow") == "builtins.pow":
+                found += _power(node.args[1])
+            elif func.id == "pow" and (names or {}).get("pow") == "math.pow":
+                found.append("float-pow")  # `from math import pow`: always a float power
             if func.id == "len" and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in string_params:
                 found.append("str-len")
         elif isinstance(func, ast.Attribute):
+            if func.attr == "pow" and isinstance(func.value, ast.Name) and (names or {}).get(func.value.id, func.value.id) == "math":
+                found.append("float-pow")  # math.pow is always a float power
             if func.attr == "sort":
                 found.append("sort")
             elif func.attr in CASE_METHODS:
                 found.append("str-case")
+            elif func.attr in ("find", "rfind"):
+                found.append("str-find")
             elif func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str) and FORMAT_SPEC.search(func.value.value):
                 found.append("format-spec")
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and node.args.kwarg is not None:

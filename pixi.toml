@@ -10,15 +10,15 @@ pytest = ">=8"
 hypothesis = ">=6"
 zstandard = ">=0.22"  # to read .conda packages (capabilities packages)
 
-# Mojo 1.2 stable is the target; nightly is optional (DECISIONS.md, P2).
+# Mojo 1.3 stable is the target; nightly is optional (DECISIONS.md, P5).
 [feature.stable.dependencies]
-mojo = "==1.2.0"
+mojo = "==1.3.0"
 
 [feature.nightly]
 channels = [{ channel = "https://conda.modular.com/max-nightly/", priority = 1 }]
 
 [feature.nightly.dependencies]
-mojo = ">=1.3.0.dev0"
+mojo = ">=1.4.0.dev0"
 
 [environments]
 default = ["stable"]

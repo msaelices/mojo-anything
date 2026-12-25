@@ -22,7 +22,7 @@ analyze -> (user approves) -> bridge -> record -> port -> diff -> fuzz -> bench 
    `skills/mojo-anything` inside such a checkout (as when installed as a Claude Code plugin), the
    script is `../../bin/mojo-anything` from this file; otherwise ask the user before cloning it
    (for example to `~/.local/share/mojo-anything`). It needs [pixi](https://pixi.sh) and Linux
-   x86-64 or macOS on Apple silicon; the first run installs Mojo 1.2 in the checkout. Below,
+   x86-64 or macOS on Apple silicon; the first run installs Mojo 1.3 in the checkout. Below,
    `MA` is the script's path. Run it from the user's project (paths are read from there). Give
    units as `.py` paths; a module name works only for an installed module. The checkout's
    `docs/*.md` (`record.md`, `cases-schema.md` for value formats, `gate.md`) explain every tool;
@@ -128,16 +128,16 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
   no Mojo type fits. A Python exception raised there loses its class unless the call goes through
   `python_call`, from the port's own runtime (docs/bridge.md, Raising Python exceptions).
 - Read [languages/python.md](languages/python.md), next to this file: the differences that
-  make recorded cases fail, each with Python and Mojo examples checked on Mojo 1.2.
+  make recorded cases fail, each with Python and Mojo examples checked on Mojo 1.3.
 - Read the note of every `risk` analyze listed. The silent ones: `Int` is 64 bits and wraps;
   `a / b` on `Int` values truncates (7 and 2 give 3; the literal `7 / 2` is 3.5); `1 // 0` is 0
   and `x / 0.0` is `inf` (check and raise where Python raises); an out-of-range index or slice
-  bound crashes the process instead of raising or clamping; `assert` does not stop; `round` and
-  `floor` return floats; `sort` is unstable unless `sort[stable=True]`; `for ... else` over
-  `range` never runs its `else`. `a * b + c` on floats is fused into one FMA (another last
-  digit) unless built with `--fp-mode contract=off`, which bridge and gate use; use it for your
-  own `mojo run` too. `sum()` of floats is compensated (Neumaier) since Python 3.12: a plain
-  loop is not.
+  bound crashes the process instead of raising or clamping; `assert` does not stop; `round` and `floor` return
+  floats; `sort` is unstable unless `sort[stable=True]`; `s.find(x)` returns an `Optional`, so
+  `s.find(x) == -1` is always false; `n ** -1` on an `Int` aborts. `a * b + c` on floats is fused
+  into one FMA (another last digit) unless built with `--fp-mode contract=off`, which bridge and
+  gate use; use it for your own `mojo run` too. `sum()` of floats is compensated (Neumaier) since
+  Python 3.12: a plain loop is not.
 - Raise Python's exception by name: `raise Error("ValueError: message")` becomes
   `ValueError("message")` in Python.
 - Port the logic, not the answers: never paste recorded results into the code (gate refuses
@@ -146,7 +146,7 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
   time (one the original reads too) is a call to declare, like a call into Python.
 - **Calls back into Python** (only those the user approved at step 1): each direct use, such as
   `Python.import_module("re")`, gets a line in `ports/<unit>/python-calls.jsonl`:
-  `{"file": "port.mojo", "call": "Python.import_module", "reason": "re: no regex in Mojo 1.2"}`
+  `{"file": "port.mojo", "call": "Python.import_module", "reason": "re: no regex in Mojo 1.3"}`
   (`file` and `call` as `build.json`'s `python_calls` lists them). Run `bridge build` after.
 - Write tests for the port: `ports/<unit>/test_<unit>.mojo`, functions `def test_...()` using
   `assert_equal`, `assert_true`... from `std.testing`, ending with

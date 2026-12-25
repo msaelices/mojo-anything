@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run a mojo-anything tool from any folder, with this checkout's pixi environment (Mojo 1.2):
+# Run a mojo-anything tool from any folder, with this checkout's pixi environment (Mojo 1.3):
 #
 #     mojo-anything <tool> [args]      tool: analyze bridge record diff fuzz bench gate capabilities selftest
 #

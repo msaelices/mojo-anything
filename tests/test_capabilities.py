@@ -8,7 +8,8 @@ import pytest
 
 from mojo_anything import capabilities as caps
 
-MATRIX = caps.MATRIX_DIR / "mojo-1.2.json"
+MATRIX = caps.MATRIX_DIR / "mojo-1.3.json"
+MATRIX_12 = caps.MATRIX_DIR / "mojo-1.2.json"  # the fixture channels below are built around Mojo 1.2.0
 
 
 def _record(name, version, depends=(), build="h0_0", build_number=0):
@@ -47,14 +48,19 @@ def _index(repodata):
     return records
 
 
-def test_the_matrix_for_mojo_1_2_is_well_formed():
+@pytest.mark.parametrize("path", sorted(caps.MATRIX_DIR.glob("mojo-*.json")), ids=lambda p: p.stem)
+def test_every_matrix_follows_the_schema(path):
+    assert caps.schema_problems(json.loads(path.read_text())) == []
+
+
+def test_the_matrix_for_mojo_1_3_is_well_formed():
     matrix = json.loads(MATRIX.read_text())
     assert caps.schema_problems(matrix) == []
-    assert matrix["mojo"] == "1.2" and matrix["compiler"] == "1.2.0"
+    assert matrix["mojo"] == "1.3" and matrix["compiler"] == "1.3.0"
     statuses = {e["status"] for e in matrix["language"]}
     assert statuses == set(caps.LANGUAGE_STATUSES)  # some of each
     names = {e["name"] for e in matrix["packages"]["entries"]}
-    assert len(names) > 50 and matrix["packages"]["compiler"] == "1.2.0"
+    assert len(names) > 50 and matrix["packages"]["compiler"] == "1.3.0"
     for entry in matrix["stdlib"]:  # a community package named for a module is one the channel has
         assert set(entry["community"]) <= names, entry["python"]
     for name in ("json", "re", "datetime", "hashlib"):  # the issue's examples of what is missing
@@ -78,8 +84,8 @@ def test_schema_problems_are_named():
 
 def test_every_probe_holds_on_the_installed_compiler():
     compiler = caps.installed_compiler()
-    if compiler is None or caps.minor_of(compiler) != "1.2":
-        pytest.skip(f"the matrix is for Mojo 1.2; installed: {compiler}")
+    if compiler is None or caps.minor_of(compiler) != "1.3":
+        pytest.skip(f"the matrix is for Mojo 1.3; installed: {compiler}")
     matrix = caps.load(compiler)
     total, failures = caps.check(matrix)
     assert total == sum(len(e["probes"]) for e in matrix["language"] + matrix["stdlib"])
@@ -203,7 +209,7 @@ def test_the_compiler_that_built_a_package_is_read_from_its_files(tmp_path):
 def test_cli_reports_lagging_packages_and_writes_them(tmp_path, capsys, monkeypatch):
     directory = tmp_path / "matrices"
     directory.mkdir()
-    shutil.copy(MATRIX, directory / MATRIX.name)
+    shutil.copy(MATRIX_12, directory / MATRIX_12.name)
     community, modular = tmp_path / "community.json", tmp_path / "modular.json"
     community.write_text(json.dumps(COMMUNITY))
     modular.write_text(json.dumps(MODULAR))
@@ -221,7 +227,7 @@ def test_cli_reports_lagging_packages_and_writes_them(tmp_path, capsys, monkeypa
     indexes = {caps.COMMUNITY_CHANNEL: community, caps.MODULAR_CHANNEL: modular}
     monkeypatch.setattr(caps, "fetch_index", lambda channel: caps.read_index([indexes[channel]]))
     assert caps.main(args[:7] + ["--write"]) == 0
-    written = json.loads((directory / MATRIX.name).read_text())["packages"]
+    written = json.loads((directory / MATRIX_12.name).read_text())["packages"]
     assert {e["name"] for e in written["entries"]} == {"fresh", "old", "via-max", "via-modular", "needs-old", "needs-fresh", "older-ok", "bare", "nothing"}
     assert written["compiler"] == "1.2.0" and written["fetched"]
     assert "| `re` | `mojo-regex` | not in the channel |" in docs.read_text()  # the copy's table follows the snapshot

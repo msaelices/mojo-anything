@@ -16,7 +16,7 @@ work: GitHub issues by milestone (M0 to M3).
 All tools come from pixi; run everything through it.
 
 ```sh
-pixi install                       # default env: Mojo 1.2.0 (the target)
+pixi install                       # default env: Mojo 1.3.0 (the target)
 pixi run test                      # all tests (pytest)
 pixi run pytest tests/test_smoke.py::test_mojo_extension_module_imports   # one test
 pixi run -e nightly test           # same on the latest Mojo nightly (optional, non-blocking in CI)
@@ -44,7 +44,7 @@ pixi run python -m mojo_anything.analyze path/to/unit.py [--fn NAME] [--json]   
 
 ## Writing Mojo
 
-Target Mojo 1.2. Model knowledge of Mojo is outdated: load the `mojo-syntax` skill (and
+Target Mojo 1.3. Model knowledge of Mojo is outdated: load the `mojo-syntax` skill (and
 `mojo-python-interop` for bindings) before writing Mojo, and check anything version-sensitive
 against the `mojo-docs` MCP server. When a skill and the compiler disagree, the compiler wins.
 Before porting, read the notes in the capability matrix (`docs/capabilities.md`): the

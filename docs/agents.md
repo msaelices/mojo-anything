@@ -4,7 +4,7 @@ The repo's agent guidance is in `AGENTS.md`. Claude Code reads it from v2.1.277 
 `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` exists in the working directory or above.
 
 Language models know an older Mojo: `fn`, `inout`, `owned`, `read` (now `imm`), `alias`, `@value`
-and imports without `std.` do not compile on Mojo 1.2. Give the agent Modular's skills and the docs
+and imports without `std.` do not compile on Mojo 1.3. Give the agent Modular's skills and the docs
 server before it writes any Mojo.
 
 ## Modular's official skills
@@ -35,7 +35,7 @@ the compiler and the docs win.
 - `mojo-python-interop` says `def_function` takes at most 6 arguments; Mojo 1.1 removed the limit.
 - `mojo-python-interop` says Mojo has no lambda syntax; `mojo-syntax` documents `lambda`.
 - `mojo-python-interop` examples use `MutAnyOrigin`, which `mojo-syntax` says to avoid.
-- `new-modular-project` names 1.0.0 as the stable release; it is 1.2.0.
+- `new-modular-project` names 1.0.0 as the stable release; it is 1.3.0.
 
 ## Mojo docs
 
