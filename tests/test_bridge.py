@@ -478,6 +478,20 @@ def test_refresh_refuses_a_port_that_does_not_match(tmp_path, change, message):
         bridge.refresh(out)
 
 
+def test_refresh_knows_a_bytes_from_a_list(tmp_path):
+    unit = tmp_path / "mixed.py"
+    unit.write_text("def first(data: bytes, xs: list[int]) -> int:\n    return data[0] + xs[0]\n")
+    out = tmp_path / "port"
+    bridge.new(str(unit), out)
+    stub = (out / "port.mojo").read_text()
+    assert "def first(data: List[UInt8], xs: List[Int]) raises -> Int:" in stub
+    (out / "port.mojo").write_text(stub.replace("data: List[UInt8]", "mut data: List[UInt8]"))
+    with pytest.raises(BridgeFailed, match="a bytes is immutable"):
+        bridge.refresh(out)
+    (out / "port.mojo").write_text(stub.replace("xs: List[Int]", "xs: List[UInt8]"))
+    assert any("xs is List[UInt8], which takes a bytes" in w for w in bridge.refresh(out))
+
+
 def test_a_parameter_named_like_the_shims_helpers_is_refused(tmp_path):
     unit = tmp_path / "shadow.py"
     unit.write_text("def shadow(_mojo_anything_rt: int) -> int:\n    return 1\n")
