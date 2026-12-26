@@ -404,7 +404,7 @@ def handle(state: State, target: str, request) -> object:
             if obj.__bases__ != (object,):  # exceptions, enums, hierarchies: not ported as structs
                 del classes[name]
                 skipped_classes[name] = f"has bases {[c.__name__ for c in obj.__bases__]}: only classes without a base become structs"
-        structs = {obj: name for name, obj in classes.items()}
+        structs = {obj: describe.mojo_name(name) for name, obj in classes.items()}  # a struct named like a keyword is renamed
         for name, obj in list(classes.items()):
             try:
                 classes[name] = describe.describe_class(obj, module, structs)

@@ -214,10 +214,11 @@ in a process that has mojo-anything loaded, so record the inputs that reach ever
 
 Edit the types in `port.mojo` and run `refresh` (or `build`). Keep the original's parameter order;
 names may differ. Names Mojo reserves get `_` added: parameter `ref` becomes `ref_`, and function
-`main` is `main_` in the port, still registered as `main`. Signatures may span lines and carry
-comments and defaults; compile-time parameters (`def f[T: ...]`) are refused, since the bindings
-need one concrete signature. `refresh` refuses, saying which, a port whose functions are missing,
-take a different number of parameters, or use a type it cannot convert.
+`main` is `main_` in the port, still registered as `main`. So is a class: Python's `guard` is Mojo's
+`guard_`. Signatures may span lines and carry comments and defaults; compile-time parameters (`def
+f[T: ...]`) are refused, since the bindings need one concrete signature. `refresh` refuses, saying
+which, a port whose functions are missing, take a different number of parameters, or use a type it
+cannot convert.
 
 ## Limits for now
 

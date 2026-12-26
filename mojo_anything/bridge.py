@@ -40,6 +40,7 @@ from pathlib import Path
 
 from mojo_anything import mojo_types
 from mojo_anything.cases import _atomic_write
+from mojo_anything.describe import MOJO_RESERVED, mojo_name  # noqa: F401 - used here and by callers
 from mojo_anything.lock import LOCK_FILE, unit_lock
 from mojo_anything.mojo_types import MojoType, UnsupportedType
 
@@ -51,12 +52,6 @@ BUILD_TIMEOUT = 600.0
 # Python never fuses a*b + c into one FMA; mojo build does by default (contract=fast), which
 # changes the last digit of float results. Ports, and anything that checks them, build without.
 FP_MODE = ("--fp-mode", "contract=off")
-# Names renamed in the port, to be safe: Mojo keywords and removed keywords (most refused as a
-# function or parameter name; analyze's MOJO_KEYWORDS and MOJO_PARAM_KEYWORDS are the ones
-# checked against the compiler) and names the generated code uses. The bindings call by position
-# and register each function under the original's name, so callers never see the rename.
-MOJO_RESERVED = {"var", "ref", "imm", "read", "mut", "out", "deinit", "struct", "trait", "comptime", "fn", "let", "match", "case", "enum", "union", "guard",
-                 "alias", "owned", "inout", "borrowed", "raises", "self", "Self", "std", "main", "port"}
 # Names the shim uses itself; a parameter cannot take them.
 SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}
 # Ways Mojo code reaches Python, or native code, other than through a declared PythonObject
@@ -105,11 +100,6 @@ RUNTIME_SOURCE = Path(__file__).with_name("port_runtime.py")
 
 def shim_name(module: str) -> str:
     return re.sub(r"\W", "_", module) + "_port"
-
-
-def mojo_name(name: str) -> str:
-    """The name a function or parameter of the original takes in Mojo."""
-    return name + "_" if name in MOJO_RESERVED else name
 
 
 def _sha256(path: Path) -> str:
@@ -550,12 +540,12 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
     if spec.get("classes"):
         code = _code_only(raw)
         structs = bridge_classes.parse_structs(code, lambda text: parse_port(text))
-        names = set(spec["classes"])
+        names = {mojo_name(n) for n in spec["classes"]}  # the structs' names, as types write them
         problems = []
         if not bridge_classes.marker_ok(code):
             problems.append(f"the `{bridge_classes.MARKER}` struct must be exactly, once:\n" + bridge_classes.MARKER_STRUCT)
         for name, info in spec["classes"].items():
-            struct = structs.get(name)
+            struct = structs.get(mojo_name(name))
             raw_body = code[struct["span"][0]:struct["span"][1]] if struct else None  # comments and strings blanked
             classes_typed[name], more, warn = bridge_classes.check_class(name, info, struct, raw_body, _check_method, names)
             problems += more

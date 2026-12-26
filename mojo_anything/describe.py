@@ -49,6 +49,19 @@ def mutated_params(fn) -> list[str]:
     return sorted(found)
 
 
+# Names renamed in the port, to be safe: Mojo keywords and removed keywords (most refused as a
+# function or parameter name; analyze's MOJO_KEYWORDS and MOJO_PARAM_KEYWORDS are the ones
+# checked against the compiler) and names the generated code uses. The bindings call by position
+# and register each function under the original's name, so callers never see the rename.
+MOJO_RESERVED = {"var", "ref", "imm", "read", "mut", "out", "deinit", "struct", "trait", "comptime", "fn", "let", "match", "case", "enum", "union", "guard",
+                 "alias", "owned", "inout", "borrowed", "raises", "self", "Self", "std", "main", "port"}
+
+
+def mojo_name(name: str) -> str:
+    """The name a function, parameter, class, field or method of the original takes in Mojo."""
+    return name + "_" if name in MOJO_RESERVED else name
+
+
 def describe(fn, module, classes: dict[type, str] | None = None) -> dict:
     """The function's signature and the Mojo types its stub starts with. Raises
     `generate.Unrecordable` with the reason when it cannot be bridged. `classes`: the unit's
