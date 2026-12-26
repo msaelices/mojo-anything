@@ -318,7 +318,7 @@ def _check_spec(spec: dict) -> None:
         raise BridgeFailed(f"{BRIDGE_FILE} is not a {SCHEMA} file: run bridge new again")
     from mojo_anything.bridge_classes import MARKER
 
-    seen: dict[str, str] = {MARKER: f"the `{MARKER}` struct bridge writes"}
+    seen: dict[str, str] = {MARKER: f"the `{MARKER}` struct bridge writes"} if spec.get("classes") else {}  # written for classes only
     for name in [*spec["functions"], *spec.get("classes", {})]:  # one name in Mojo for each
         if mojo_name(name) in seen:
             raise BridgeFailed(f"{name} and {seen[mojo_name(name)]} would both be `{mojo_name(name)}` in the port "

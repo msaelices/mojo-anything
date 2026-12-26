@@ -998,7 +998,7 @@ def test_a_class_named_like_a_mojo_keyword_is_a_renamed_struct_and_passes_gate(t
     assert result.passed, result.text()
 
 
-def test_a_renamed_struct_is_found_by_refresh_and_gate(tmp_path):
+def test_gate_finds_a_loose_field_in_a_renamed_struct(tmp_path):
     from mojo_anything import gate
 
     unit = tmp_path / "guard.py"
@@ -1018,6 +1018,15 @@ def test_two_names_that_are_one_in_mojo_are_refused(tmp_path, other):
     with pytest.raises(BridgeFailed, match="would both be `guard_` in the port"):
         bridge.new(str(unit), tmp_path / "port")
     assert not (tmp_path / "port" / "port.mojo").exists()
+
+
+def test_a_class_named_self_is_refused_and_a_function_named_fromstate_is_not(tmp_path):
+    unit = tmp_path / "odd.py"
+    unit.write_text("class self:\n    def __init__(this, n: int):\n        this.n: int = n\n")
+    with pytest.raises(BridgeFailed, match="cannot be used"):
+        bridge.new(str(unit), tmp_path / "a")
+    unit.write_text("def FromState(n: int) -> int:\n    return n\n")
+    assert bridge.new(str(unit), tmp_path / "b")["functions"] == ["FromState"]
 
 
 def test_match_and_case_are_renamed_in_the_port():
