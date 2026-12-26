@@ -1751,7 +1751,7 @@
       "id": "mojo-keywords",
       "python": "a variable, parameter, function, class or field named `match`, `case`, `ref`, `var`, `struct`, `trait`, `comptime`, `fn`, `Self`, `enum`, `union` or `guard`; a parameter named `out`, `mut`, `deinit`, `imm` or `read`",
       "status": "trap",
-      "note": "Valid in Python (`match` and `case` are soft keywords), refused in Mojo, with messages that vary (\"unexpected token in expression\", \"expected argument name\", \"cannot be used as a function name\", \"'fn' has been removed\"). Rename it in the port (`match_`); bridge renames the port's functions and parameters itself, and the bindings keep the original's names for callers.",
+      "note": "Valid in Python (`match` and `case` are soft keywords), refused in Mojo, with messages that vary (\"unexpected token in expression\", \"expected argument name\", \"cannot be used as a function name\", \"'fn' has been removed\"). Rename it in the port (`match_`); bridge renames the port's functions, parameters, classes, fields and methods itself (`guard` becomes `guard_`), and the bindings keep the original's names for callers.",
       "probes": [
         {
           "code": [

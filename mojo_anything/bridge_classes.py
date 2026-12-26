@@ -61,7 +61,7 @@ def from_state_init(fields: dict[str, str]) -> str:
 
 def struct_stub(name: str, info: dict, method_stub) -> str:
     fields = {_mojo(f): t for f, t in info["fields"]}
-    lines = [f"struct {name}(Copyable, Movable, Writable):"]
+    lines = [f"struct {_mojo(name)}(Copyable, Movable, Writable):"]
     doc = info["doc"].replace('"', '\\"')
     lines.append(f'    """Original: class {name}.\n\n    {doc}\n    """\n' if doc else f'    """Original: class {name}."""\n')
     lines += [f"    var {f}: {t}" for f, t in fields.items()] or ["    pass"]
@@ -124,7 +124,7 @@ def check_class(name: str, info: dict, struct: dict | None, raw_body: str | None
     and warnings."""
     problems, warnings = [], []
     if struct is None:
-        return {}, [f"{name}: no `struct {name}` at the top level of port.mojo"], []
+        return {}, [f"{name}: no `struct {_mojo(name)}` at the top level of port.mojo"], []
     fields = dict(struct["fields"])
     wanted = [_mojo(f) for f, _ in info["fields"]]
     if list(fields) != wanted:
@@ -154,7 +154,7 @@ def check_class(name: str, info: dict, struct: dict | None, raw_body: str | None
     for m, fn in info["methods"].items():
         found = methods.get(_mojo(m))
         if not found:
-            problems.append(f"{name}.{m}: not defined in `struct {name}`")
+            problems.append(f"{name}.{m}: not defined in `struct {_mojo(name)}`")
             continue
         typed["methods"][m], more = check_method(f"{name}.{m}", fn, found[0], struct_names)
         problems += more
@@ -237,17 +237,18 @@ def bindings(classes: dict) -> tuple[list[str], list[str], set]:
     Wrappers are named by position (`_c0_m1`), so no two names of the unit can collide."""
     wrappers, registrations, needed = [], [], set()
     for ci, (name, c) in enumerate(classes.items()):
+        struct = _mojo(name)  # the struct's name in Mojo; Python still sees the original's
         for t in [*c["fields"].values(), *c["init"]["types"], *(x for m in c["methods"].values() for x in m["types"] + [m["returns"]])]:
             if not isinstance(t, tuple) and mojo_types.needs_helper(t):
                 needed.add(t)
         init = c["init"]
         conv = [f"    var a{i} = {_to_mojo(t, f'args[{i}]')}" for i, t in enumerate(init["types"])]
-        wrappers.append(f"def _c{ci}_init(args: PythonObject, kwargs: PythonObject) raises -> port.{name}:\n" + "\n".join(conv)
-                        + f"\n    return port.{name}({', '.join(f'a{i}' for i in range(len(init['types'])))})\n")
-        reg = [f'            m.add_type[port.{name}]("{name}")', f"            .def_py_init[_c{ci}_init]()"]
+        wrappers.append(f"def _c{ci}_init(args: PythonObject, kwargs: PythonObject) raises -> port.{struct}:\n" + "\n".join(conv)
+                        + f"\n    return port.{struct}({', '.join(f'a{i}' for i in range(len(init['types'])))})\n")
+        reg = [f'            m.add_type[port.{struct}]("{name}")', f"            .def_py_init[_c{ci}_init]()"]
         for mi, (mname, m) in enumerate(c["methods"].items()):
             args = "".join(f", p{i}: PythonObject" for i in range(len(m["types"])))
-            body = [f"    var s = py_self.downcast_value_ptr[port.{name}]()"]
+            body = [f"    var s = py_self.downcast_value_ptr[port.{struct}]()"]
             body += [f"    var a{i} = {_to_mojo(t, f'p{i}')}" for i, t in enumerate(m["types"])]
             call = f"s[].{_mojo(mname)}({', '.join(f'a{i}' for i in range(len(m['types'])))})"
             if mname in c["returns_self"]:
@@ -258,17 +259,17 @@ def bindings(classes: dict) -> tuple[list[str], list[str], set]:
                 body += [f"    var result = {call}", f"    return {_to_python(m['returns'], 'result')}"]
             wrappers.append(f"def _c{ci}_m{mi}(py_self: PythonObject{args}) raises -> PythonObject:  # {name}.{mname}\n" + "\n".join(body) + "\n")
             reg.append(f'            .def_method[_c{ci}_m{mi}]("{registered(mname)}")')
-        state = [f"    var s = py_self.downcast_value_ptr[port.{name}]()", "    var d = Python.dict()"]
+        state = [f"    var s = py_self.downcast_value_ptr[port.{struct}]()", "    var d = Python.dict()"]
         state += [f'    d["{f}"] = {_field_to_python(t, f"s[].{_mojo(f)}")}' for f, t in c["fields"].items()]
         wrappers.append(f"def _c{ci}_state(py_self: PythonObject) raises -> PythonObject:\n" + "\n".join(state) + "\n    return d\n")
         # One getter per field: reading a field converts that field only (#101).
         for fi, (f, t) in enumerate(c["fields"].items()):
             wrappers.append(f"def _c{ci}_g{fi}(py_self: PythonObject) raises -> PythonObject:  # {name}.{f}\n"
-                            f"    var s = py_self.downcast_value_ptr[port.{name}]()\n"
+                            f"    var s = py_self.downcast_value_ptr[port.{struct}]()\n"
                             f"    return {_field_to_python(t, f's[].{_mojo(f)}')}\n")
             reg.append(f'            .def_method[_c{ci}_g{fi}]("{getter(fi)}")')
         rebuild = [f'    var f{i} = {_to_mojo(t, f"state[\"{f}\"]")}' for i, (f, t) in enumerate(c["fields"].items())]
-        ctor = f"port.{name}(from_state=port.{MARKER}()" + "".join(
+        ctor = f"port.{struct}(from_state=port.{MARKER}()" + "".join(
             f", {_mojo(f)}={moved(f'f{i}', 'struct' if isinstance(t, tuple) else str(t))}" for i, (f, t) in enumerate(c["fields"].items())) + ")"
         wrappers.append(f"def _c{ci}_from_state(state: PythonObject) raises -> PythonObject:\n" + "\n".join(rebuild)
                         + f"\n    return PythonObject(alloc={ctor})\n")
@@ -302,6 +303,7 @@ def shim(classes_spec: dict, typed: dict, signature, module: str) -> list[str]:
     """The shim's classes (lines of Python)."""
     lines = []
     names = list(classes_spec)
+    python_name = {_mojo(n): n for n in names}  # an instance's type is the struct's name
     for name, info in classes_spec.items():
         c = typed[name]
         field_names = [f for f, _ in info["fields"]]
@@ -319,7 +321,7 @@ def shim(classes_spec: dict, typed: dict, signature, module: str) -> list[str]:
             pnames = [p["name"] for p in fn["params"]]
             lines += ["", f"    def {mname}(self{', ' + signature(fn) if fn['params'] else ''}):"]
             if pnames and isinstance(c["methods"][mname]["types"][0], tuple) and mname.startswith("__"):
-                lines.append(f"        if not isinstance({pnames[0]}, {c['methods'][mname]['types'][0][1]}):")
+                lines.append(f"        if not isinstance({pnames[0]}, {python_name[c['methods'][mname]['types'][0][1]]}):")
                 lines.append("            return NotImplemented  # the port takes instances: Python then decides, as for the original")
             lines += _checks(fn, c["methods"][mname], f"{name}.{mname}", 8)
             call = f"_mojo_anything_rt.call(self._mojo_anything_obj.{registered(mname)}{''.join(f', _mojo_anything_rt.unwrap({n})' for n in pnames)})"

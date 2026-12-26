@@ -945,6 +945,90 @@ def test_bytes_results_defaults_and_fields_pass_diff_and_run_alone(tmp_path):
     assert gate.loads_alone(out, alone) is None
 
 
+GUARD = """\
+class guard:
+    def __init__(self, word: str):
+        self.word: str = word
+
+    def plus(self, other: "guard") -> "guard":
+        return guard(self.word + other.word)
+
+    def __eq__(self, other: "guard") -> bool:
+        return self.word == other.word
+"""
+
+GUARD_TEST = """\
+from std.testing import assert_equal, assert_true, TestSuite
+
+from port import guard_
+
+
+def test_plus() raises:
+    var a = guard_("ab")
+    var b = guard_("c")
+    var c = a.plus(b)
+    assert_equal(c.word, "abc")
+    assert_true(c == guard_("abc"))
+
+
+def main() raises:
+    TestSuite.discover_tests[__functions_in_module()]().run()
+"""
+
+
+def test_a_class_named_like_a_mojo_keyword_is_a_renamed_struct_and_passes_gate(tmp_path):
+    """#125: the struct is `guard_`, in the stub, its methods' types and the bindings; Python still sees `guard`."""
+    from mojo_anything import gate, record
+
+    unit = tmp_path / "guard.py"
+    unit.write_text(GUARD)
+    out = tmp_path / "port"
+    bridge.new(str(unit), out)
+    stub = (out / "port.mojo").read_text()
+    assert "struct guard_(Copyable, Movable, Writable):" in stub and "def plus(mut self, other: guard_) raises -> guard_:" in stub
+    for method, body in (("__init__", "self.word = word"), ("plus", "return guard_(self.word + other.word)"), ("__eq__", "return self.word == other.word")):
+        stub = stub.replace(f'raise Error("NotImplementedError: guard.{method} is not ported yet")', body)
+    (out / "port.mojo").write_text(stub)
+    (out / "test_guard.mojo").write_text(GUARD_TEST)
+    bridge.build(out)
+    port = load(out / "guard_port.py", "guard_port")
+    assert port.guard.__name__ == "guard" and port.guard("a").plus(port.guard("b")) == port.guard("ab")
+    record.record(str(unit), tmp_path / "rec")
+    result = gate.gate(tmp_path / "rec", out, str(unit), seed=1, update_baseline=False)
+    assert result.passed, result.text()
+
+
+def test_gate_finds_a_loose_field_in_a_renamed_struct(tmp_path):
+    from mojo_anything import gate
+
+    unit = tmp_path / "guard.py"
+    unit.write_text(GUARD)
+    out = tmp_path / "port"
+    bridge.new(str(unit), out)
+    stub = (out / "port.mojo").read_text()
+    (out / "port.mojo").write_text(stub.replace("var word: String", "var word: PythonObject"))
+    assert gate.loose_fields(out) == ["guard.word"]
+
+
+@pytest.mark.parametrize("other", ["class guard_:\n    def __init__(self, n: int):\n        self.n: int = n\n",
+                                   "def guard_(n: int) -> int:\n    return n\n"])
+def test_two_names_that_are_one_in_mojo_are_refused(tmp_path, other):
+    unit = tmp_path / "two.py"
+    unit.write_text(GUARD + "\n\n" + other)
+    with pytest.raises(BridgeFailed, match="would both be `guard_` in the port"):
+        bridge.new(str(unit), tmp_path / "port")
+    assert not (tmp_path / "port" / "port.mojo").exists()
+
+
+def test_a_class_named_self_is_refused_and_a_function_named_fromstate_is_not(tmp_path):
+    unit = tmp_path / "odd.py"
+    unit.write_text("class self:\n    def __init__(this, n: int):\n        this.n: int = n\n")
+    with pytest.raises(BridgeFailed, match="cannot be used"):
+        bridge.new(str(unit), tmp_path / "a")
+    unit.write_text("def FromState(n: int) -> int:\n    return n\n")
+    assert bridge.new(str(unit), tmp_path / "b")["functions"] == ["FromState"]
+
+
 def test_match_and_case_are_renamed_in_the_port():
     assert bridge.mojo_name("match") == "match_" and bridge.mojo_name("case") == "case_"
 

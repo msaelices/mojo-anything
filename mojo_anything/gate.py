@@ -821,7 +821,7 @@ def loose_fields(port_dir: Path) -> list[str] | None:
     if not spec.get("classes"):
         return None
     structs = bridge_classes.parse_structs(bridge._code_only(_read(port_dir / bridge.PORT_FILE)), lambda text: bridge.parse_port(text))
-    return [f"{name}.{f}" for name in spec["classes"] for f, t in structs.get(name, {}).get("fields", []) if re.search(r"\bPythonObject\b", t)]
+    return [f"{name}.{f}" for name in spec["classes"] for f, t in structs.get(bridge.mojo_name(name), {}).get("fields", []) if re.search(r"\bPythonObject\b", t)]
 
 
 def _checked(result: Result, name: str, fix_on_error: str, fn) -> Any:

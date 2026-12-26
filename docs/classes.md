@@ -161,9 +161,10 @@ selftest row plants a port that returns a copy.
 
 ## What bridge generates
 
-- In `port.mojo`: a `struct` stub per class, its fields typed from `__init__`'s annotations and
-  the recorded values, and a stub per method. A field typed `PythonObject` would let a mutable
-  value through the port's own types, so a class whose field needs one is refused, not bridged.
+- In `port.mojo`: a `struct` stub per class (named with `_` added when Mojo reserves the name:
+  `class guard` is `struct guard_`), its fields typed from `__init__`'s annotations and the
+  recorded values, and a stub per method. A field typed `PythonObject` would let a mutable value
+  through the port's own types, so a class whose field needs one is refused, not bridged.
 - In the bindings: the type (`add_type`), its constructor, each method, a getter per field
   (reading one field converts that field only, not the whole state), and `_from_state` and
   `_state`. These are generated, never written by the agent: `bridge check` already refuses a

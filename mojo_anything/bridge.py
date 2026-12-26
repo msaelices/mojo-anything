@@ -40,6 +40,7 @@ from pathlib import Path
 
 from mojo_anything import mojo_types
 from mojo_anything.cases import _atomic_write
+from mojo_anything.describe import MOJO_RESERVED, mojo_name  # noqa: F401 - used here and by callers
 from mojo_anything.lock import LOCK_FILE, unit_lock
 from mojo_anything.mojo_types import MojoType, UnsupportedType
 
@@ -51,12 +52,6 @@ BUILD_TIMEOUT = 600.0
 # Python never fuses a*b + c into one FMA; mojo build does by default (contract=fast), which
 # changes the last digit of float results. Ports, and anything that checks them, build without.
 FP_MODE = ("--fp-mode", "contract=off")
-# Names renamed in the port, to be safe: Mojo keywords and removed keywords (most refused as a
-# function or parameter name; analyze's MOJO_KEYWORDS and MOJO_PARAM_KEYWORDS are the ones
-# checked against the compiler) and names the generated code uses. The bindings call by position
-# and register each function under the original's name, so callers never see the rename.
-MOJO_RESERVED = {"var", "ref", "imm", "read", "mut", "out", "deinit", "struct", "trait", "comptime", "fn", "let", "match", "case", "enum", "union", "guard",
-                 "alias", "owned", "inout", "borrowed", "raises", "self", "Self", "std", "main", "port"}
 # Names the shim uses itself; a parameter cannot take them.
 SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}
 # Ways Mojo code reaches Python, or native code, other than through a declared PythonObject
@@ -105,11 +100,6 @@ RUNTIME_SOURCE = Path(__file__).with_name("port_runtime.py")
 
 def shim_name(module: str) -> str:
     return re.sub(r"\W", "_", module) + "_port"
-
-
-def mojo_name(name: str) -> str:
-    """The name a function or parameter of the original takes in Mojo."""
-    return name + "_" if name in MOJO_RESERVED else name
 
 
 def _sha256(path: Path) -> str:
@@ -228,6 +218,7 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
             "skipped": {**answer["skipped"], **answer.get("skipped_classes", {})},
             **({"classes": answer["classes"]} if answer.get("classes") else {}),
         }
+        _check_spec(spec)  # before anything is written
         _write(out / BRIDGE_FILE, json.dumps(spec, indent=2, sort_keys=True) + "\n")
         port = out / PORT_FILE
         kept = port.exists()
@@ -325,12 +316,20 @@ def _check_spec(spec: dict) -> None:
     """bridge.json is read as data: refuse anything that would put code into the shim."""
     if spec.get("schema") != SCHEMA:
         raise BridgeFailed(f"{BRIDGE_FILE} is not a {SCHEMA} file: run bridge new again")
+    from mojo_anything.bridge_classes import MARKER
+
+    seen: dict[str, str] = {MARKER: f"the `{MARKER}` struct bridge writes"} if spec.get("classes") else {}  # written for classes only
+    for name in [*spec["functions"], *spec.get("classes", {})]:  # one name in Mojo for each
+        if mojo_name(name) in seen:
+            raise BridgeFailed(f"{name} and {seen[mojo_name(name)]} would both be `{mojo_name(name)}` in the port "
+                               "(a name Mojo reserves gets `_`): bridge one of them, or rename it in the original")
+        seen[mojo_name(name)] = name
     for cname, info in spec.get("classes", {}).items():
         from mojo_anything.bridge_classes import RESERVED
 
         names = [cname, *(f for f, _ in info["fields"]), *info["methods"], *info["returns_self"], *info.get("constants", {})]
         params = [p for fn in [info["init"], *info["methods"].values()] for p in fn["params"]]
-        if not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) and n not in RESERVED for n in names) \
+        if cname == "self" or not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) and n not in RESERVED for n in names) \
                 or not all(type(p["name"]) is str and p["name"].isidentifier() and not keyword.iskeyword(p["name"])
                            and p["name"] not in SHIM_NAMES | RESERVED for p in params):
             raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r} has a name that cannot be used (or one the shim uses itself)")
@@ -550,12 +549,12 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
     if spec.get("classes"):
         code = _code_only(raw)
         structs = bridge_classes.parse_structs(code, lambda text: parse_port(text))
-        names = set(spec["classes"])
+        names = {mojo_name(n) for n in spec["classes"]}  # the structs' names, as types write them
         problems = []
         if not bridge_classes.marker_ok(code):
             problems.append(f"the `{bridge_classes.MARKER}` struct must be exactly, once:\n" + bridge_classes.MARKER_STRUCT)
         for name, info in spec["classes"].items():
-            struct = structs.get(name)
+            struct = structs.get(mojo_name(name))
             raw_body = code[struct["span"][0]:struct["span"][1]] if struct else None  # comments and strings blanked
             classes_typed[name], more, warn = bridge_classes.check_class(name, info, struct, raw_body, _check_method, names)
             problems += more
