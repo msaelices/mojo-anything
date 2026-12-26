@@ -61,6 +61,7 @@ with `--fn` that cannot be bridged makes `new` fail.
 | `int` | `Int` | an `int` within 64 bits (not a `bool`) |
 | `float` | `Float64` | a `float` (not an `int`) |
 | `bool`, `str` | `Bool`, `String` | exactly that type |
+| `bytes` | `List[UInt8]` | a `bytes` (not a `bytearray`), copied in one go each way: about 2 µs in and 1 µs out, plus 0.1 ms per megabyte, where a list pays per item |
 | `list[T]` | `List[T]` | a `list` whose items are exactly `T` |
 | `list[list[T]]`, `list[list[list[T]]]` | `List[List[T]]`, `List[List[List[T]]]` | a `list` of `list`s, down to items exactly `T` |
 | `tuple[T, U]` | `Tuple[T, U]` | a `tuple` of that length and those types |
@@ -76,23 +77,24 @@ parameter `PythonObject` in `port.mojo`, handle each type in the port, and run `
 `PythonObject` parameter or result is where the port works on Python objects; `bridge.json` and
 `port.mojo` declare each one.
 
-A parameter the original changes in place gets `mut xs: List[T]` in the stub. The bindings write
-the port's list back into the caller's own object (`xs[:] = ...`), not a copy, even when the port
+A parameter the original changes in place gets `mut xs: List[T]` in the stub. The bindings write the
+port's list back into the caller's own object (`xs[:] = ...`), not a copy, even when the port
 raises: changes made before an exception reach the caller, as in the original. The port works on a
 copy, so the same list passed for two parameters is refused (`PortCannotTake`): the original would
-see both changes in one object. `refresh` warns when a list the original changes is not `mut` in
-the port, and when a default cannot fit the port's type (every call omitting it would be refused).
-A list of lists cannot be `mut`: writing it back would put new inner lists in the caller's list,
-where the original changes the caller's own; declare such a parameter `PythonObject`. A list the
-port changes that is also inside another argument (a row of a list of lists) is refused too. record
-refuses a function whose result (its lists, tuples and dict values) holds one list twice, or
-returns a list argument that bridge converts to a `List`, a row of one, or holds either inside
-it (`return xs`, even after changing it in place, `return {"a": xs}`, `return (xs, 1)`): the port
-would return separate copies, which a caller who changes them later would see. On a fresh input
-(fuzz, gate's held-out draws) such a call fails the verdict. An argument the port gets as the
-caller's own object (`PythonObject`: a dict, a set, an untyped one, a bare `list`) may be
-returned, as it is or inside another value. A port that declares such a parameter `List` after
-all is not checked for this: keep it `PythonObject` if the original returns it.
+see both changes in one object. `refresh` warns when a list the original changes is not `mut` in the
+port, and when a default cannot fit the port's type (every call omitting it would be refused). A
+`bytes` is immutable: its `List[UInt8]` cannot be `mut`. A list of lists cannot be `mut`: writing it
+back would put new inner lists in the caller's list, where the original changes the caller's own;
+declare such a parameter `PythonObject`. A list the port changes that is also inside another
+argument (a row of a list of lists) is refused too. record refuses a function whose result (its
+lists, tuples and dict values) holds one list twice, or returns a list argument that bridge converts
+to a `List`, a row of one, or holds either inside it (`return xs`, even after changing it in place,
+`return {"a": xs}`, `return (xs, 1)`): the port would return separate copies, which a caller who
+changes them later would see. On a fresh input (fuzz, gate's held-out draws) such a call fails the
+verdict. An argument the port gets as the caller's own object (`PythonObject`: a dict, a set, an
+untyped one, a bare `list`) may be returned, as it is or inside another value. A port that declares
+such a parameter `List` after all is not checked for this: keep it `PythonObject` if the original
+returns it.
 
 A `str` with lone surrogates cannot become a Mojo `String` and is refused too.
 

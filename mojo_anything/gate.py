@@ -384,11 +384,8 @@ def alone_calls(cases: list, known: list | None = None) -> list[Case]:
     for case in cases:
         if "." in case.fn or case.fn in whole or not (case.has_ok or case.err) or (case.fn, _call_key(case)) in calls:
             continue
-        try:
-            plain = _plain([decode_value(a) for a in case.args]) and _plain({k: decode_value(v) for k, v in case.kwargs.items()})
-        except Exception:  # noqa: BLE001 - a value it cannot decode is not sent
-            continue
-        if plain:
+        # A recording's cases hold decoded values already (a bytes, a tuple): decoding them again fails.
+        if _plain(list(case.args)) and _plain(dict(case.kwargs)):
             out.append(case)
         if len(out) == ALONE_CALLS:
             break
@@ -416,7 +413,7 @@ def loads_alone(port_dir: Path, cases: list[Case] | None = None, *, compare_mess
     mojo_anything (an import tried and caught counts too)."""
     cases = cases or []
     spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
-    calls = [[c.fn, [decode_value(a) for a in c.args], {k: decode_value(v) for k, v in c.kwargs.items()}] for c in cases]
+    calls = [[c.fn, list(c.args), dict(c.kwargs)] for c in cases]  # plain values (alone_calls), already decoded
     with tempfile.TemporaryDirectory(prefix="mojo-anything-alone-") as scratch:
         answer = Path(scratch) / "answer.json"
         # Absolute: the child starts in the port folder, where a relative path means another one.
@@ -436,14 +433,14 @@ def loads_alone(port_dir: Path, cases: list[Case] | None = None, *, compare_mess
         problems.append(f"running it loads {', '.join(got['loaded'])}")
     for case, outcome in zip(cases, got["outcomes"]):
         if case.has_ok:
-            expected = decode_value(case.ok)
+            expected = case.ok
             if (outcome[0] == "other" and not _plain(expected)) or (outcome[0] == "ok" and _same(expected, outcome[1], tolerance)):
                 continue
         elif outcome[0] == "err" and outcome[1] == case.err["type"] and (not compare_messages or outcome[2] == case.err["message"]):
             continue
         shown = (repr(outcome[1]) if outcome[0] == "ok" else repr(": ".join(outcome[1:])) if outcome[0] == "err"
                  else f"a value of another type ({outcome[1]})")
-        problems.append(f"{case.fn}({', '.join(map(repr, [decode_value(a) for a in case.args]))}) gives {shown} on its own, "
+        problems.append(f"{case.fn}({', '.join(map(repr, case.args))}) gives {shown} on its own, "
                         f"not what was recorded")
         break
     return "; ".join(problems) or None

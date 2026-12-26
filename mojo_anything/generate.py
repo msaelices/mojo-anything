@@ -45,7 +45,7 @@ TWINS = "A\U00010041\U000e0041\uf600\U0001f600\uffff\U0010ffff"
 # Ranges a random code point is also drawn from: the BMP (no surrogates), the supplementary
 # multilingual and ideographic planes, and planes 14 to 16.
 STR_RANGES = ((0x20, 0xD7FF), (0xE000, 0xFFFF), (0x10000, 0x1FFFF), (0x20000, 0x2FFFF), (0xE0000, 0x10FFFF))
-EDGE_BYTES = [b"", b"a", b"\x00", b"\xff\xfe", b"hello", bytes(range(16))]
+EDGE_BYTES = [b"", b"a", b"\x00", b"\xff\xfe", b"hello", bytes(range(16)), bytes(range(256)), b"\x00" * 64]
 
 # Types used when a parameter's type is unknown: a mix, so no single assumption is baked in.
 MIXED = ("int", "float", "str", "bool", "none", "list")
@@ -195,7 +195,10 @@ class Generator:
         if shape == "bool":
             return bool((i + slot) % 2) if edge else self.rng.random() < 0.5
         if shape == "bytes":
-            return pick(EDGE_BYTES)
+            if edge or self.rng.random() < 0.3:
+                return pick(EDGE_BYTES)
+            length = self.rng.randint(0, 16) if self.rng.random() < 0.5 else self.rng.randint(0, 300)
+            return bytes(self.rng.randrange(256) for _ in range(length))
         if shape == "none":
             return None
         if shape == "unknown":

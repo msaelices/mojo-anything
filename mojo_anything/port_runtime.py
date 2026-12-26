@@ -32,7 +32,7 @@ from typing import Any
 # ---------------------------------------------------------------------------------------------
 
 SCALARS = {"Int": int, "Float64": float, "Bool": bool, "String": str}
-SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
+SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[UInt8] (a bytes), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
 
 
@@ -42,10 +42,12 @@ class UnsupportedType(ValueError):
 
 @dataclass(frozen=True)
 class MojoType:
-    name: str  # Int, Float64, Bool, String, PythonObject, NoneType, List, Optional, Tuple
+    name: str  # Int, Float64, Bool, String, PythonObject, NoneType, List, Optional, Tuple, Bytes
     args: tuple[MojoType, ...] = ()
 
     def __str__(self) -> str:
+        if self.name == "Bytes":  # a `bytes`: its own type here, so nothing takes it for a list the port may change
+            return "List[UInt8]"
         return self.name if not self.args else f"{self.name}[{', '.join(map(str, self.args))}]"
 
     @property
@@ -64,6 +66,8 @@ def parse(text: str) -> MojoType:
     if not text.endswith("]"):
         raise UnsupportedType(f"cannot read the type {text!r}")
     name, inner = text[: text.index("[")].strip(), text[text.index("[") + 1 : -1]
+    if name == "List" and inner.strip() == "UInt8":
+        return MojoType("Bytes")
     args = tuple(parse(part) for part in split_top_level(inner))
     if name in ("List", "Optional") and len(args) == 1 and args[0].name in SCALARS:
         return MojoType(name, args)
@@ -116,6 +120,8 @@ def fits(value: Any, t: MojoType) -> str | None:
             except UnicodeEncodeError:
                 return "a str with lone surrogates, which a Mojo String cannot hold"
         return None
+    if t.name == "Bytes":
+        return None if type(value) is bytes else f"{_a(type(value).__name__)}, not a bytes"
     if t.name == "Optional":
         return None if value is None else fits(value, t.args[0])
     if t.name == "List":

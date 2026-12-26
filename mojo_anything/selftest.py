@@ -167,6 +167,7 @@ SIGNATURES = {
     "scale": "scale(mut xs: List[Float64], k: Float64) raises",
     "safe_div": "safe_div(a: Float64, b: Float64) raises -> Float64",
     "shout": "shout(s: String) raises -> String",
+    "mask": "mask(data: List[UInt8]) raises -> List[UInt8]",
 }
 
 
@@ -184,6 +185,9 @@ PORT_ROWS = [
         port={"add": f"def {SIGNATURES['add']}:\n    if a > 10:\n        return a + b + 1\n    return a + b\n"}),
     Row("wrong-on-one-call", ("value",), "wrong on exactly one recorded call, add(20, 5)",
         port={"add": f"def {SIGNATURES['add']}:\n    if a == 20 and b == 5:\n        return 26\n    return a + b\n"}),
+    Row("one-byte-wrong", ("value",), "a bytes result wrong in one byte value (0x80)",
+        port={"mask": f"def {SIGNATURES['mask']}:\n    var out = List[UInt8](capacity=len(data))\n    for b in data:\n"
+                      "        out.append(b ^ 0x5A if b != 0x80 else 0)\n    return out^\n"}),
     Row("float-off", ("value",), "a float result 1% off",
         port={"safe_div": f"def {SIGNATURES['safe_div']}:\n    if b == 0:\n        raise Error(\"ValueError: b is zero\")\n"
                           "    return a / b * 1.01\n"}),

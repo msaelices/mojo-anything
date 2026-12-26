@@ -910,9 +910,14 @@ def _boundary(name: str, fn: dict, node: ast.FunctionDef, label: str) -> list[di
     if fn["returns"] == "PythonObject" and node.returns is not None:
         out.append({"kind": "python", "what": "return", "path": label, "line": node.lineno, "function": name,
                     "why": f"its type ({ast.unparse(node.returns)}) has no Mojo form at the boundary: it crosses as a PythonObject"})
-    if any("Int" in p["mojo"] for p in fn["params"]) or "Int" in fn["returns"]:
+    types = [p["mojo"] for p in fn["params"]] + [fn["returns"]]
+    if any(re.search(r"\bInt\b", t) for t in types):
         out.append({"kind": "risk", "what": "int-overflow", "path": label, "line": node.lineno, "function": name,
                     "why": "an `Int` at the boundary is 64 bits; Python ints beyond that are refused by the bindings, and arithmetic inside wraps"})
+    if "List[UInt8]" in types:
+        out.append({"kind": "risk", "what": "bytes-items", "path": label, "line": node.lineno, "function": name,
+                    "why": "a bytes is a `List[UInt8]` in the port: its items are `UInt8`, whose arithmetic wraps at 256 (`200 + 100` is 44), "
+                           "where Python's are ints; widen with `Int(b)` before adding, multiplying or shifting"})
     return out
 
 

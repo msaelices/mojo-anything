@@ -145,6 +145,36 @@ OverflowError: beyond 64 bits
 15
 ```
 
+## Bytes are `UInt8`
+
+A `bytes` crosses as a `List[UInt8]`. Python's items are ints; Mojo's are `UInt8`, whose `+`,
+`*` and `<<` wrap at 256 without an error. Widen each item with `Int(b)` before arithmetic, as a
+checksum or a hash does.
+
+```python
+data = bytes([200, 100, 7])
+print(data[0] + data[1], data[0] * 2, data[2] << 6, sum(data))
+```
+
+```output
+300 400 448 307
+```
+
+```mojo
+def main() raises:
+    var data: List[UInt8] = [200, 100, 7]
+    print(data[0] + data[1], data[0] * 2, data[2] << 6)  # wrapped at 256
+    var total = 0
+    for b in data:
+        total += Int(b)
+    print(Int(data[0]) + Int(data[1]), Int(data[0]) * 2, Int(data[2]) << 6, total)
+```
+
+```output
+44 144 192
+300 400 448 307
+```
+
 ## Fused multiply-add
 
 Python rounds `a * b + c` twice. `mojo build` and `mojo run` fuse it into one FMA instruction

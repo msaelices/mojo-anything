@@ -614,6 +614,14 @@ def test_names_that_are_mojo_keywords_are_risks(tmp_path):
     assert report["verdict"] == analyze.PORTABLE
 
 
+def test_a_bytes_says_its_items_are_uint8_and_is_no_int(tmp_path):
+    report = _judge(tmp_path, "def f(data: bytes) -> bytes:\n    return data\n", params=[("data", "List[UInt8]")], returns="List[UInt8]")
+    risks = sorted(f["what"] for f in report["findings"] if f["kind"] == "risk")
+    assert risks == ["bytes-items"] and report["verdict"] == analyze.PORTABLE, risks
+    report = _judge(tmp_path, "def f(data: bytes) -> int:\n    return len(data)\n", params=[("data", "List[UInt8]")])
+    assert sorted(f["what"] for f in report["findings"] if f["kind"] == "risk") == ["bytes-items", "int-overflow"]
+
+
 def test_the_keywords_of_mojo_1_3_are_risks_and_renamed(tmp_path):
     unit = tmp_path / "unit.py"
     unit.write_text("def union(guard, enum=0):\n    return guard + enum\n")

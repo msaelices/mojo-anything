@@ -35,9 +35,9 @@ From type hints when present (`int`, `float`, `str`, `bool`, `bytes`, `None`, un
 ±0.0, halves, thirds, smallest and largest floats, NaN, infinities; empty, non-ASCII, combining,
 Turkish, Arabic-Indic digit and emoji strings, and code points from every Unicode plane, among them
 pairs that share their low 16 bits (`A` and U+10041). Then seeded random draws, strings included,
-whose characters also come from every plane. A third of the calls omit
-parameters with defaults, to exercise them. One in eight gives same-typed parameters equal values
-(as copies), to reach `a == b` branches and grey colors.
+whose characters also come from every plane, and bytes (empty, NUL, all 256 values, random runs of
+up to 300). A third of the calls omit parameters with defaults, to exercise them. One in eight gives
+same-typed parameters equal values (as copies), to reach `a == b` branches and grey colors.
 
 Without a hint, a parameter takes its default's type, or is a number when the body only does
 arithmetic and comparisons with it; every fourth numeric case then passes a real int, which exposes
