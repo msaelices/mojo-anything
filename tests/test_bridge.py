@@ -998,6 +998,28 @@ def test_a_class_named_like_a_mojo_keyword_is_a_renamed_struct_and_passes_gate(t
     assert result.passed, result.text()
 
 
+def test_a_renamed_struct_is_found_by_refresh_and_gate(tmp_path):
+    from mojo_anything import gate
+
+    unit = tmp_path / "guard.py"
+    unit.write_text(GUARD)
+    out = tmp_path / "port"
+    bridge.new(str(unit), out)
+    stub = (out / "port.mojo").read_text()
+    (out / "port.mojo").write_text(stub.replace("var word: String", "var word: PythonObject"))
+    assert gate.loose_fields(out) == ["guard.word"]
+
+
+@pytest.mark.parametrize("other", ["class guard_:\n    def __init__(self, n: int):\n        self.n: int = n\n",
+                                   "def guard_(n: int) -> int:\n    return n\n"])
+def test_two_names_that_are_one_in_mojo_are_refused(tmp_path, other):
+    unit = tmp_path / "two.py"
+    unit.write_text(GUARD + "\n\n" + other)
+    with pytest.raises(BridgeFailed, match="would both be `guard_` in the port"):
+        bridge.new(str(unit), tmp_path / "port")
+    assert not (tmp_path / "port" / "port.mojo").exists()
+
+
 def test_match_and_case_are_renamed_in_the_port():
     assert bridge.mojo_name("match") == "match_" and bridge.mojo_name("case") == "case_"
 

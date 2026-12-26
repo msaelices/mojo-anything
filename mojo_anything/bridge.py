@@ -218,6 +218,7 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
             "skipped": {**answer["skipped"], **answer.get("skipped_classes", {})},
             **({"classes": answer["classes"]} if answer.get("classes") else {}),
         }
+        _check_spec(spec)  # before anything is written
         _write(out / BRIDGE_FILE, json.dumps(spec, indent=2, sort_keys=True) + "\n")
         port = out / PORT_FILE
         kept = port.exists()
@@ -315,12 +316,20 @@ def _check_spec(spec: dict) -> None:
     """bridge.json is read as data: refuse anything that would put code into the shim."""
     if spec.get("schema") != SCHEMA:
         raise BridgeFailed(f"{BRIDGE_FILE} is not a {SCHEMA} file: run bridge new again")
+    from mojo_anything.bridge_classes import MARKER
+
+    seen: dict[str, str] = {MARKER: f"the `{MARKER}` struct bridge writes"}
+    for name in [*spec["functions"], *spec.get("classes", {})]:  # one name in Mojo for each
+        if mojo_name(name) in seen:
+            raise BridgeFailed(f"{name} and {seen[mojo_name(name)]} would both be `{mojo_name(name)}` in the port "
+                               "(a name Mojo reserves gets `_`): bridge one of them, or rename it in the original")
+        seen[mojo_name(name)] = name
     for cname, info in spec.get("classes", {}).items():
         from mojo_anything.bridge_classes import RESERVED
 
         names = [cname, *(f for f, _ in info["fields"]), *info["methods"], *info["returns_self"], *info.get("constants", {})]
         params = [p for fn in [info["init"], *info["methods"].values()] for p in fn["params"]]
-        if not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) and n not in RESERVED for n in names) \
+        if cname == "self" or not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) and n not in RESERVED for n in names) \
                 or not all(type(p["name"]) is str and p["name"].isidentifier() and not keyword.iskeyword(p["name"])
                            and p["name"] not in SHIM_NAMES | RESERVED for p in params):
             raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r} has a name that cannot be used (or one the shim uses itself)")
