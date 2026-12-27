@@ -236,8 +236,10 @@ def test_the_cli_asks_first_and_builds_with_yes(tmp_path, two, capsys, monkeypat
     matrix, _, _ = two
     directory = tmp_path / "matrices"
     directory.mkdir()
-    full = capabilities.load("1.3") | {"sources": matrix["sources"]}
-    (directory / "mojo-1.3.json").write_text(json.dumps(full))
+    # For the installed compiler (the nightly's too): `source --yes` builds with that one only.
+    minor = capabilities.minor_of(capabilities.installed_compiler())
+    full = capabilities.load("1.3") | {"mojo": minor, "sources": matrix["sources"]}
+    (directory / f"mojo-{minor}.json").write_text(json.dumps(full))
     monkeypatch.setattr(sources, "CACHE_DIR", tmp_path / "cache")
     args = ["--matrix-dir", str(directory), "source"]
     assert capabilities.main(args) == 0 and "top: file://" in capsys.readouterr().out
@@ -251,6 +253,6 @@ def test_the_cli_asks_first_and_builds_with_yes(tmp_path, two, capsys, monkeypat
     # A matrix for another compiler builds nothing.
     other = tmp_path / "other"
     other.mkdir()
-    (other / "mojo-1.2.json").write_text(json.dumps(full | {"mojo": "1.2", "compiler": "1.2.0"}))
-    assert capabilities.main(["--matrix-dir", str(other), "--version", "1.2", "source", "top", "--yes"]) == 2
-    assert "these source builds are for Mojo 1.2" in capsys.readouterr().err
+    (other / "mojo-0.9.json").write_text(json.dumps(full | {"mojo": "0.9", "compiler": "0.9.0"}))
+    assert capabilities.main(["--matrix-dir", str(other), "--version", "0.9", "source", "top", "--yes"]) == 2
+    assert "these source builds are for Mojo 0.9" in capsys.readouterr().err
