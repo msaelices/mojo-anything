@@ -132,16 +132,21 @@ repository (`LICENSE`, `COPYING`, `LICENSE-GPL`, ...) must be a file of its own,
 of the license the entry names, and no copyleft license or BSD-4-Clause advertising clause (MIT, Apache-2.0, Apache-2.0 WITH
 LLVM-exception and BSD-3-Clause are checked); none, or another, is refused. Each is then built with
 the installed compiler into `source/build/<compiler>/<module>.mojoc`, the folder the command
-prints, against the built packages it `needs` and nothing else, so a missing `needs` fails. A port
-builds against that folder; the package is compiled into its extension, so nothing of it ships
-with the port. A package is rebuilt when its commit, or that of anything it needs, changes, even
+prints, against the built packages it `needs` and nothing else, so a missing `needs` fails. That
+folder is for building by hand (`mojo run -I <folder>`): `bridge build` trusts no file built
+earlier and builds the packages a port imports again from the checkouts, once git says each is
+the pinned commit, unchanged (docs/bridge.md). The package is compiled into the port's extension,
+so nothing of it ships with the port. A package is rebuilt when its commit, or that of anything it needs, changes, even
 across runs; a build replaces its file whole, and two runs at once wait for each other. Nothing is
 copied into this repository: an entry names its repository and commit only, and `source` refuses
 a matrix whose `sources` are not well formed.
 
 To add one: build the package from a commit with the matrix's compiler (`mojo package <folder>
--o <module>.mojoc -I <its dependencies>`), check its license, and add the entry with that commit
-and the day's date; `schema_problems` checks its shape.
+-o <module>.mojoc -I <its dependencies>`), check its license, read its source for what reads or
+writes files or reaches Python or native code (`std.python`, `open`, `FileHandle`, `std.pathlib`,
+`external_call`, ...) and list in `reaches` the public names whose calls do, then add the entry with
+that commit and the day's date; `schema_problems` checks its shape. A port's call to a name in
+`reaches` is a call into Python gate refuses (docs/bridge.md).
 
 ## A new Mojo version
 

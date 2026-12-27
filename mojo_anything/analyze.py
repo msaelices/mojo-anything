@@ -95,6 +95,8 @@ def load_matrix(version: str | None = None) -> tuple[dict, str | None]:
     if not older:
         raise AnalyzeFailed(f"no capability matrix for Mojo {version} or an older version")
     matrix = json.loads(older[-1][1].read_text("utf-8"))
+    # Its source builds are for its compiler only (`capabilities source` refuses another one).
+    matrix.pop("sources", None)
     return matrix, f"Mojo {version} has no capability matrix yet: judged with Mojo {matrix['mojo']}'s"
 
 
@@ -604,8 +606,9 @@ class Scan:
             # The channel's build lags, but the source builds with this compiler (#66): the user decides.
             src = self.analysis.source_builds[built[0]]
             self.add("package", name, f"no Mojo stdlib module; community package {built[0]} lags on the channel but builds from its source"
-                     f" ({src['repo']} at {src['commit'][:12]}, {src['license']}): with the user's yes, "
-                     f"`capabilities source {built[0]} --yes`, then the port imports `{sources.module(src)}`", source, line, via)
+                     f" ({src['repo']} at {src['commit'][:12]}, {src['license']}, checked {src['checked']}): with the user's yes, "
+                     f"`capabilities source {built[0]} --yes`, then the port imports `{sources.module(src)}`. Its own code, not Python's:"
+                     f" diff and fuzz show where it differs", source, line, via)
             return
         why = "; ".join(f"{c} {packages[c]['status'] if c in packages else 'is not in the channel'}"
                         + (f" ({packages[c]['why']})" if c in packages and packages[c].get("why") else "") for c in entry["community"])

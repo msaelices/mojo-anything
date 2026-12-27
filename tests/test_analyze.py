@@ -54,8 +54,16 @@ def test_a_lagging_package_that_builds_from_source_is_proposed_for_the_users_yes
     assert report["verdict"] == analyze.PORTABLE
     (finding,) = [f for f in report["findings"] if f["what"] == "re"]
     assert finding["kind"] == "package" and finding["line"] == 7
-    assert "mojo-regex lags on the channel but builds from its source (https://github.com/msaelices/mojo-regex at 9360d58c4d69, MIT)" in finding["why"]
+    assert "mojo-regex lags on the channel but builds from its source (https://github.com/msaelices/mojo-regex at 9360d58c4d69, MIT, checked " in finding["why"]
+    assert "Its own code, not Python's" in finding["why"]
     assert "with the user's yes, `capabilities source mojo-regex --yes`, then the port imports `regex`" in finding["why"]
+
+
+def test_a_compiler_judged_with_an_older_matrix_is_not_offered_its_source_builds():
+    matrix, note = analyze.load_matrix("1.4.0.dev2027010105")
+    assert note and "sources" not in matrix  # `capabilities source` would refuse this compiler
+    (finding,) = [f for f in _run("words.py", matrix=matrix)["findings"] if f["what"] == "re"]
+    assert finding["kind"] == "python"
 
 
 def test_the_header_says_how_old_the_package_snapshot_is(capsys):

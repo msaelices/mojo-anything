@@ -5,16 +5,20 @@ its precompiled build cannot be imported:
 
     {"name": "emberjson", "repo": "https://github.com/bgreni/EmberJson", "commit": "<40 hex>",
      "license": "Apache-2.0", "package": "emberjson", "needs": ["emberserde"],
-     "checked": "2026-12-27"}
+     "reaches": ["read_lines", "write_lines", "to_python_object"], "checked": "2026-12-27"}
 
 `package` is the folder, inside the repository, that `mojo package` builds; `needs`, the other
-sources it imports (built first, and passed with `-I`); a port imports it by the folder's last
+sources it imports (built first, and passed with `-I`); `reaches`, the names whose calls read or
+write files, or reach Python or native code (read in its source, by whoever adds the entry): a
+port's call to one is a call no type declares, refused by gate as its own would be; a port imports it by the folder's last
 name (`src/regex` is `regex`). Nothing is fetched without the user's yes
 (`--yes`): `fetch` clones the pinned commit into the cache, checks that the repository's license
 file is the one the entry names, and builds `<cache>/build/<compiler>/<module>.mojoc` with the
 installed compiler, against the sources it needs and nothing else. `analyze` proposes one where
-the channel's build lags; `bridge build` builds a port that imports one against that folder. The
-package is compiled into the extension, so nothing of it ships with the port.
+the channel's build lags. `bridge build` (and gate's own build) trusts no file built earlier: it
+builds the packages a port imports again, from the fetched checkouts, once git says each is the
+pinned commit with nothing changed or added (`verified_tree`). The package is compiled into the
+extension, so nothing of it ships with the port.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ def _cache_root() -> Path:
 
 
 CACHE_DIR = _cache_root()
-FIELDS = ("name", "repo", "commit", "license", "package", "needs", "checked")
+FIELDS = ("name", "repo", "commit", "license", "package", "needs", "reaches", "checked")
 REPO = r"https://github\.com/[\w.-]+/[\w.-]+"  # what a `repo` may be; the only protocol git may use:
 PROTOCOLS = ("https",)
 GIT_TIMEOUT = 300.0
@@ -76,9 +80,12 @@ def schema_problems(sources: list, today: date | None = None) -> list[str]:
         if type(entry) is not dict or set(entry) != set(FIELDS):
             problems.append(f"{label}: needs exactly {', '.join(FIELDS)}")
             continue
-        if any(type(entry[f]) is not str for f in FIELDS if f != "needs") or type(entry["needs"]) is not list:
-            problems.append(f"{label}: every field is a string, and `needs` a list of names")
+        if any(type(entry[f]) is not str for f in FIELDS if f not in ("needs", "reaches")) or type(entry["needs"]) is not list \
+                or type(entry["reaches"]) is not list:
+            problems.append(f"{label}: every field is a string, and `needs` and `reaches` lists of names")
             continue
+        if any(type(n) is not str or not re.fullmatch(r"[A-Za-z_]\w*", n) for n in entry["reaches"]):
+            problems.append(f"{label}: `reaches` lists the names (functions, methods, types) whose calls read or write files, or reach Python or native code")
         if entry["name"] in seen:
             problems.append(f"{label}: listed twice")
         seen.add(entry["name"])
@@ -191,6 +198,19 @@ def checkout(entry: dict, cache_dir: Path | None = None) -> Path:
     if _git(["rev-parse", "HEAD"], tree) != entry["commit"]:
         raise SourceError(f"{entry['repo']} did not give commit {entry['commit']}")
     return tree
+
+
+def verified_tree(entry: dict, cache_dir: Path | None = None) -> Path:
+    """The fetched checkout of `entry`, when git says it is the pinned commit with no file changed,
+    added or ignored; else SourceError (nothing is fetched here)."""
+    tree = (cache_dir or CACHE_DIR) / f"{entry['name']}-{entry['commit'][:12]}" / "tree"
+    try:
+        if tree.is_dir() and _git(["rev-parse", "HEAD"], tree) == entry["commit"] \
+                and not _git(["status", "--porcelain", "--ignored", "--untracked-files=all"], tree):
+            return tree
+    except SourceError:
+        pass
+    raise SourceError(f"{entry['name']} is not fetched at the commit the matrix pins ({entry['commit'][:12]}), or its checkout was changed")
 
 
 def check_license(entry: dict, tree: Path) -> list[Path]:

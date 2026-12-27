@@ -23,7 +23,7 @@ def local_repositories(monkeypatch):
 
 def _entry(name, **changes):
     entry = {"name": name, "repo": f"https://github.com/someone/{name}", "commit": "a" * 40, "license": "MIT",
-             "package": f"src/{name}", "needs": [], "checked": "2026-12-27"}
+             "package": f"src/{name}", "needs": [], "reaches": [], "checked": "2026-12-27"}
     return entry | changes
 
 
@@ -47,6 +47,8 @@ def test_a_well_formed_list_has_no_problems_and_the_committed_ones_are_well_form
     ({"repo": 1}, "every field is a string"),
     ({"checked": "2999-01-01"}, "in the future"),
     ({"repo": "--upload-pack=touch x"}, "https://github.com/"),
+    ({"reaches": ["read lines"]}, "`reaches` lists the names"),
+    ({"reaches": "read_lines"}, "lists of names"),
 ])
 def test_a_wrong_entry_is_named(changes, problem):
     problems = sources.schema_problems([_entry("a"), _entry("b", **changes)])
@@ -259,43 +261,97 @@ def test_the_cli_asks_first_and_builds_with_yes(tmp_path, two, capsys, monkeypat
     assert "these source builds are for Mojo 0.9" in capsys.readouterr().err
 
 
-def _bridged(tmp_path, matrix, monkeypatch):
+def _bridged(tmp_path, matrix, monkeypatch, port=None):
     """A unit whose port imports `top`, a source build, with the matrix that names it."""
     from mojo_anything import bridge
     # The matrix for any compiler (a nightly has none of its own), naming these sources.
     full = capabilities.load("1.3")
     monkeypatch.setattr(capabilities, "load", lambda *a, **k: full | {"sources": matrix["sources"]})
+    monkeypatch.setattr(sources, "CACHE_DIR", tmp_path / "cache")
     unit = tmp_path / "quadunit.py"
     unit.write_text("def quad(x: int) -> int:\n    return 4 * x\n")
     out = tmp_path / "port"
     bridge.new(str(unit), out)
-    (out / "port.mojo").write_text('from top import four_times\n\n\ndef quad(x: Int) raises -> Int:\n    """Original: quad(x: int) -> int."""\n    return four_times(x)\n')
+    (out / "port.mojo").write_text(port or 'from top import four_times\n\n\ndef quad(x: Int) raises -> Int:\n    """Original: quad(x: int) -> int."""\n    return four_times(x)\n')
     return bridge, out
 
 
-def test_a_port_builds_against_the_source_builds_it_imports(tmp_path, two, monkeypatch):
+def _quad(out):
+    run = subprocess.run([sys.executable, "-c", "import quadunit_port as m; print(m.quad(5))"], cwd=out, capture_output=True, text=True, timeout=120)
+    return run.stdout.strip() or run.stderr
+
+
+def test_a_port_builds_against_the_source_builds_it_imports_and_gate_builds_and_tests_it(tmp_path, two, monkeypatch):
+    from mojo_anything import gate
     matrix, _, _ = two
     bridge, out = _bridged(tmp_path, matrix, monkeypatch)
-    cache = tmp_path / "cache"
-    # Not built yet: the user is asked, nothing is fetched.
-    with pytest.raises(bridge.BridgeFailed, match=r"imports `top`.*`capabilities source top --yes`"):
-        bridge.build(out, cache_dir=cache)
-    assert not cache.exists()
-    sources.fetch(matrix, "top", capabilities.installed_compiler(), cache_dir=cache)
-    info = bridge.build(out, cache_dir=cache)
+    # Not fetched yet: the user is asked, nothing is fetched.
+    with pytest.raises(bridge.BridgeFailed, match=r"base is not fetched.*`capabilities source top --yes`"):
+        bridge.build(out)
+    assert not (tmp_path / "cache").exists()
+    sources.fetch(matrix, "top", capabilities.installed_compiler())
+    info = bridge.build(out)
     assert sorted(info["built_from_source"]) == ["base", "top"] and info["built_from_source"]["top"]["commit"] == matrix["sources"][1]["commit"]
-    run = subprocess.run([sys.executable, "-c", "import quadunit_port as m; print(m.quad(5))"], cwd=out, capture_output=True, text=True, timeout=120)
-    assert run.stdout.strip() == "20", run.stdout + run.stderr
-    assert bridge.check(out) is None
+    assert _quad(out) == "20" and bridge.check(out) is None
+    # gate's own build and the port's tests get the packages too.
+    (out / "test_quad.mojo").write_text("from std.testing import assert_equal, TestSuite\nfrom top import four_times\n\n\n"
+                                        "def test_four() raises:\n    assert_equal(four_times(2), 8)\n\n\n"
+                                        "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
+    assert gate.fresh_build_warnings(out) == []
+    result = gate.run_tests(out)
+    assert (result["tests"], result["passed"], result["failures"]) == (1, 1, []), result
 
 
-def test_a_source_build_of_another_commit_is_refused(tmp_path, two, monkeypatch):
+def test_no_file_built_earlier_is_trusted_and_a_changed_checkout_is_refused(tmp_path, two, monkeypatch):
+    matrix, _, _ = two
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch)
+    built = sources.fetch(matrix, "top", capabilities.installed_compiler())
+    (built / "top.mojoc").write_bytes(b"not a package")  # a planted build is never read
+    bridge.build(out)
+    assert _quad(out) == "20"
+    tree = next((tmp_path / "cache").glob("base-*/tree"))
+    (tree / "src" / "base" / "__init__.mojo").write_text("def twice(x: Int) -> Int:\n    return 3 * x\n")
+    with pytest.raises(bridge.BridgeFailed, match="its checkout was changed"):
+        bridge.build(out)
+    (tree / "src" / "base" / "__init__.mojo").unlink()
+    subprocess.run(["git", "checkout", "-q", "--", "."], cwd=tree, check=True)
+    (tree / "src" / "base" / "extra.mojo").write_text("")  # an added file
+    with pytest.raises(bridge.BridgeFailed, match="its checkout was changed"):
+        bridge.build(out)
+
+
+def test_a_moved_pin_is_refused(tmp_path, two, monkeypatch):
     matrix, base, _ = two
     bridge, out = _bridged(tmp_path, matrix, monkeypatch)
-    cache = tmp_path / "cache"
-    sources.fetch(matrix, "top", capabilities.installed_compiler(), cache_dir=cache)
+    sources.fetch(matrix, "top", capabilities.installed_compiler())
     (base / "src" / "base" / "__init__.mojo").write_text("def twice(x: Int) -> Int:\n    return x + x\n")
     _git(base, "commit", "-qam", "n")
     matrix["sources"][0]["commit"] = _git(base, "rev-parse", "HEAD")  # the matrix moved on; the cache did not
-    with pytest.raises(bridge.BridgeFailed, match=r"imports `top`.*base is not built from the commit the matrix pins"):
-        bridge.build(out, cache_dir=cache)
+    with pytest.raises(bridge.BridgeFailed, match=r"base is not fetched at the commit the matrix pins"):
+        bridge.build(out)
+
+
+def test_a_call_to_a_name_that_reaches_files_or_python_is_a_call_gate_refuses(tmp_path, two, monkeypatch):
+    matrix, _, _ = two
+    matrix["sources"][1]["reaches"] = ["four_times"]
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch)
+    sources.fetch(matrix, "top", capabilities.installed_compiler())
+    info = bridge.build(out)
+    assert info["python_calls"] == ["port.mojo:6: four_times (top, built from source, reads files or reaches Python or native code)"]
+
+
+def test_a_module_of_the_port_folder_is_the_ports_and_every_imported_name_is_read(tmp_path, two, monkeypatch):
+    matrix, _, _ = two
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch, port='import std.math, top\n\n\ndef quad(x: Int) raises -> Int:\n    """Original."""\n    return top.four_times(x)\n')
+    assert [e["name"] for e in bridge.imported_sources(out, set(), "1.3.0")] == ["base", "top"]
+    (out / "top.mojo").write_text("def four_times(x: Int) -> Int:\n    return 0\n")
+    assert bridge.imported_sources(out, set(), "1.3.0") == []
+    assert bridge.build(out)["built_from_source"] == {}  # nothing fetched, nothing needed
+
+
+def test_a_compiler_with_no_matrix_says_the_package_is_for_another_mojo(tmp_path, two, monkeypatch):
+    matrix, _, _ = two
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch, port="from regex import findall\n")
+    monkeypatch.setattr(capabilities, "load", lambda *a, **k: (_ for _ in ()).throw(capabilities.CapabilityError("none")))
+    with pytest.raises(bridge.BridgeFailed, match=r"`regex`, which builds from its source for Mojo 1.3 only; this compiler is 9.9.0"):
+        bridge.imported_sources(out, set(), "9.9.0")

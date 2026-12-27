@@ -29,6 +29,7 @@ from mojo_anything import command
 
 import argparse
 import ast
+import contextlib
 import hashlib
 import json
 import keyword
@@ -747,6 +748,12 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
         declared = _declared_functions(_code_only((Path(out) / PORT_FILE).read_text("utf-8")), bridged)
     except OSError:
         declared = set()
+    # Names of the source builds it imports whose calls read files or reach Python or native code.
+    try:
+        reaching = {n: e["name"] for e in imported_sources(out, generated, capabilities.installed_compiler()) for n in e["reaches"]}
+    except BridgeFailed:
+        reaching = {}
+    reaches = re.compile(r"(?<![\w])(" + "|".join(map(re.escape, sorted(reaching))) + r")\s*[\[(]") if reaching else None
     # The tests are spared the PythonObject rules, so the port's own code may not reach them.
     test_modules = sorted({p.stem for p in Path(out).rglob("test_*.mojo")})
     hits = []
@@ -766,48 +773,127 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
                     continue
                 hits.append(f"{rel}:{number}: {' '.join(match.group(0).split())}")
         hits += _python_objects(rel, code, declared, own=rel == PORT_FILE)
+        if reaches and not Path(rel).name.startswith("test_"):
+            for number, line in enumerate(code.splitlines(), start=1):
+                hits += [f"{rel}:{number}: {m.group(1)} ({reaching[m.group(1)]}, built from source, reads files or reaches Python or native code)"
+                         for m in reaches.finditer(line)]
         if not Path(rel).name.startswith("test_"):
             for number, line in enumerate(code.splitlines(), start=1):
                 hits += [f"{rel}:{number}: {m}" for m in test_modules if re.search(rf"(?<!\w){m}\b", line)]
     return hits
 
 
-IMPORT = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_]\w*)", re.MULTILINE)
+IMPORT_LINE = re.compile(r"^\s*import\s+(.+)$|^\s*from\s+([A-Za-z_]\w*)", re.MULTILINE)
 
 
-def source_packages(out: Path, generated: set[str], compiler: str | None, *, cache_dir: Path | None = None) -> tuple[list[dict], Path | None]:
-    """The source builds (#66) the port's Mojo imports, with what they need, each after what it
-    needs, and the folder they were built into; refused when one is not built, or was built from
-    another commit than the matrix pins."""
+def _imported_modules(code: str) -> set[str]:
+    """The top-level modules a Mojo file imports (`import a.b as c, d` gives a and d; `from .x`
+    none: relative)."""
+    names = set()
+    for whole, source in IMPORT_LINE.findall(code):
+        if source:
+            names.add(source)
+        for part in whole.split(","):
+            m = re.match(r"\s*([A-Za-z_]\w*)", part)
+            if m:
+                names.add(m.group(1))
+    return names
+
+
+def _defines_module(out: Path, name: str) -> bool:
+    """The port folder has its own module of that name, which an import of it finds first."""
+    return any((Path(out) / f).exists() for f in (f"{name}.mojo", f"{name}/__init__.mojo", f"{name}.mojoc", f"{name}.mojopkg"))
+
+
+def _compiler_of(mojo: str) -> str | None:
+    if mojo == "mojo":
+        return capabilities.installed_compiler()
+    try:
+        m = re.search(r"Mojo\s+(\S+)", subprocess.run([mojo, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60).stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return m.group(1) if m else None
+
+
+def _source_matrix(compiler: str | None) -> dict | None:
+    """The matrix whose source builds a port may import: the compiler's own, never an older one's."""
     if compiler is None:
-        return [], None
+        return None
     try:
-        matrix = capabilities.load(compiler)
+        return capabilities.load(compiler)
     except capabilities.CapabilityError:
-        return [], None
+        return None
+
+
+def imported_sources(out: Path, generated: set[str], compiler: str | None, *, tests: bool = False) -> list[dict]:
+    """The source builds (#66) the port's own Mojo files import (and its tests too, with
+    `tests`), with what they need, each after what it needs. A module the folder defines itself
+    is the port's, not a package."""
+    out = Path(out)
+    imported: set[str] = set()
+    for path in out.rglob("*.mojo"):
+        rel = str(path.relative_to(out))
+        if rel in generated or "__mojocache__" in path.parts or (path.name.startswith("test_") and not tests):
+            continue
+        imported |= _imported_modules(_code_only(path.read_text("utf-8")))
+    imported = {m for m in imported if not _defines_module(out, m)}
+    matrix = _source_matrix(compiler)
+    if matrix is None:
+        # Built from source for another Mojo only: say so, not "unable to locate module".
+        for path in sorted(capabilities.MATRIX_DIR.glob("mojo-*.json")):
+            try:
+                other = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            hit = sorted(m for m in imported if m in {source_builds.module(e) for e in other.get("sources", [])})
+            if hit:
+                raise BridgeFailed(f"the port imports `{hit[0]}`, which builds from its source for Mojo {other['mojo']} only; "
+                                   f"this compiler is {compiler or 'unknown'}")
+        return []
     by_module = {source_builds.module(e): e for e in matrix.get("sources", [])}
-    imported = set()
-    for path in Path(out).rglob("*.mojo"):
-        if str(path.relative_to(out)) not in generated and "__mojocache__" not in path.parts:
-            imported |= set(IMPORT.findall(_code_only(path.read_text("utf-8")))) & set(by_module)
-    if not imported:
-        return [], None
-    built_dir = (cache_dir or source_builds.CACHE_DIR) / "build" / compiler
-    try:
-        stamp = json.loads((built_dir / "built.json").read_text("utf-8"))
-    except (OSError, ValueError):
-        stamp = {}
-    stamp = stamp if isinstance(stamp, dict) else {}
     needed: list[dict] = []
-    for m in sorted(imported):
-        top = by_module[m]["name"]
-        for entry in source_builds.order(matrix, top):
-            if stamp.get(entry["name"]) != source_builds._key(matrix, entry) or not (built_dir / f"{source_builds.module(entry)}.mojoc").is_file():
-                raise BridgeFailed(f"the port imports `{m}`, a package built from its source, and {entry['name']} is not built from the "
-                                   f"commit the matrix pins, for mojo-compiler {compiler}: with the user's yes, `capabilities source {top} --yes`")
+    for m in sorted(imported & set(by_module)):
+        for entry in source_builds.order(matrix, by_module[m]["name"]):
             if entry not in needed:
                 needed.append(entry)
-    return needed, built_dir
+    return needed
+
+
+@contextlib.contextmanager
+def source_includes(entries: list[dict], *, mojo: str = "mojo", cache_dir: Path | None = None):
+    """The `-I` arguments for the source builds `entries`: each built again, into a scratch
+    folder, from its fetched checkout once git says it is the pinned commit, unchanged (no file
+    built earlier is trusted). Refused, with the command to fetch it, when one is not fetched."""
+    if not entries:
+        yield []
+        return
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-sources-") as scratch:
+        for entry in entries:
+            try:
+                tree = source_builds.verified_tree(entry, cache_dir)
+                source_builds.check_license(entry, tree)
+                source_builds.build(entry, tree, Path(scratch), [e for e in entries if e["name"] in _all_needs(entries, entry)], mojo=mojo)
+            except source_builds.SourceError as e:
+                top = entries[-1]["name"]
+                raise BridgeFailed(f"the port imports a package built from its source: {e}. With the user's yes, "
+                                   f"`capabilities source {top} --yes`") from None
+        yield ["-I", scratch]
+
+
+def _all_needs(entries: list[dict], entry: dict) -> set[str]:
+    by = {e["name"]: e for e in entries}
+    seen: set[str] = set()
+    todo = list(entry["needs"])
+    while todo:
+        n = todo.pop()
+        if n not in seen:
+            seen.add(n)
+            todo += by[n]["needs"] if n in by else []
+    return seen
+
+
+def built_from_source(entries: list[dict]) -> dict:
+    return {e["name"]: {"repo": e["repo"], "commit": e["commit"], "license": e["license"]} for e in entries}
 
 
 def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT, cache_dir: Path | None = None) -> dict:
@@ -824,14 +910,10 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT, cach
         so = out / f"{ext}.so"
         so.unlink(missing_ok=True)
         generated = {f"{ext}.mojo"}
-        built_from_source, built_dir = source_packages(out, generated, capabilities.installed_compiler(), cache_dir=cache_dir)
+        packages = imported_sources(out, generated, _compiler_of(mojo))
         try:
-            with tempfile.TemporaryDirectory(prefix="mojo-anything-sources-") as deps:
-                # Only the packages the port imports, and what they need: an unlisted one fails.
-                for entry in built_from_source:
-                    name = f"{source_builds.module(entry)}.mojoc"
-                    shutil.copy2(built_dir / name, Path(deps) / name)
-                include = ["-I", deps] if built_from_source else []
+            # Only the packages the port imports, and what they need: an unlisted one fails.
+            with source_includes(packages, mojo=mojo, cache_dir=cache_dir) as include:
                 run = subprocess.run([mojo, "build", *FP_MODE, *include, str(out / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(so)],
                                      capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
             version = subprocess.run([mojo, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60).stdout.strip()
@@ -852,7 +934,7 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT, cach
             "python_calls": calls,
             # Compiled into the extension: which commit of each, for the record. Like a channel
             # package, its code is not scanned for calls into Python: the port's own code is.
-            "built_from_source": {e["name"]: {"repo": e["repo"], "commit": e["commit"], "license": e["license"]} for e in built_from_source},
+            "built_from_source": built_from_source(packages),
             "warnings": warnings,
             "compiler_warnings": compiler_warnings,
         }
@@ -878,6 +960,13 @@ def check(out: Path, target: str | None = None, *, load_timeout: float = 60.0) -
     links = symlinks(out)
     if links:
         return f"holds links ({', '.join(links)}), which are neither scanned nor hashed; keep the port's own files in its folder"
+    try:
+        spec_module = json.loads((out / BRIDGE_FILE).read_text("utf-8"))["module"]
+        used = built_from_source(imported_sources(out, {f"{ext_name(spec_module)}.mojo"}, capabilities.installed_compiler()))
+    except (OSError, ValueError, KeyError, BridgeFailed):
+        used = None
+    if used is not None and info.get("built_from_source", {}) != used:
+        return "the packages built from source it imports are not those build.json records: run bridge build"
     so = out / info["extension"]
     if not so.is_file() or _sha256(so) != info["extension_sha256"]:
         return f"{info['extension']} is missing or was not made by the last bridge build"

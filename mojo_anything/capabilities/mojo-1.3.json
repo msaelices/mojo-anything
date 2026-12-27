@@ -4618,7 +4618,8 @@
       "license": "Apache-2.0",
       "package": "emberserde",
       "needs": [],
-      "checked": "2026-12-27"
+      "checked": "2026-12-27",
+      "reaches": []
     },
     {
       "name": "emberjson",
@@ -4629,7 +4630,12 @@
       "needs": [
         "emberserde"
       ],
-      "checked": "2026-12-27"
+      "checked": "2026-12-27",
+      "reaches": [
+        "read_lines",
+        "write_lines",
+        "to_python_object"
+      ]
     },
     {
       "name": "mojo-regex",
@@ -4638,7 +4644,8 @@
       "license": "MIT",
       "package": "src/regex",
       "needs": [],
-      "checked": "2026-12-27"
+      "checked": "2026-12-27",
+      "reaches": []
     },
     {
       "name": "crypto",
@@ -4647,7 +4654,14 @@
       "license": "MIT",
       "package": "src/crypto",
       "needs": [],
-      "checked": "2026-12-27"
+      "checked": "2026-12-27",
+      "reaches": [
+        "generate_secure_u8",
+        "generate_secure_u16",
+        "generate_secure_u32",
+        "generate_secure_u64",
+        "generate_secure_u128"
+      ]
     },
     {
       "name": "uuid",
@@ -4658,7 +4672,16 @@
       "needs": [
         "crypto"
       ],
-      "checked": "2026-12-27"
+      "checked": "2026-12-27",
+      "reaches": [
+        "Generator",
+        "NodeManager",
+        "SystemTimeSource",
+        "get_real_time_ns",
+        "generate_secure_u16",
+        "generate_secure_u64",
+        "generate_secure_u128"
+      ]
     }
   ]
 }
