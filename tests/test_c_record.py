@@ -154,8 +154,8 @@ def test_the_process_a_call_runs_in_is_its_own(tmp_path):
     cases = {(c.fn, c.args[0]): c for c in read_recording(tmp_path).cases}
     assert cases["forks", 3].ok == 3  # the forked process does not report
     assert cases["reads", 1].ok == 0  # stdin is empty: EOF (-1) + 1
-    assert cases["prints_then_aborts", 5].crash == "SIGABRT" and cases["prints_then_aborts", 5].stdout == "before 5"
-    assert cases["prints_then_aborts", 6].stdout == "before 6"  # not "loaded": the constructor printed to /dev/null
+    assert cases["prints_then_aborts", 5].crash == "SIGABRT" and cases["prints_then_aborts", 5].stdout == "before 5\n"
+    assert cases["prints_then_aborts", 6].stdout == "before 6\n"  # not "loaded": the constructor printed to /dev/null
 
 
 def test_a_library_that_does_not_load_in_time_is_refused(tmp_path):
@@ -195,3 +195,28 @@ def test_checking_a_port_against_a_c_recording_is_refused_for_now(recorded):
 
     with pytest.raises(verify.Stale, match="a C unit .checks.c.: checking a port of one is not supported yet"):
         verify.verify(recorded[0], str(C / "checks.c"))
+
+
+def test_a_length_before_the_array_a_bound_and_c99_flags(monkeypatch, tmp_path):
+    src = tmp_path / "more.c"
+    src.write_text("#include <stdint.h>\n#include <stddef.h>\n#include <string.h>\n"
+                   "typedef struct { int32_t x; int32_t y; } point;\n"
+                   "int64_t sumrev(size_t n, int32_t *xs) { int64_t t = 0; for (size_t i = 0; i < n; i++) t += xs[i]; return t; }\n"
+                   "size_t snl(const char *s, size_t maxlen) { size_t i = 0; while (i < maxlen && s[i]) i++; return i; }\n"
+                   "int32_t px(point p) { return p.x; }\n"
+                   "void wconst(const uint8_t *p, size_t len) { if (len) ((uint8_t *)p)[0] = 1; }\n")
+    unit = c_unit.read_unit(src)
+    assert "an array of int32_ts" in unit.refused["sumrev"]
+    assert unit.functions["snl"].params == [{"name": "s", "kind": "string"}, {"name": "maxlen", "kind": "scalar", "type": "size_t"}]
+    c_record.record_c(str(src), tmp_path / "rec", count=0, inputs=[{"fn": "wconst", "args": [{"$bytes": "00"}]}])
+    assert read_recording(tmp_path / "rec").cases[0].crash == "SIGSEGV"  # a const buffer is read-only
+    monkeypatch.setenv("CFLAGS", "-O2 -std=c99 -pedantic-errors")
+    assert "px" in c_unit.read_unit(src).functions  # the layout check is C89-safe
+
+
+def test_two_timeouts_are_the_same_outcome_whatever_they_printed(tmp_path):
+    src = tmp_path / "prints.c"
+    src.write_text("#include <stdint.h>\n#include <stdio.h>\nint32_t spam(int32_t x) { for (;;) putchar('a'); return x; }\n")
+    c_record.record_c(str(src), tmp_path / "rec", count=0, inputs=[{"fn": "spam", "args": [1]}], timeout=1.0)
+    case = read_recording(tmp_path / "rec").cases[0]
+    assert case.timeout and case.stdout == ""

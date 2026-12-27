@@ -66,7 +66,8 @@ SCALARS: dict[str, tuple] = {
 }
 BYTE_TYPES = ("uint8_t", "int8_t", "char", "signed char", "unsigned char", "void")
 # A `size_t` right after a byte pointer is its length only when named like one.
-LENGTH_NAME = re.compile(r"(n|nb|sz|cnt|num|count|len|length|size|nbytes?|nchars?|n_\w+|\w+_(len|length|size|count|cnt|bytes|sz|n)|\w*len)", re.IGNORECASE)
+# A bound (`maxlen`, `limit`, `cap`) is not one: the call passes it apart.
+LENGTH_NAME = re.compile(r"(?!max|lim|cap)(n|nb|sz|cnt|num|count|len|length|size|nbytes?|nchars?|n_\w+|\w+_(len|length|size|count|cnt|bytes|sz|n)|\w*len)", re.IGNORECASE)
 
 
 class CUnitError(Exception):
@@ -383,11 +384,14 @@ def _function(decl, node, typedefs, structs) -> Function:
         name, ty = resolved[i + 1]
         return ty.kind == "scalar" and ty.detail == "size_t" and LENGTH_NAME.fullmatch(name) is not None
 
-    def integer_after(i: int) -> bool:
-        if i + 1 >= len(resolved):
-            return False
-        name, ty = resolved[i + 1]
-        return ty.kind == "scalar" and SCALARS[ty.detail][1] == "int" and (ty.detail == "size_t" or LENGTH_NAME.fullmatch(name) is not None)
+    def length_beside(i: int) -> bool:
+        """A length-like integer right before or after: the pointer is to several scalars."""
+        for j in (i - 1, i + 1):
+            if 0 <= j < len(resolved):
+                name, ty = resolved[j]
+                if ty.kind == "scalar" and SCALARS[ty.detail][1] == "int" and (ty.detail == "size_t" or LENGTH_NAME.fullmatch(name) is not None):
+                    return True
+        return False
 
     params, i = [], 0
     while i < len(resolved):
@@ -413,7 +417,7 @@ def _function(decl, node, typedefs, structs) -> Function:
                 raise CUnitError(f"{where}: parameter `{name}` is a {'' if pointee.const else 'mutable '}byte pointer without its length"
                                  " (v1 takes `const char *` as a string, or a byte buffer followed by a `size_t` named like a length:"
                                  " len, n, size, count...)")
-            elif pointee.kind == "scalar" and not pointee.const and not integer_after(i):
+            elif pointee.kind == "scalar" and not pointee.const and not length_beside(i):
                 params.append({"name": name, "kind": "out", "type": target})
             else:
                 raise CUnitError(f"{where}: parameter `{name}` is a pointer v1 cannot check (an array of {target}s with its length?"
@@ -447,15 +451,24 @@ def _check_layouts(source: Path, unit: Unit) -> None:
         return
     cache: dict = {}
     bad: dict[str, str] = {}
+
+    def holds(spelling: str, checks: list[str], scratch: str) -> subprocess.CompletedProcess:
+        # C89-safe: a negative array size where a check fails (no _Static_assert, no _Alignof).
+        probe = Path(scratch) / "probe.c"
+        probe.write_text(f'#include "{source}"\n' + "".join(f"typedef char mojo_anything_layout_{i}[({c}) ? 1 : -1];\n" for i, c in enumerate(checks)))
+        return _run([*compiler(), *cflags(), "-fsyntax-only", "-iquote", str(source.parent), str(probe)], "the C compiler")
+
     with tempfile.TemporaryDirectory(prefix="mojo-anything-layout-") as scratch:
         for spelling, fields in spellings.items():
             st = struct_ctype(fields, cache)
-            checks = [f"sizeof({spelling}) == {ctypes.sizeof(st)}", f"_Alignof({spelling}) == {ctypes.alignment(st)}"]
+            baseline = holds(spelling, [f"sizeof({spelling}) > 0", f"__alignof__({spelling}) > 0"]
+                             + [f"__builtin_offsetof({spelling}, {f}) >= 0" for f, _ in fields], scratch)
+            if baseline.returncode != 0:
+                bad[spelling] = f"the layout of {spelling} could not be checked:\n{baseline.stderr.strip()[:1000]}"
+                continue
+            checks = [f"sizeof({spelling}) == {ctypes.sizeof(st)}", f"__alignof__({spelling}) == {ctypes.alignment(st)}"]
             checks += [f"__builtin_offsetof({spelling}, {f}) == {getattr(st, f).offset}" for f, _ in fields]
-            probe = Path(scratch) / "probe.c"
-            probe.write_text(f'#include "{source}"\n' + "".join(f'_Static_assert({c}, "{i}");\n' for i, c in enumerate(checks)))
-            run = _run([*compiler(), *cflags(), "-fsyntax-only", "-iquote", str(source.parent), str(probe)], "the C compiler")
-            if run.returncode != 0:
+            if holds(spelling, checks, scratch).returncode != 0:
                 bad[spelling] = (f"{spelling} is laid out differently from its fields in order with natural alignment"
                                  " (packed, aligned or #pragma pack?): v1 cannot pass it")
     for name in [n for n, fn in unit.functions.items() if any(s["struct"] in bad for s in fn.structs())]:
@@ -521,7 +534,7 @@ class _Guarded:
         self._mprotect = libc.mprotect
         self._mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
 
-    def place(self, data: bytes, align: int = 1) -> int:
+    def place(self, data: bytes, align: int = 1, read_only: bool = False) -> int:
         page = mmap.PAGESIZE
         pages = max(1, -(-len(data) // page))
         m = mmap.mmap(-1, (pages + 1) * page)
@@ -530,6 +543,8 @@ class _Guarded:
             raise OSError(ctypes.get_errno(), "mprotect failed")
         start = (base + pages * page - len(data)) & ~(align - 1)
         ctypes.memmove(start, data, len(data))
+        if read_only and self._mprotect(base, pages * page, 1) != 0:  # PROT_READ: a const buffer written is a crash
+            raise OSError(ctypes.get_errno(), "mprotect failed")
         self._maps.append(m)
         return start
 
@@ -556,13 +571,13 @@ def call(library, fn: Function, args: list, cache: dict) -> tuple[object, list]:
             if type(value) is not bytes or b"\0" in value:
                 raise CUnitError(f"{where}: a `const char *` is a bytes without NUL, got {value!r}")
             argtypes.append(ctypes.c_void_p)
-            c_args.append(guarded.place(value + b"\0"))
+            c_args.append(guarded.place(value + b"\0", read_only=True))
         elif kind == "buffer":
             value = given[name]
             want = bytes if p["const"] else bytearray
             if type(value) is not want:
                 raise CUnitError(f"{where}: a {'const ' if p['const'] else ''}buffer is a {want.__name__}, got {value!r}")
-            where_at[name] = guarded.place(bytes(value))
+            where_at[name] = guarded.place(bytes(value), read_only=p["const"])
             argtypes.append(ctypes.c_void_p)
             c_args.append(where_at[name])
         elif kind == "out":

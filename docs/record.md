@@ -191,20 +191,22 @@ checks, else the function is left out with the reason:
 | a struct of scalars, by value, laid out as its fields in order with natural alignment | a dict of its fields, in order |
 
 A `size_t` after a `const char *` that is not named like a length (`seed`, `flags`) is a scalar
-of its own. A mutable `char *` without its length (a string changed in place), a pointer to
-several scalars (`int32_t *xs, size_t n`), a packed or over-aligned struct (checked against the
+of its own, and so is a bound (`maxlen`, `limit`, `cap`). A mutable `char *` without its length (a string changed in place), a pointer to
+several scalars (a length-like integer before or after it: `int32_t *xs, size_t n`), a packed or over-aligned struct (checked against the
 compiler with `_Static_assert`), and a K&R definition are refused. `char`'s signedness is the
 compiler's, with its flags (`-funsigned-char`). Each buffer, string and out-cell ends where an
 inaccessible page starts: the original reading or writing past it is a recorded `SIGSEGV`, not
-a value read from whatever was there.
+a value read from whatever was there; a `const` one is read-only, so writing to it crashes too.
+Reading before a buffer is not caught.
 
 Other pointers, arrays, unions, enums, function pointers, varargs and structs holding anything but
 scalars are refused. Each call runs in a child forked from a worker process that loaded the
 library once (in `--load-timeout`), with the locale pinned to C, stdin empty and C's stdout
-unbuffered: what it returned with `errno` after it (set to 0 before), what it printed on stdout
-(before a crash too; what the library printed while loading is not), the arguments after it; a
-signal is `crash` (`SIGSEGV`), a call that ends the process is `crash: "exit N"`, one that does
-not finish is `timeout`. A process the call forks does not report. Every call runs twice, in two
+line-buffered: what it returned with `errno` after it (set to 0 before), what it printed on
+stdout (before a crash, up to its last newline; what the library printed while loading is not),
+the arguments after it; a signal is `crash` (`SIGSEGV`), a call that ends the process is
+`crash: "exit N"`, one that does not finish is `timeout` (what it printed is not kept: it depends
+on how far it got). A process the call forks does not report. Every call runs twice, in two
 worker processes: a function whose two runs differ in any way, a timeout in one included, is left
 out (the clock, `rand`). More than a fifth of a function's calls crashing is warned about: undefined behaviour, which
 `diff` counts apart. `--inputs` takes `{"fn": name, "args": [...]}` lines, values encoded as in

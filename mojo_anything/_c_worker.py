@@ -11,7 +11,7 @@ library is loaded once, before the forks, so each call starts from its state at 
 
 The protocol has its own descriptor: fd 1 is /dev/null while the library loads (a constructor
 that prints cannot corrupt it) and each child's stdout pipe during a call. A child reads
-/dev/null on stdin, writes C's stdout unbuffered (output before a crash is kept), and only the
+/dev/null on stdin, writes C's stdout line-buffered (output before a crash is kept to its last newline), and only the
 child itself reports: a process the C code forks leaves without writing.
 """
 
@@ -35,15 +35,21 @@ def _write_all(fd: int, data: bytes) -> None:
         data = data[os.write(fd, data):]
 
 
-def _unbuffer_stdout(libc) -> None:
-    """C's stdout unbuffered in the child, so what it printed before a crash is kept."""
+_STDOUT_BUFFER = None
+
+
+def _line_buffer_stdout(libc) -> None:
+    """C's stdout line-buffered in the child, so what it printed before a crash is kept up to
+    its last newline (unbuffered would make a printing call slow enough to time out)."""
     for symbol in ("stdout", "__stdoutp"):  # glibc and musl; macOS
         try:
             stream = ctypes.c_void_p.in_dll(libc, symbol)
         except ValueError:
             continue
         libc.setvbuf.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_size_t]
-        libc.setvbuf(stream, None, 2, 0)  # _IONBF
+        global _STDOUT_BUFFER
+        _STDOUT_BUFFER = ctypes.create_string_buffer(1 << 16)  # given: without one, glibc kept a pipe fully buffered here
+        libc.setvbuf(stream, _STDOUT_BUFFER, 1, len(_STDOUT_BUFFER))  # _IOLBF
         return
 
 
@@ -60,7 +66,7 @@ def run_one(library, libc, fn: c_unit.Function, args: list, timeout: float, cach
             os.dup2(out_w, 1)
             os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
             os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-            _unbuffer_stdout(libc)
+            _line_buffer_stdout(libc)
             try:
                 ctypes.set_errno(0)
                 value, after = c_unit.call(library, fn, args, cache)
@@ -99,8 +105,8 @@ def run_one(library, libc, fn: c_unit.Function, args: list, timeout: float, cach
     for fd in (result_r, out_r):
         os.close(fd)
     stdout = b"".join(chunks[out_r]).decode("utf-8", "surrogateescape")
-    if timed_out:
-        return {"timeout": True, "stdout": stdout}
+    if timed_out:  # what it printed before being killed depends on how far it got: not kept
+        return {"timeout": True, "stdout": ""}
     if os.WIFSIGNALED(status):
         try:
             name = signal.Signals(os.WTERMSIG(status)).name
