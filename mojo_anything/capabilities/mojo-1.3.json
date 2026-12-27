@@ -4609,5 +4609,56 @@
         "why": "needs mojo-compiler >=1.2.0,<1.3.0a0"
       }
     ]
-  }
+  },
+  "sources": [
+    {
+      "name": "emberserde",
+      "repo": "https://github.com/bgreni/EmberSerde",
+      "commit": "84542a8da66c5e55ed52a68b69c30bda491824d5",
+      "license": "Apache-2.0",
+      "package": "emberserde",
+      "needs": [],
+      "checked": "2026-12-27"
+    },
+    {
+      "name": "emberjson",
+      "repo": "https://github.com/bgreni/EmberJson",
+      "commit": "511e70cba8ad78f0b9c4032ed609461ca3a1f051",
+      "license": "Apache-2.0",
+      "package": "emberjson",
+      "needs": [
+        "emberserde"
+      ],
+      "checked": "2026-12-27"
+    },
+    {
+      "name": "mojo-regex",
+      "repo": "https://github.com/msaelices/mojo-regex",
+      "commit": "9360d58c4d694f478da04e6c8b821958f0aced7a",
+      "license": "MIT",
+      "package": "src/regex",
+      "needs": [],
+      "checked": "2026-12-27"
+    },
+    {
+      "name": "crypto",
+      "repo": "https://github.com/lczerniawski/crypto",
+      "commit": "a4108e692c0d35301bdaf04af02b349762841078",
+      "license": "MIT",
+      "package": "src/crypto",
+      "needs": [],
+      "checked": "2026-12-27"
+    },
+    {
+      "name": "uuid",
+      "repo": "https://github.com/lczerniawski/uuid",
+      "commit": "97845805519e67682bbf7858bf5dfd378bb00e9d",
+      "license": "MIT",
+      "package": "src/uuid",
+      "needs": [
+        "crypto"
+      ],
+      "checked": "2026-12-27"
+    }
+  ]
 }
