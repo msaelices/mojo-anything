@@ -473,7 +473,8 @@ def bindings(module: str, typed: dict, classes: dict | None = None) -> str:
         + ("from std.sys import size_of\n" if any(t.name == "Array" for t in needed) else "")
         + "from std.python import Python, PythonObject\n"
         "from std.python.bindings import PythonModuleBuilder\n\n"
-        "import port\n",
+        "import port\n"
+        + (f'\ncomptime _MOJO_ANYTHING_RUNTIME: StaticString = "{runtime_name(module)}"\n' if any(t.name == "Array" for t in needed) else ""),
         mojo_types.helpers(needed),
         *wrappers,
         f'@export\ndef PyInit_{ext}() abi("C") -> PythonObject:\n'

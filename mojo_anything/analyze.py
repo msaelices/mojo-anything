@@ -910,7 +910,15 @@ def _boundary(name: str, fn: dict, node: ast.FunctionDef, label: str) -> list[di
     out = []
     hinted = {a.arg: a.annotation for a in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs] if a.annotation is not None}
     untyped = []
+    arrays = [p["name"] for p in fn["params"] if p.get("array")]
+    if arrays:
+        out.append({"kind": "risk", "what": "array-items", "path": label, "line": node.lineno, "function": name,
+                    "why": f"{', '.join(arrays)}: an array.array is `mut List[E]` in the port, E its typecode's element type (docs/bridge.md); "
+                           "E wraps where the original raises OverflowError (`array('i')[0] = 2**31`): check and raise it. "
+                           "record needs real calls with arrays (--inputs or --from-tests) to learn the typecode"})
     for p in fn["params"]:
+        if p.get("array"):
+            continue
         if p["mojo"] == "PythonObject" and p["name"] in hinted:
             out.append({"kind": "python", "what": f"parameter {p['name']}", "path": label, "line": node.lineno, "function": name,
                         "why": f"its type ({ast.unparse(hinted[p['name']])}) has no Mojo form at the boundary: it crosses as a PythonObject"})

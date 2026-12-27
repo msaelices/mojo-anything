@@ -118,13 +118,17 @@ refuses a function with no array there, or two typecodes for one parameter):
 
 \* `l` and `L` are 4 bytes on some platforms (`Int32`, `UInt32`): the runtime checks the array's
 item size, not its letter. An array whose items are not E is refused (`PortCannotTake`), and so is
-anything but an array. The bindings write the port's list back as for a bytearray: in place when
+anything but an exact `array.array` (the bindings check again before copying, for a call that
+skips the shim). The bindings write the port's list back as for a bytearray: in place when
 its length is the same, else by `xs[:] = ...` (a `BufferError` while the caller holds a memoryview
-reaches the caller as itself), even when the port raises. Without `mut`, or with another element
+reaches the caller as itself), even when the port raises (then that `BufferError`, not the port's
+error, reaches the caller, as for a bytearray). Without `mut`, or with another element
 type, refresh refuses. Assigning a value its typecode cannot hold raises `OverflowError` in the
-original (`array('i')[0] = 2**31`); E wraps in Mojo: the port checks and raises it. An array result,
-one with a default, a method's, and one inside another value stay `PythonObject`; `u` and `w`
-(characters) are not taken. record refuses a function that returns its array argument.
+original (`array('i')[0] = 2**31`); E wraps in Mojo: the port checks and raises it (analyze says
+so). An array result stays `PythonObject`. Refused, each with the reason: a method or constructor
+taking an array (the whole class: record cannot learn its typecode yet), an array inside another
+parameter (`list[array]`, `array | None`), an array default (not a literal), `u` and `w` arrays
+(characters), and a function returning its array argument.
 
 A list of lists cannot be `mut`: writing it
 back would put new inner lists in the caller's list, where the original changes the caller's own;

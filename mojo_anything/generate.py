@@ -515,7 +515,25 @@ def params_of(fn, placeholders: frozenset[str] = frozenset()) -> list[Param]:
 
 
 def _holds_array(shape: Any) -> bool:
-    return shape == "array" or (isinstance(shape, tuple) and shape[0] != "array" and any(_holds_array(s) for s in shape[1:] if isinstance(s, (str, tuple))))
+    """Whether an array.array is anywhere in `shape`."""
+    if shape == "array":
+        return True
+    if not isinstance(shape, tuple):
+        return False
+    kind = shape[0]
+    if kind == "array":
+        return True
+    if kind in ("union", "tuple"):
+        return any(_holds_array(s) for s in shape[1])
+    if kind == "dict":
+        return _holds_array(shape[1]) or _holds_array(shape[2])
+    if kind in ("list", "set", "frozenset", "list-as-tuple"):
+        return _holds_array(shape[1])
+    return False
+
+
+def method_array_reason(name: str) -> str:
+    return f"a method takes an array.array ({name}): not supported yet (a function's parameter is)"
 
 
 def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[str, str]:

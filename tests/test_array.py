@@ -115,7 +115,8 @@ def test_describe_marks_an_array_parameter_and_record_refuses_returning_it(tmp_p
     module = load(unit, "arrs_describe")
     assert describe.describe(module.same, module)["params"][0] == {"name": "xs", "kind": "positional", "mojo": "PythonObject", "default": None, "array": True}
     assert "array" not in describe.describe(module.opt, module)["params"][0]
-    assert "array" not in describe.describe(module.C().m, module, method=True)["params"][0]
+    with pytest.raises(generate.Unrecordable, match="a method takes an array.array"):
+        describe.describe(module.C().m, module, method=True)
     inputs = tmp_path / "in.jsonl"
     inputs.write_text(json.dumps({"fn": "same", "args": [{"$array": ["i", [1]]}], "kwargs": {}}) + "\n")
     with pytest.raises(record.RecordFailed, match="returned its array argument itself"):
@@ -223,6 +224,11 @@ def test_an_array_is_copied_in_and_written_back_into_the_callers(tmp_path):
         port.scale(array.array("d", [1.0]), 2)
     with pytest.raises(TypeError, match="not an array.array"):
         port.scale([1, 2], 2)
+    # Called without the shim, the bindings check the array themselves before copying.
+    small = array.array("b", [1])
+    with pytest.raises(Exception, match="an array.array of Int64 items expected"):
+        port._mojo_anything_ext.scale(small, 2)
+    assert small == array.array("b", [1])
     # Without `mut`, or an element type no typecode has, refresh refuses with what it takes.
     (out / "port.mojo").write_text(ARRAY_PORT.replace("def total(mut xs", "def total(xs"))
     with pytest.raises(BridgeFailed, match=r"an array.array parameter is `mut List\[UInt8\]`"):
@@ -257,3 +263,43 @@ def test_record_diff_and_fuzz_check_a_port_taking_arrays(tmp_path):
     assert "scale: outcome: OverflowError expected" in run.stdout, run.stdout + run.stderr
     found = [line for line in run.stdout.splitlines() if line.split(":")[0] in ("total", "grow", "halve_until_three", "pair")]
     assert all(line.endswith("port refused (PortCannotTake)") for line in found), run.stdout  # ints beyond 64 bits only
+
+
+def test_what_cannot_take_an_array_says_why(tmp_path):
+    from mojo_anything import analyze
+
+    unit = tmp_path / "acc.py"
+    unit.write_text("from array import array\n\n\ndef kw(n: int, *, xs: array) -> int:\n    return n\n\n\n"
+                    "def maybe(xs: array | None) -> int:\n    return 0\n\n\n"
+                    "class Acc:\n    def __init__(self):\n        self.n: int = 0\n\n    def add(self, xs: array) -> int:\n        return self.n\n")
+    from mojo_anything import capabilities
+
+    matrix = capabilities.load("1.3.0")
+    text = json.dumps(analyze.analyze_unit(str(unit), None, matrix=matrix), default=str)
+    assert "a method takes an array.array (xs): not supported yet" in text and "array-items" in text
+    report = analyze.analyze_unit(str(unit), None, matrix=matrix)
+    found = report["findings"] if isinstance(report, dict) and "findings" in report else []
+    assert not [f for f in found if "kw" in (f.get("functions") or []) and "no Mojo form" in f["why"]]  # it has one now
+    for line, why in [({"fn": "kw", "args": [1], "kwargs": {"xs": {"$array": ["i", [1.5]]}}}, "line 1: malformed value"),
+                      ({"fn": "kw", "args": [1], "kwargs": {"xs": {"$array": ["u", []]}}}, r"line 1: \$array needs \[numeric typecode")]:
+        inputs = tmp_path / "in.jsonl"
+        inputs.write_text(json.dumps(line) + "\n")
+        with pytest.raises(record.RecordFailed, match=why):
+            record.record(str(unit), tmp_path / "rec", inputs=inputs, count=5, functions=["kw"])
+    inputs.write_text(json.dumps({"fn": "kw", "args": [1], "kwargs": {"xs": {"$array": ["h", [1]]}}}) + "\n")
+    rep = record.record(str(unit), tmp_path / "rec2", inputs=inputs, count=5, require_named=False)
+    assert "array.array inside the parameter xs" in rep.skipped["maybe"]
+    assert rep.skipped["Acc"] == "a method takes an array.array (xs): not supported yet (a function's parameter is)"
+
+
+def test_gate_nudges_an_array_within_its_typecode():
+    import random
+
+    from mojo_anything import gate
+
+    rng = random.Random(0)
+    for typecode, items in (("B", [255, 0, 7]), ("b", [-128, 127]), ("d", [1.5])):
+        for _ in range(20):
+            changed, value = gate.nudge(array.array(typecode, items), rng)
+            assert changed and type(value) is array.array and value.typecode == typecode and value != array.array(typecode, items)
+    assert gate.nudge(array.array("i"), rng) == (False, array.array("i"))

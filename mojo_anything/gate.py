@@ -40,6 +40,7 @@ from __future__ import annotations
 from mojo_anything import command
 
 import argparse
+import array
 import copy
 import hashlib
 import json
@@ -505,6 +506,19 @@ def nudge(value: Any, rng: random.Random) -> tuple[bool, Any]:
         return True, value + rng.choice((-1, 1))
     if isinstance(value, float):
         return True, (value + rng.choice((-0.5, 0.5))) if value == value and abs(value) != float("inf") else 1.5
+    if isinstance(value, array.array):  # an item changed within its typecode's range, or one dropped
+        if not value:
+            return False, value
+        if rng.random() < 0.4:
+            return True, value[:-1]
+        i, out = rng.randrange(len(value)), array.array(value.typecode, value)
+        for candidate in (value[i] + 1, value[i] - 1, 0):
+            try:
+                out[i] = candidate
+            except OverflowError:
+                continue
+            return out != value, out
+        return False, value
     if isinstance(value, (str, bytes)):
         extra = rng.choice(("a", "Z", " ", "é", "0")) if isinstance(value, str) else bytes([rng.randrange(256)])
         return True, (value[:-1] if value and rng.random() < 0.4 else value + extra)

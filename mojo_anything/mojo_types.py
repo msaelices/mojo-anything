@@ -75,8 +75,8 @@ def to_mojo(t: MojoType, expr: str) -> str:
         return f"{t.name}(py={expr})"
     if t.name == "ByteArray":
         return f"_to_Bytes({expr})"
-    if t.name == "Array":
-        return f"_to_Array[DType.{t.args[0].name.lower()}]({expr})"
+    if t.name == "Array":  # the bindings name their runtime module in `_MOJO_ANYTHING_RUNTIME`
+        return f'_to_Array[DType.{t.args[0].name.lower()}]({expr}, "{t.args[0].name}", _MOJO_ANYTHING_RUNTIME)'
     return f"_to_{t.ident}({expr})"
 
 
@@ -103,7 +103,7 @@ def write_back(t: MojoType, py: str, expr: str, runtime: str) -> str:
     if t.name == "ByteArray":
         return f'_into_ByteArray({py}, {expr}, "{runtime}")'
     if t.name == "Array":
-        return f'_into_Array[DType.{t.args[0].name.lower()}]({py}, {expr}, "{runtime}")'
+        return f'_into_Array[DType.{t.args[0].name.lower()}]({py}, {expr}, "{t.args[0].name}", "{runtime}")'
     # A built-in slice: Python.evaluate would compile and run Python code on every call.
     return f'{py}.__setitem__(Python.import_module("builtins").slice(Python.none()), value={to_python(t, expr)})'
 
@@ -174,26 +174,37 @@ def _from_Bytes(values: List[UInt8]) raises -> PythonObject:
 # the array and move its buffer meanwhile); back, in place when its length is unchanged, else by
 # Python (`frombytes` into a new array of its typecode, then a slice assignment, through the port's
 # runtime's `python_call`: a BufferError the caller's memoryview causes reaches the caller as itself).
-ARRAY_HELPERS = """def _to_Array[dt: DType](obj: PythonObject) raises -> List[Scalar[dt]]:
+ARRAY_HELPERS = """def _check_Array(obj: PythonObject, element: StaticString, runtime: StaticString) raises:
+    # Here as well as in the shim's `check`: the copies below rely on it, and the extension can be
+    # called without the shim. An exact array.array whose items are `element`.
+    if not (obj.__class__ is Python.import_module("array").array) or String(Python.import_module(runtime).array_element(obj.typecode)) != element:
+        raise Error(String("TypeError: an array.array of ", element, " items expected"))
+
+
+def _to_Array[dt: DType](obj: PythonObject, element: StaticString, runtime: StaticString) raises -> List[Scalar[dt]]:
+    _check_Array(obj, element, runtime)
     var n = Int(py=obj.__len__())
     var out = List[Scalar[dt]](length=n, fill=0)
     if n == 0:
         return out^
     var source = obj.buffer_info()[0].unsafe_get_as_pointer[dt]()
-    # SAFETY: `source` is the array's own buffer of `n` items of `dt` (bridge checked its typecode);
-    # `obj` is borrowed, so it outlives the copy.
+    # SAFETY: `source` is the array's own buffer of `n` items of `dt` (`_check_Array`); `obj` is
+    # borrowed, so it outlives the copy.
     unsafe_memcpy(dest=out.unsafe_ptr(), src=source, count=n)
     return out^
 
 
-def _into_Array[dt: DType](obj: PythonObject, values: List[Scalar[dt]], runtime: StaticString) raises:
+def _into_Array[dt: DType](obj: PythonObject, values: List[Scalar[dt]], element: StaticString, runtime: StaticString) raises:
+    _check_Array(obj, element, runtime)
     var n = len(values)
     if Int(py=obj.__len__()) != n:
         var fresh = Python.import_module("array").array(obj.typecode)
         if n > 0:
-            # `values` is borrowed: its buffer outlives the copy.
+            # `values` is borrowed: its buffer outlives the copy. A ctypes array over it, not
+            # `string_at`, whose size is a C int (beyond 2 GiB it fails or wraps).
+            var ctypes = Python.import_module("ctypes")
             var address = PythonObject(Int(values.unsafe_ptr()))
-            fresh.frombytes(Python.import_module("ctypes").string_at(address, n * size_of[Scalar[dt]]()))
+            fresh.frombytes((ctypes.c_char * (n * size_of[Scalar[dt]]())).from_address(address))
         var slice = Python.import_module("builtins").slice(Python.none())
         _ = Python.import_module(runtime).python_call(Python.import_module("operator").setitem, obj, slice, fresh)
         return

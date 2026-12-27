@@ -252,6 +252,14 @@ def plan(cls: type, count: int, seed: int) -> dict:
     by a constructor call of the plan."""
     rng = random.Random(seed)
     unbound = object.__new__(cls)
+    for name in ["__init__", *methods_of(cls)] if "__init__" in vars(cls) else methods_of(cls):
+        try:
+            params = generate.params_of(getattr(unbound, name), frozenset(n for _, n, _ in _instance_params(cls, name)))
+        except generate.Unrecordable:  # refused below, with its own reason
+            continue
+        for p in params:
+            if generate._holds_array(p.shape):
+                raise generate.Unrecordable(generate.method_array_reason(p.name))
     ctor = generate.calls_for(unbound.__init__, max(count, 1), seed) if "__init__" in vars(cls) else [([], {})] * max(count, 1)
     methods = methods_of(cls)
     instance_params = {m: _instance_params(cls, m) for m in methods}
@@ -504,7 +512,7 @@ def shared_rows(result, copied: list = ()) -> str | None:
     (`PythonObject`) may be returned, whole or inside another value: the port shares it too. The
     value a recording keeps cannot tell; the caller who changes it later can."""
     if type(result) in (list, bytearray, array.array) and any(result is v for v in copied):
-        return (f"returned its {type(result).__name__} argument itself: the port gets a copy of it (List) and returns that, so a caller who "
+        return (f"returned its {type(result).__name__} argument itself: the port gets a copy of it (a List; an array.array too, once declared one) and returns that, so a caller who "
                 "changes one would not see it in the other")
     inside = [i for i, depth in _lists_in(result, [], dicts=True) if depth > 0]
     if len(inside) != len(set(inside)):  # not a bytearray: one inside a result is never converted
