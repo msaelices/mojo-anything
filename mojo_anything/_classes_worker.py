@@ -10,6 +10,7 @@ rebuilt from the recorded state (`rerun`): it must do the same, so the fields ar
 
 from __future__ import annotations
 
+import array
 import contextlib
 import inspect
 import io
@@ -453,8 +454,8 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
 def _lists_in(value, out: list, depth: int = 0, dicts: bool = False, bytearrays: bool = False) -> list:
     """(id, depth) of every list inside `value`, `value` itself at depth 0, tuples entered too,
     with `dicts` a dict's values (a result: a port builds the dict from its own lists), and with
-    `bytearrays` every bytearray too."""
-    if type(value) is list or bytearrays and type(value) is bytearray:
+    `bytearrays` every bytearray and array.array too."""
+    if type(value) is list or bytearrays and type(value) in (bytearray, array.array):
         out.append((id(value), depth))
     if depth < 64:
         if isinstance(value, (list, tuple)):
@@ -483,7 +484,8 @@ def copied_args(fn, args: list, kwargs: dict) -> list:
         classes = {v: n for n, v in vars(module).items() if inspect.isclass(v) and v.__module__ == module.__name__}
         try:
             params = describe.describe(func, module, classes, method=func is not fn)["params"]
-            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[")}
+            # An array.array is a `mut List[E]` once the port declares it so: taken as a copy too.
+            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[") or p.get("array")}
         except generate.Unrecordable:  # bridge does not bridge it either: there is no port of it
             _CONVERTED[func] = set()
     if not _CONVERTED[func]:
@@ -501,16 +503,16 @@ def shared_rows(result, copied: list = ()) -> str | None:
     a row of one, so it returns a copy too. An argument the port gets as the caller's own object
     (`PythonObject`) may be returned, whole or inside another value: the port shares it too. The
     value a recording keeps cannot tell; the caller who changes it later can."""
-    if type(result) in (list, bytearray) and any(result is v for v in copied):
+    if type(result) in (list, bytearray, array.array) and any(result is v for v in copied):
         return (f"returned its {type(result).__name__} argument itself: the port gets a copy of it (List) and returns that, so a caller who "
                 "changes one would not see it in the other")
     inside = [i for i, depth in _lists_in(result, [], dicts=True) if depth > 0]
     if len(inside) != len(set(inside)):  # not a bytearray: one inside a result is never converted
         return "returned the same list twice inside its result: the port would return two lists"
     rows = {i for v in copied for i, depth in _lists_in(v, []) if depth > 0}
-    top = {id(v) for v in copied if type(v) in (list, bytearray)}
+    top = {id(v) for v in copied if type(v) in (list, bytearray, array.array)}
     if {i for i, depth in _lists_in(result, [], dicts=True, bytearrays=True) if depth > 0} & top:
-        return "returned one of its list or bytearray arguments inside its result: the port would return a copy"
+        return "returned one of its list, bytearray or array arguments inside its result: the port would return a copy"
     if set(inside) & rows or (type(result) is list and id(result) in rows):
         return "returned a list that is also inside an argument: the port would return a copy"
     return None

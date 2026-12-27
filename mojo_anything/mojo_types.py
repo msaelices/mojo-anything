@@ -2,7 +2,8 @@
 
 A type is written as in Mojo: `Int`, `Float64`, `Bool`, `String`, `PythonObject`, `NoneType`
 (returns only), `List[UInt8]` for a `bytes` (copied in one go, both ways) and `mut List[UInt8]` for a
-`bytearray` (copied in, and written back into the caller's in one go), `List[T]` and
+`bytearray` (copied in, and written back into the caller's in one go), `mut List[E]` for an
+`array.array` parameter (E its typecode's element type; copied in and written back the same way), `List[T]` and
 `Optional[T]` with `T` one of the first four, `List[List[T]]` and `List[List[List[T]]]` of those,
 and `Tuple[T, ...]` with `T` one of the first four or `PythonObject` (a result that is sometimes the
 caller's own value, an int or a float, comes back as it was).
@@ -23,6 +24,7 @@ from mojo_anything.port_runtime import (  # noqa: E402,F401 - re-exported
     INT_MIN,
     SCALARS,
     SUPPORTED,
+    ARRAY_ELEMENTS,
     MojoType,
     UnsupportedType,
     fits,
@@ -73,6 +75,8 @@ def to_mojo(t: MojoType, expr: str) -> str:
         return f"{t.name}(py={expr})"
     if t.name == "ByteArray":
         return f"_to_Bytes({expr})"
+    if t.name == "Array":
+        return f"_to_Array[DType.{t.args[0].name.lower()}]({expr})"
     return f"_to_{t.ident}({expr})"
 
 
@@ -88,6 +92,8 @@ def to_python(t: MojoType, expr: str) -> str:
         return "Python.tuple(" + ", ".join(to_python(a, f"{expr}[{i}]") for i, a in enumerate(t.args)) + ")"
     if t.name == "ByteArray":  # a new bytes (the bindings write back with `write_back`)
         return f"_from_Bytes({expr})"
+    if t.name == "Array":  # never a result: an array.array parameter only, written back with `write_back`
+        raise ValueError("an array.array is written back, never converted to a new Python value")
     return f"_from_{t.ident}({expr})"
 
 
@@ -96,6 +102,8 @@ def write_back(t: MojoType, py: str, expr: str, runtime: str) -> str:
     the caller's object `py`, in place. `runtime`: the port's runtime module (`python_call`)."""
     if t.name == "ByteArray":
         return f'_into_ByteArray({py}, {expr}, "{runtime}")'
+    if t.name == "Array":
+        return f'_into_Array[DType.{t.args[0].name.lower()}]({py}, {expr}, "{runtime}")'
     # A built-in slice: Python.evaluate would compile and run Python code on every call.
     return f'{py}.__setitem__(Python.import_module("builtins").slice(Python.none()), value={to_python(t, expr)})'
 
@@ -161,6 +169,42 @@ def _from_Bytes(values: List[UInt8]) raises -> PythonObject:
 """
 
 
+# An array.array crosses as a bytes does, in one copy each way: in, from the address its
+# `buffer_info()` gives (no Python code runs between that call and the copy, so nothing can resize
+# the array and move its buffer meanwhile); back, in place when its length is unchanged, else by
+# Python (`frombytes` into a new array of its typecode, then a slice assignment, through the port's
+# runtime's `python_call`: a BufferError the caller's memoryview causes reaches the caller as itself).
+ARRAY_HELPERS = """def _to_Array[dt: DType](obj: PythonObject) raises -> List[Scalar[dt]]:
+    var n = Int(py=obj.__len__())
+    var out = List[Scalar[dt]](length=n, fill=0)
+    if n == 0:
+        return out^
+    var source = obj.buffer_info()[0].unsafe_get_as_pointer[dt]()
+    # SAFETY: `source` is the array's own buffer of `n` items of `dt` (bridge checked its typecode);
+    # `obj` is borrowed, so it outlives the copy.
+    unsafe_memcpy(dest=out.unsafe_ptr(), src=source, count=n)
+    return out^
+
+
+def _into_Array[dt: DType](obj: PythonObject, values: List[Scalar[dt]], runtime: StaticString) raises:
+    var n = len(values)
+    if Int(py=obj.__len__()) != n:
+        var fresh = Python.import_module("array").array(obj.typecode)
+        if n > 0:
+            # `values` is borrowed: its buffer outlives the copy.
+            var address = PythonObject(Int(values.unsafe_ptr()))
+            fresh.frombytes(Python.import_module("ctypes").string_at(address, n * size_of[Scalar[dt]]()))
+        var slice = Python.import_module("builtins").slice(Python.none())
+        _ = Python.import_module(runtime).python_call(Python.import_module("operator").setitem, obj, slice, fresh)
+        return
+    if n == 0:
+        return
+    var dest = obj.buffer_info()[0].unsafe_get_as_pointer[dt]()
+    # SAFETY: `dest` is the array's own buffer of `n` items of `dt`, borrowed for the copy.
+    unsafe_memcpy(dest=dest, src=values.unsafe_ptr(), count=n)
+"""
+
+
 def needs_helper(t: MojoType) -> bool:
     """Whether converting `t` takes a helper function (`helpers`)."""
     return bool(t.args) or t.name in ("Bytes", "ByteArray")
@@ -183,8 +227,10 @@ def helpers(types: set[MojoType]) -> str:
     every = every_type(types)
     if any(t.name in ("Bytes", "ByteArray") for t in every):
         out.append(BYTES_HELPERS)  # once: a bytes and a bytearray share them
+    if any(t.name == "Array" for t in every):
+        out.append(ARRAY_HELPERS)  # once: generic over the element type
     for t in sorted(every, key=str):
-        if t.name in ("Bytes", "ByteArray"):
+        if t.name in ("Bytes", "ByteArray", "Array"):
             continue
         if t.name == "List":
             item = t.args[0]

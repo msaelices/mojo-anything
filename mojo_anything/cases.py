@@ -8,6 +8,7 @@ See docs/cases-schema.md.
 
 from __future__ import annotations
 
+import array
 import hashlib
 import json
 import math
@@ -19,6 +20,8 @@ from typing import Any
 
 SCHEMA = "mojo-anything/recording@1"  # functions only: what every recording without a class is
 SCHEMA_CLASSES = "mojo-anything/recording@2"  # with ported classes: `unit.classes`, `self`, `self_after`
+# array.array typecodes a recording holds: the numeric ones (`u` and `w` are characters).
+ARRAY_TYPECODES = "bBhHiIlLqQfd"
 SCHEMA_C = "mojo-anything/recording-c@1"  # a C unit (#19): `unit.functions`, `errno` on each returned call
 SCHEMAS = (SCHEMA, SCHEMA_CLASSES, SCHEMA_C)
 CASES_FILE = "cases.jsonl"
@@ -130,6 +133,10 @@ def encode_value(value: Any) -> Any:
         return {"$bytes": value.hex()}
     if isinstance(value, bytearray):
         return {"$bytearray": bytes(value).hex()}
+    if isinstance(value, array.array):
+        if value.typecode not in ARRAY_TYPECODES:
+            raise UnencodableValue(f"cannot record an array of typecode {value.typecode!r} (only the numeric ones: {ARRAY_TYPECODES})")
+        return {"$array": [value.typecode, [encode_value(v) for v in value]]}
     if isinstance(value, list):
         return [encode_value(v) for v in value]
     if isinstance(value, tuple):
@@ -202,6 +209,11 @@ def _decode_marker(key: str, inner: Any) -> Any:
         return bytes.fromhex(_expect(inner, str, key))
     if key == "$bytearray":
         return bytearray.fromhex(_expect(inner, str, key))
+    if key == "$array":
+        pair = _expect(inner, list, key)
+        if len(pair) != 2 or pair[0] not in ARRAY_TYPECODES or type(pair[1]) is not list:
+            raise RecordingError(f"$array needs [numeric typecode, [items]], got {_short(inner)}")
+        return array.array(pair[0], [_decode(v) for v in pair[1]])
     if key == "$tuple":
         return tuple(_decode(v) for v in _expect(inner, list, key))
     if key == "$set":
