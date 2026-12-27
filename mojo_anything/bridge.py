@@ -35,6 +35,7 @@ import json
 import keyword
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -898,6 +899,58 @@ def built_from_source(entries: list[dict]) -> dict:
     return {e["name"]: {"repo": e["repo"], "commit": e["commit"], "license": e["license"]} for e in entries}
 
 
+def unique_module(ext: str) -> str:
+    """The name port.mojo is compiled under: Mojo names a type by its module (`port.Box`), and
+    Python bindings register one type per name in a process, so two ports' `Box` would abort the
+    second import (#129). Named after the port's module, each port's types are its own."""
+    return f"{ext}_port"
+
+
+def _rename_port_imports(code: str, unique: str) -> str:
+    """`import port` as `import <unique> as port`, `import port as p` as `import <unique> as p`,
+    `from port import` as `from <unique> import`. The statements are found in the code with its
+    strings and comments blanked (same positions), so text in a string is never rewritten."""
+    blank = _code_only(code)
+    edits: list[tuple[int, int, str]] = []
+    for m in re.finditer(r"(?:^|;)[ \t]*from[ \t]+(port)(?=[ \t]+import\b)", blank, re.M):
+        edits.append((m.start(1), m.end(1), unique))
+    for m in re.finditer(r"(?:^|;)[ \t]*import\b([^;\n]*)", blank, re.M):
+        pos = m.start(1)
+        for part in m.group(1).split(","):
+            p = re.fullmatch(r"(\s*)port(\s+as\s+\w+)?(\s*)", part)
+            if p:
+                start = pos + len(p.group(1))
+                edits.append((start, start + 4, unique if p.group(2) else f"{unique} as port"))
+            pos += len(part) + 1
+    for start, end, text in sorted(edits, reverse=True):
+        code = code[:start] + text + code[end:]
+    return code
+
+
+def compile_copy(out: Path, dest: Path, ext: str) -> Path:
+    """A copy of the port folder to compile, with port.mojo under its unique name and the imports
+    of it renamed, in its own files and in the bindings (tests are not compiled into the
+    extension). Messages from that build name the copy: `from_copy` reads them back."""
+    out, dest = Path(out), Path(dest)
+    shutil.copytree(out, dest, ignore=shutil.ignore_patterns("__mojocache__", "__pycache__", LOCK_FILE, "*.so"))
+    unique = unique_module(ext)
+    if (dest / f"{unique}.mojo").exists():
+        raise BridgeFailed(f"{unique}.mojo is the name bridge compiles {PORT_FILE} under: rename that file")
+    (dest / PORT_FILE).rename(dest / f"{unique}.mojo")
+    for path in dest.rglob("*.mojo"):
+        if not path.name.startswith("test_"):
+            path.write_text(_rename_port_imports(path.read_text("utf-8"), unique), "utf-8")
+    return dest
+
+
+def from_copy(text: str, copy: Path, out: Path | str, ext: str) -> str:
+    """A message of a build of `compile_copy`'s copy, naming the port folder's files and `port`."""
+    text = text.replace(str(copy) + "/", f"{out}/" if str(out) else "")
+    unique = re.escape(unique_module(ext))
+    text = re.sub(rf"(?<![\w.]){unique}\.mojo\b", PORT_FILE, text)
+    return re.sub(rf"(?<![\w.]){unique}(?!\w)", "port", text)
+
+
 def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT, cache_dir: Path | None = None) -> dict:
     """Refresh, then compile the extension. Returns build.json's content."""
     out = Path(out)
@@ -915,9 +968,16 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT, cach
         packages = imported_sources(out, generated, _compiler_of(mojo))
         try:
             # Only the packages the port imports, and what they need: an unlisted one fails.
+            # The copy stays, at a fixed place bridge does not hash or scan: a crash in the
+            # extension names its files (`_mojo_<module>_port.mojo` is port.mojo).
+            scratch = out.resolve() / "__mojocache__" / "build"
+            shutil.rmtree(scratch, ignore_errors=True)
+            scratch.mkdir(parents=True)
             with source_includes(packages, mojo=mojo, cache_dir=cache_dir) as include:
-                run = subprocess.run([mojo, "build", *FP_MODE, *include, str(out / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(so)],
-                                     capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
+                copy = compile_copy(out, scratch / "port", ext)
+                run = subprocess.run([mojo, "build", *FP_MODE, *include, str(copy / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(so.resolve())],
+                                     capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd=scratch)
+                run.stdout, run.stderr = from_copy(run.stdout, copy, out, ext), from_copy(run.stderr, copy, out, ext)
             version = subprocess.run([mojo, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60).stdout.strip()
         except subprocess.TimeoutExpired:
             raise BridgeFailed(f"mojo build took longer than {timeout}s") from None
