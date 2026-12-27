@@ -907,17 +907,25 @@ def unique_module(ext: str) -> str:
 
 
 def _rename_port_imports(code: str, unique: str) -> str:
-    def one(m: re.Match) -> str:
-        indent, rest = m.group(1), m.group(2)
+    """`import port` as `import <unique> as port`, `import port as p` as `import <unique> as p`,
+    `from port import` as `from <unique> import`; each statement of a line (`;`), a comment kept."""
+    def statement(text: str) -> str:
+        if re.match(r"\s*from\s+port\s+import\b", text):
+            return re.sub(r"(\s*from\s+)port", lambda m: m.group(1) + unique, text, count=1)
+        m = re.match(r"(\s*import\b)(.*)$", text, re.S)
+        if not m:
+            return text
         parts = []
-        for part in rest.split(","):
-            words = part.split()
-            if words[:1] == ["port"]:
-                part = f" {unique} as port" if len(words) == 1 else f" {unique} " + " ".join(words[1:])
-            parts.append(part)
-        return indent + "import" + ",".join(parts).rstrip()
-    code = re.sub(r"^(\s*)from\s+port\s+import\b", lambda m: f"{m.group(1)}from {unique} import", code, flags=re.M)
-    return re.sub(r"^(\s*)import\b([^\n]*)$", one, code, flags=re.M)
+        for part in m.group(2).split(","):
+            p = re.fullmatch(r"(\s*)port(\s+as\s+\w+)?(\s*)", part)
+            parts.append(part if p is None else f"{p.group(1)}{unique}{p.group(2) or ' as port'}{p.group(3)}")
+        return m.group(1) + ",".join(parts)
+
+    lines = []
+    for line in code.split("\n"):
+        body, hash_, comment = line.partition("#")
+        lines.append(";".join(statement(t) for t in body.split(";")) + hash_ + comment)
+    return "\n".join(lines)
 
 
 def compile_copy(out: Path, dest: Path, ext: str) -> Path:
@@ -937,9 +945,11 @@ def compile_copy(out: Path, dest: Path, ext: str) -> Path:
 
 
 def from_copy(text: str, copy: Path, out: Path | str, ext: str) -> str:
-    """A message of a build of `compile_copy`'s copy, naming the port folder's files."""
+    """A message of a build of `compile_copy`'s copy, naming the port folder's files and `port`."""
     text = text.replace(str(copy) + "/", f"{out}/" if str(out) else "")
-    return re.sub(rf"(?<![\w.]){re.escape(unique_module(ext))}\.mojo\b", PORT_FILE, text)
+    unique = re.escape(unique_module(ext))
+    text = re.sub(rf"(?<![\w.]){unique}\.mojo\b", PORT_FILE, text)
+    return re.sub(rf"(?<![\w.]){unique}(?!\w)", "port", text)
 
 
 def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT, cache_dir: Path | None = None) -> dict:
@@ -959,9 +969,13 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT, cach
         packages = imported_sources(out, generated, _compiler_of(mojo))
         try:
             # Only the packages the port imports, and what they need: an unlisted one fails.
-            with source_includes(packages, mojo=mojo, cache_dir=cache_dir) as include, \
-                    tempfile.TemporaryDirectory(prefix="mojo-anything-build-") as scratch:
-                copy = compile_copy(out, Path(scratch) / "port", ext)
+            # The copy stays, at a fixed place bridge does not hash or scan: a crash in the
+            # extension names its files (`_mojo_<module>_port.mojo` is port.mojo).
+            scratch = out.resolve() / "__mojocache__" / "build"
+            shutil.rmtree(scratch, ignore_errors=True)
+            scratch.mkdir(parents=True)
+            with source_includes(packages, mojo=mojo, cache_dir=cache_dir) as include:
+                copy = compile_copy(out, scratch / "port", ext)
                 run = subprocess.run([mojo, "build", *FP_MODE, *include, str(copy / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(so.resolve())],
                                      capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd=scratch)
                 run.stdout, run.stderr = from_copy(run.stdout, copy, out, ext), from_copy(run.stderr, copy, out, ext)

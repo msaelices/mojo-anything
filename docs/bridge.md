@@ -38,8 +38,11 @@ imports (`import port`, `from port import ...`, in the bindings and the port's o
 not compiled into the extension) name it so. Mojo names a type by its module, and Python's
 bindings register one type per name in a process: compiled as `port`, two ports that both define
 a class `Box` could not be imported together (the second aborts the process, #129). The
-compiler's messages are read back to name `port.mojo` in the port folder. Do not name a file of
-the port `_mojo_<module>_port.mojo`.
+compiler's messages are read back to name `port.mojo` in the port folder and `port`. The copy is
+kept in `__mojocache__/build/` (neither hashed nor scanned): a crash in the extension at run time
+names its files, where `_mojo_<module>_port.mojo` is `port.mojo`, and a type error from the
+bindings names `_mojo_<module>_port.Box` for the port's `Box`. Do not name a file of the port
+`_mojo_<module>_port.mojo`.
 
 ## Trusting a built folder
 
@@ -243,7 +246,8 @@ runtime's own name, so the port's Mojo code importing that name for `python_call
 module. Each port carries its own copy, named after its module, so ports of different modules,
 built by different versions of mojo-anything, run side by side. Two folders of the same module
 loaded in one process share the runtime loaded first when the copies are the same, and the
-second is refused (`ImportError`) when they differ.
+second is refused (`ImportError`) when they differ. Their extensions cannot both be loaded when
+the port has a class: its Mojo type has one name in both (the second aborts the process).
 
 `bridge check` refuses a runtime that differs from the one its version writes, as it refuses an
 edited shim; `bridge build` after updating mojo-anything writes the new one. gate's

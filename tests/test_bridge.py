@@ -1331,7 +1331,7 @@ def test_every_committed_port_is_what_bridge_generates(port):
 _BOX = "class Box:\n    def __init__(self, n: int):\n        self.n = n\n\n    def get(self) -> int:\n        return self.n\n"
 
 
-def test_two_ports_with_a_class_of_the_same_name_load_in_one_process(tmp_path):
+def test_two_ports_with_a_class_of_the_same_name_load_in_one_process(tmp_path, monkeypatch):
     """Each port's port.mojo is compiled under its own module name (#129): two `Box` types are
     two Mojo types, not one registered twice (which aborts the process)."""
     for unit in ("boxone", "boxtwo"):
@@ -1344,16 +1344,32 @@ def test_two_ports_with_a_class_of_the_same_name_load_in_one_process(tmp_path):
     code = "import sys; sys.path[:0] = sys.argv[1:]\nimport boxone_port, boxtwo_port\nprint(boxone_port.Box(3).get() + boxtwo_port.Box(4).get())"
     run = subprocess.run([sys.executable, "-c", code, str(tmp_path / "boxone"), str(tmp_path / "boxtwo")], capture_output=True, text=True, timeout=120)
     assert run.stdout.strip() == "7", run.stdout + run.stderr
+    # Built again from a relative path, the extension is the same (the copy compiled is at a fixed place).
+    before = (tmp_path / "boxone" / "build.json").read_text()
+    monkeypatch.chdir(tmp_path)
+    bridge.build(Path("boxone"))
+    assert json.loads((tmp_path / "boxone" / "build.json").read_text())["extension_sha256"] == json.loads(before)["extension_sha256"]
+    assert (tmp_path / "boxone" / "__mojocache__" / "build" / "port" / "_mojo_boxone_port.mojo").is_file() and bridge.check(Path("boxone")) is None
 
 
 def test_the_imports_of_port_are_renamed_and_messages_name_port_mojo(tmp_path):
-    code = "import port\nfrom port import Box, f\n    import port as p\nimport std.math, port\nimport portable\nfrom portx import y\n"
+    code = ("import port\nfrom port import Box, f\n    import port as p\nimport std.math, port\nimport portable\nfrom portx import y\n"
+            "import port  # the port\nimport port; import std.math\nfrom port import (\n    a,\n)\n")
     assert bridge._rename_port_imports(code, "U") == (
-        "import U as port\nfrom U import Box, f\n    import U as p\nimport std.math, U as port\nimport portable\nfrom portx import y\n")
+        "import U as port\nfrom U import Box, f\n    import U as p\nimport std.math, U as port\nimport portable\nfrom portx import y\n"
+        "import U as port  # the port\nimport U as port; import std.math\nfrom U import (\n    a,\n)\n")
     (tmp_path / "boxbad.py").write_text(_BOX)
     out = tmp_path / "boxbad"
     bridge.new(str(tmp_path / "boxbad.py"), out)
     (out / "port.mojo").write_text((out / "port.mojo").read_text() + "\noops\n")
     with pytest.raises(bridge.BridgeFailed) as failed:
         bridge.build(out)
-    assert f"{out}/port.mojo:" in str(failed.value) and "_port.mojo" not in str(failed.value) and "mojo-anything-build-" not in str(failed.value)
+    assert f"{out}/port.mojo:" in str(failed.value) and "_mojo_boxbad_port" not in str(failed.value) and "__mojocache__" not in str(failed.value)
+    # gate's own build reads its warnings back the same way.
+    from mojo_anything import gate
+    text = (out / "port.mojo").read_text().replace("\noops\n", "\n")
+    stub = 'raise Error("NotImplementedError: Box.get is not ported yet")'
+    (out / "port.mojo").write_text(text.replace(stub, "var unused = 1\n        " + stub))
+    bridge.build(out)
+    warnings = gate.fresh_build_warnings(out)
+    assert warnings and all(w.startswith("port.mojo:") for w in warnings), warnings
