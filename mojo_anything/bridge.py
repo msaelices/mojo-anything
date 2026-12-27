@@ -35,7 +35,6 @@ import json
 import keyword
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -863,8 +862,9 @@ def imported_sources(out: Path, generated: set[str], compiler: str | None, *, te
 @contextlib.contextmanager
 def source_includes(entries: list[dict], *, mojo: str = "mojo", cache_dir: Path | None = None):
     """The `-I` arguments for the source builds `entries`: each built again, into a scratch
-    folder, from its fetched checkout once git says it is the pinned commit, unchanged (no file
-    built earlier is trusted). Refused, with the command to fetch it, when one is not fetched."""
+    folder, from the pinned commit's blobs in the fetched repository, verified against their
+    hashes (`sources.pinned_copy`; no file built earlier, and no file of the checkout, is
+    trusted). Refused, with the command to fetch it, when one is not fetched."""
     if not entries:
         yield []
         return
