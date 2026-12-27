@@ -49,6 +49,11 @@ def mask(data: bytes) -> bytes:
     return bytes(b ^ 0x5A for b in data)
 
 
+def invert(buf: bytearray) -> None:
+    for i in range(len(buf)):
+        buf[i] = 255 - buf[i]
+
+
 class Words:
     """Words joined by spaces: a field changed in place, a method returning self, equality."""
 

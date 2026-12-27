@@ -93,6 +93,8 @@ def strategy(shape: Any, depth: int = 0):
         return st.booleans()
     if shape == "bytes":
         return st.one_of(st.sampled_from(generate.EDGE_BYTES), st.binary())
+    if shape == "bytearray":
+        return strategy("bytes").map(bytearray)
     if shape == "none":
         return st.none()
     if shape == "unknown":

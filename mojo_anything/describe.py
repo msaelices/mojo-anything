@@ -62,10 +62,12 @@ def mojo_name(name: str) -> str:
     return name + "_" if name in MOJO_RESERVED else name
 
 
-def describe(fn, module, classes: dict[type, str] | None = None) -> dict:
+def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool = False) -> dict:
     """The function's signature and the Mojo types its stub starts with. Raises
     `generate.Unrecordable` with the reason when it cannot be bridged. `classes`: the unit's
-    ported classes and their struct names, for parameters and results that are instances."""
+    ported classes and their struct names, for parameters and results that are instances.
+    `method`: a method's or constructor's, whose bindings write nothing back, so a bytearray
+    parameter stays PythonObject (a function's is a `mut List[UInt8]`)."""
     classes = classes or {}
     generate.check_recordable(fn, module)
     sig = inspect.signature(fn)
@@ -75,13 +77,15 @@ def describe(fn, module, classes: dict[type, str] | None = None) -> dict:
         hints = typing.get_type_hints(fn)
     except Exception:  # noqa: BLE001 - unresolvable hints: treated as missing
         hints = {}
-    params = []
+    params, bytearrays = [], set()
     instances = {name: classes[h] for name, h in hints.items() if h in classes}
     for p, shaped in zip(sig.parameters.values(), generate.params_of(fn, frozenset(instances))):
+        if shaped.shape == "bytearray" and not method and p.name not in instances:
+            bytearrays.add(p.name)
         entry = {
             "name": p.name,
             "kind": {p.POSITIONAL_ONLY: "positional_only", p.KEYWORD_ONLY: "keyword"}.get(p.kind, "positional"),
-            "mojo": instances.get(p.name) or mojo_types.from_shape(shaped.shape),
+            "mojo": instances.get(p.name) or ("List[UInt8]" if p.name in bytearrays else mojo_types.from_shape(shaped.shape)),
             "default": None,
         }
         if p.default is not inspect.Parameter.empty:
@@ -101,7 +105,8 @@ def describe(fn, module, classes: dict[type, str] | None = None) -> dict:
     return {
         "params": params,
         "returns": returns_mojo,
-        "mutates": mutated_params(fn),
+        # And every bytearray: only a `mut List[UInt8]` takes one, changed or not.
+        "mutates": sorted(set(mutated_params(fn)) | bytearrays),
         "doc": doc[0] if doc else "",
         "signature": f"{fn.__name__}{sig}",
     }
@@ -123,7 +128,7 @@ def describe_class(cls, module, classes: dict[type, str]) -> dict:
     types `__init__`'s hints give them (PythonObject where none does: the port must choose)."""
     unbound = object.__new__(cls)
     init = vars(cls).get("__init__")
-    out = {"init": describe(unbound.__init__, module, classes) if init is not None else
+    out = {"init": describe(unbound.__init__, module, classes, method=True) if init is not None else
            {"params": [], "returns": "NoneType", "mutates": [], "doc": "", "signature": f"{cls.__name__}()"},
            "methods": {}, "fields": {}, "returns_self": [], "doc": (cls.__doc__ or "").strip().splitlines()[:1], "constants": {}}
     out["doc"] = out["doc"][0] if out["doc"] else ""
@@ -136,7 +141,7 @@ def describe_class(cls, module, classes: dict[type, str]) -> dict:
                 out["constants"][name] = literal
     for name, member in vars(cls).items():
         if inspect.isfunction(member) and name != "__init__" and (not name.startswith("_") or (name.startswith("__") and name.endswith("__"))):
-            out["methods"][name] = describe(getattr(unbound, name), module, classes)
+            out["methods"][name] = describe(getattr(unbound, name), module, classes, method=True)
             params = out["methods"][name]["params"]
             if name in BINARY_SPECIAL and params and params[0]["name"] == "other" and params[0]["mojo"] == "PythonObject":
                 params[0]["mojo"] = classes[cls]  # recorded with instances; the shim hands back NotImplemented for others

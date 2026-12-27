@@ -168,6 +168,7 @@ SIGNATURES = {
     "safe_div": "safe_div(a: Float64, b: Float64) raises -> Float64",
     "shout": "shout(s: String) raises -> String",
     "mask": "mask(data: List[UInt8]) raises -> List[UInt8]",
+    "invert": "invert(mut buf: List[UInt8]) raises",
 }
 
 
@@ -193,6 +194,9 @@ PORT_ROWS = [
                           "    return a / b * 1.01\n"}),
     Row("mutation-not-performed", ("args_after",), "does not change the caller's list",
         port={"scale": "def scale(xs: List[Float64], k: Float64) raises:\n    pass\n"}),
+    Row("bytearray-one-byte", ("args_after",), "leaves one byte value (0x80) of the caller's bytearray unchanged",
+        port={"invert": f"def {SIGNATURES['invert']}:\n    for i in range(len(buf)):\n        if buf[i] != 0x80:\n"
+                        "            buf[i] = 255 - buf[i]\n"}),
     Row("self-not-changed", ("self_after",), "a method that leaves its instance as it was (Words.add returns self, unchanged)",
         port={"Words.add": "    def add(mut self, word: String) raises:\n        pass\n"}),
     Row("always-raise", ("outcome",), "raises for every input",
