@@ -52,8 +52,10 @@ LICENSE_TEXTS = {
     "Apache-2.0 WITH LLVM-exception": ("Apache License", "Version 2.0, January 2004", "LLVM Exceptions"),
     "BSD-3-Clause": ("Redistribution and use in source and binary forms", "Neither the name"),
 }
-COPYLEFT = ("GNU GENERAL PUBLIC LICENSE", "GNU LESSER GENERAL PUBLIC LICENSE", "GNU AFFERO GENERAL PUBLIC LICENSE", "Mozilla Public License")
-LICENSE_FILES = ("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "COPYING", "COPYING.md", "COPYING.txt")
+# Terms no license above has: a copyleft license, or BSD-4-Clause's advertising clause.
+OTHER_TERMS = ("GNU GENERAL PUBLIC LICENSE", "GNU LESSER GENERAL PUBLIC LICENSE", "GNU AFFERO GENERAL PUBLIC LICENSE",
+               "Mozilla Public License", "All advertising materials mentioning features")
+LICENSE_NAMES = r"(LICEN[CS]E|COPYING)([-._].*)?"  # LICENSE, LICENSE.md, LICENSE-GPL, COPYING.txt, ...
 RESERVED_MODULES = {"std", "python", "builtin", "port"}  # Mojo's own, and the port's
 
 
@@ -192,7 +194,7 @@ def checkout(entry: dict, cache_dir: Path | None = None) -> Path:
 
 def check_license(entry: dict, tree: Path) -> list[Path]:
     """The repository's license files, when every one is the license the entry names."""
-    found = [tree / name for name in LICENSE_FILES if os.path.lexists(tree / name)]
+    found = sorted(p for p in tree.iterdir() if re.fullmatch(LICENSE_NAMES, p.name, re.IGNORECASE))
     if not found:
         raise SourceError(f"{entry['name']}: no license file at {entry['commit'][:12]}: it cannot be used")
     for path in found:
@@ -201,7 +203,7 @@ def check_license(entry: dict, tree: Path) -> list[Path]:
             raise SourceError(f"{where} is a link or not a file: the license must be the repository's own file")
         text = " ".join(path.read_text("utf-8", errors="replace").split())
         missing = [s for s in LICENSE_TEXTS[entry["license"]] if s.lower() not in text.lower()]
-        other = [s for s in COPYLEFT if s.lower() in text.lower()]
+        other = [s for s in OTHER_TERMS if s.lower() in text.lower()]
         if missing or other:
             why = f"it lacks {missing[0]!r}" if missing else f"it names {other[0]!r}"
             raise SourceError(f"{where} is not the {entry['license']} license the matrix names: {why}")
@@ -238,8 +240,9 @@ def build(entry: dict, tree: Path, out_dir: Path, needs: list[dict], *, mojo: st
 
 
 def _key(matrix: dict, entry: dict) -> str:
-    """What a build of `entry` depends on: its commit, and that of everything it needs."""
-    parts = [entry["commit"]] + [_key(matrix, by_name(matrix)[n]) for n in sorted(entry["needs"])]
+    """What a build of `entry` depends on: its repository, commit and folder, and those of
+    everything it needs."""
+    parts = [entry["repo"], entry["commit"], entry["package"]] + [_key(matrix, by_name(matrix)[n]) for n in sorted(entry["needs"])]
     return hashlib.sha256("|".join(parts).encode()).hexdigest()
 
 
@@ -285,6 +288,10 @@ def fetch(matrix: dict, name: str, compiler: str, *, cache_dir: Path | None = No
             key = _key(matrix, entry)
             if stamp.get(entry["name"]) == key and (out_dir / f"{module(entry)}.mojoc").is_file():
                 continue
+            # Gone before it is rebuilt: a failed build leaves no older one beside what changed.
+            (out_dir / f"{module(entry)}.mojoc").unlink(missing_ok=True)
+            if stamp.pop(entry["name"], None) is not None:
+                _write_json(stamp_path, stamp)
             needs = order(matrix, entry["name"])[:-1]
             build(entry, tree, out_dir, needs, mojo=mojo)
             stamp[entry["name"]] = key

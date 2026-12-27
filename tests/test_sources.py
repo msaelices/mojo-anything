@@ -143,6 +143,18 @@ def test_what_needs_a_source_rebuilt_in_an_earlier_run_is_rebuilt(tmp_path, two)
     assert (out / "top.mojoc").stat().st_mtime_ns != before
 
 
+def test_a_failed_rebuild_leaves_no_older_build(tmp_path, two):
+    matrix, base, _ = two
+    cache = tmp_path / "cache"
+    out = sources.fetch(matrix, "top", "1.3.0", cache_dir=cache)
+    (base / "src" / "base" / "__init__.mojo").write_text("def thrice(x: Int) -> Int:\n    return 3 * x\n")  # top needs twice
+    _git(base, "commit", "-qam", "n")
+    matrix["sources"][0]["commit"] = _git(base, "rev-parse", "HEAD")
+    with pytest.raises(SourceError, match="top does not build"):
+        sources.fetch(matrix, "top", "1.3.0", cache_dir=cache)
+    assert not (out / "top.mojoc").exists() and "top" not in json.loads((out / "built.json").read_text())
+
+
 def test_a_missing_need_fails_even_when_it_was_built_before(tmp_path, two):
     matrix, _, _ = two
     cache = tmp_path / "cache"
@@ -177,6 +189,7 @@ def test_a_matrix_that_is_not_well_formed_fetches_nothing(tmp_path):
     ({"LICENSE": "MIT License\n\nThis program is under the GNU GENERAL PUBLIC LICENSE.\n"}, "is not the MIT license"),
     ({"LICENSE": MIT + "\nAlso under the GNU General Public License.\n"}, "names 'GNU GENERAL PUBLIC LICENSE'"),
     ({"LICENSE": MIT, "COPYING": "GNU GENERAL PUBLIC LICENSE\nVersion 3\n"}, "COPYING"),
+    ({"LICENSE": MIT, "LICENSE-GPL": "GNU GENERAL PUBLIC LICENSE\nVersion 3\n"}, "LICENSE-GPL"),
 ])
 def test_a_license_that_is_not_the_named_one_is_refused(tmp_path, files, why):
     repo, commit = _repo(tmp_path, "lic", {**files, "x/__init__.mojo": ""})

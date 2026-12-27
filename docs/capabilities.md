@@ -128,8 +128,8 @@ Without `--yes` nothing is fetched: the plan is printed for the user to accept. 
 source the package needs, then the package, is fetched at its pinned commit into
 `$XDG_CACHE_HOME/mojo-anything/source` (`~/.cache` by default): a shallow fetch of that one commit,
 over https only, with none of the caller's git settings or hooks. Every license file of the
-repository (`LICENSE`, `COPYING`, ...) must be a file of its own, not a link, holding the sentences
-of the license the entry names and no copyleft license (MIT, Apache-2.0, Apache-2.0 WITH
+repository (`LICENSE`, `COPYING`, `LICENSE-GPL`, ...) must be a file of its own, not a link, holding the sentences
+of the license the entry names, and no copyleft license or BSD-4-Clause advertising clause (MIT, Apache-2.0, Apache-2.0 WITH
 LLVM-exception and BSD-3-Clause are checked); none, or another, is refused. Each is then built with
 the installed compiler into `source/build/<compiler>/<module>.mojoc`, the folder the command
 prints, against the built packages it `needs` and nothing else, so a missing `needs` fails. A port
