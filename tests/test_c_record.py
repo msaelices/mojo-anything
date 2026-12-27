@@ -223,7 +223,7 @@ def test_two_timeouts_are_the_same_outcome_whatever_they_printed(tmp_path):
 
 
 def test_a_bound_is_not_a_length_but_a_name_that_merely_starts_like_one_is():
-    for name in ("n", "len", "cnt", "buflen", "size", "caption_len", "capture_len", "limb_count", "nbytes"):
+    for name in ("n", "len", "cnt", "buflen", "size", "caption_len", "capture_len", "limb_count", "nbytes", "bufsize"):
         assert c_unit.is_length_name(name), name
-    for name in ("maxlen", "max_len", "maximum_len", "capacity", "limit", "cap", "buf_max", "seed", "flags"):
+    for name in ("maxlen", "maxsize", "max_len", "maximum_len", "capacity", "limit", "cap", "buf_max", "seed", "flags"):
         assert not c_unit.is_length_name(name), name

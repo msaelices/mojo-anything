@@ -67,7 +67,7 @@ SCALARS: dict[str, tuple] = {
 BYTE_TYPES = ("uint8_t", "int8_t", "char", "signed char", "unsigned char", "void")
 # A `size_t` right after a byte pointer is its length only when named like one.
 # A bound (`maxlen`, `limit`, `cap`) is not one: the call passes it apart.
-LENGTH_NAME = re.compile(r"(n|nb|sz|cnt|num|count|len|length|size|nbytes?|nchars?|n_\w+|\w+_(len|length|size|count|cnt|bytes|sz|n)|\w*len)", re.IGNORECASE)
+LENGTH_NAME = re.compile(r"(n|nb|sz|cnt|num|count|len|length|size|nbytes?|nchars?|n_\w+|\w+_(len|length|size|count|cnt|bytes|sz|n)|\w*len|\w*size)", re.IGNORECASE)
 
 
 class CUnitError(Exception):
