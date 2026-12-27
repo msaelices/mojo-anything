@@ -19,7 +19,8 @@ from typing import Any
 
 SCHEMA = "mojo-anything/recording@1"  # functions only: what every recording without a class is
 SCHEMA_CLASSES = "mojo-anything/recording@2"  # with ported classes: `unit.classes`, `self`, `self_after`
-SCHEMAS = (SCHEMA, SCHEMA_CLASSES)
+SCHEMA_C = "mojo-anything/recording-c@1"  # a C unit (#19): `unit.functions`, `errno` on each returned call
+SCHEMAS = (SCHEMA, SCHEMA_CLASSES, SCHEMA_C)
 CASES_FILE = "cases.jsonl"
 SIDECAR_FILE = "recording.json"
 
@@ -286,6 +287,8 @@ class Case:
     # the constructor raised; equal to `self_` after a timeout or crash). None for a function.
     self_: dict[str, Any] | None = None
     self_after: dict[str, Any] | None = None
+    # A C function's call that returned: errno after it (set to 0 before). None otherwise.
+    errno: int | None = None
 
     def outcome(self) -> str:
         if type(self.has_ok) is not bool or type(self.timeout) is not bool:
@@ -348,6 +351,8 @@ class Case:
             out["self"] = {k: encode_value(v) for k, v in self.self_.items()}
         if self.self_after is not None:
             out["self_after"] = {k: encode_value(v) for k, v in self.self_after.items()}
+        if self.errno is not None:
+            out["errno"] = _validate_errno(self.errno, kind)
         return out
 
     @staticmethod
@@ -357,7 +362,7 @@ class Case:
         missing = {"fn", "args", "kwargs", "stdout", "args_after", "kwargs_after", "src"} - data.keys()
         if missing:
             raise RecordingError(f"case is missing {sorted(missing)}")
-        unknown = data.keys() - {"fn", "args", "kwargs", "stdout", "args_after", "kwargs_after", "src", "self", "self_after", *OUTCOMES}
+        unknown = data.keys() - {"fn", "args", "kwargs", "stdout", "args_after", "kwargs_after", "src", "self", "self_after", "errno", *OUTCOMES}
         if unknown:
             raise RecordingError(f"case has unknown fields {sorted(unknown)}")
         present = [k for k in OUTCOMES if k in data]
@@ -390,6 +395,8 @@ class Case:
                 raise RecordingError(f"`timeout` must be true, got {_short(data['timeout'])}")
             case.timeout = True
         _validate_instance(case.fn, case.self_, case.self_after, kind)
+        if "errno" in data:
+            case.errno = _validate_errno(data["errno"], kind)
         return case
 
 
@@ -451,6 +458,14 @@ def _validate_err(err: Any) -> dict[str, str]:
     return dict(err)
 
 
+def _validate_errno(errno: Any, kind: str) -> int:
+    if type(errno) is not int or errno < 0:
+        raise RecordingError(f"`errno` must be a non-negative int, got {_short(errno)}")
+    if kind != "ok":
+        raise RecordingError("`errno` is recorded only for a call that returned")
+    return errno
+
+
 def _validate_crash(crash: Any) -> str:
     if type(crash) is not str or not crash:
         raise RecordingError(f"`crash` must be a signal name, got {_short(crash)}")
@@ -509,6 +524,8 @@ class Recording:
 def _schema(unit) -> str:
     """recording@2 when the unit has ported classes, recording@1 otherwise (every recording of
     functions stays byte for byte what it was)."""
+    if type(unit) is dict and unit.get("language") == "c":
+        return SCHEMA_C
     return SCHEMA_CLASSES if type(unit) is dict and "classes" in unit else SCHEMA
 
 
@@ -751,6 +768,8 @@ def _verify(sidecar: Any, raw: bytes, directory: Path) -> tuple[Recording, bytes
             raise RecordingError(f"{cases_path}:{number}: appended case is not from fuzz: {RECORD_AGAIN}")
         try:
             _check_classes(case, unit.get("classes", {}))
+            if (case.errno is not None) != (unit.get("language") == "c" and case.has_ok):
+                raise RecordingError("a C unit's call that returned records `errno`, and nothing else does")
         except RecordingError as e:
             raise RecordingError(f"{cases_path}:{number}: {e}: {RECORD_AGAIN}") from None
         key, outcome = _call_key(case), _outcome_key(data, settings["compare_messages"])

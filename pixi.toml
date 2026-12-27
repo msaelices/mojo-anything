@@ -9,6 +9,7 @@ python = "3.13.*"
 pytest = ">=8"
 hypothesis = ">=6"
 zstandard = ">=0.22"  # to read .conda packages (capabilities packages)
+pycparser = ">=2.22"  # to read a C unit's declarations (#19)
 
 # Mojo 1.3 stable is the target; nightly is optional (DECISIONS.md, P5).
 [feature.stable.dependencies]

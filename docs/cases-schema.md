@@ -6,7 +6,7 @@ Two files in the unit's directory, read and written by `mojo_anything/cases.py`:
 - `recording.json`: the sidecar: schema, fingerprint of the original, record-time settings, case
   count and hash.
 
-Schema id: `mojo-anything/recording@1` for functions, `mojo-anything/recording@2` for a unit with ported classes (see below), bumped by any change to either file's shape.
+Schema id: `mojo-anything/recording@1` for functions, `mojo-anything/recording@2` for a unit with ported classes (see below), `mojo-anything/recording-c@1` for a C unit (see below), bumped by any change to either file's shape.
 
 ## `cases.jsonl`
 
@@ -23,9 +23,10 @@ Schema id: `mojo-anything/recording@1` for functions, `mojo-anything/recording@2
 | `err` | The exception: `type` (`ValueError` for built-ins, `package.module.QualName` otherwise) and `message`. |
 | `crash` | The signal name (`SIGSEGV`), when a C original crashed. |
 | `timeout` | `true`: the call did not finish in time. |
-| `stdout` | What the call printed. Always present. |
+| `stdout` | What the call printed. Always present. In a C unit's recording (`recording-c@1`) a timeout's is `""` and a crash's ends at its last newline ([record.md](record.md#c-units-19)). |
 | `args_after`, `kwargs_after` | The arguments after the call, so in-place mutation is checked. After a `timeout` or `crash` they repeat `args` and are not compared. Always present, written by whoever ran the call; no default. `record` must snapshot the arguments *before* the call and pass that as `args`: post-call objects in both would record a mutated input and let a no-op port pass. `Case.returned` and `Case.raised` snapshot every argument when the case is built, so later mutation of the caller's objects cannot leak in. |
 | `src` | Origin: `generated`, `inputs`, `tests` or `fuzz`. |
+| `errno` | Only in a C unit's recording (`recording-c@1`), on exactly the calls that returned: `errno` after the call, set to 0 before it. |
 | `self`, `self_after` | Only for a call on an instance of a ported class (`recording@2`, [classes.md](classes.md)): the instance's fields before and after the call, by name, in the class's order. `fn` is then `Class.__init__` (no `self`; `self_after` exactly when it returned) or `Class.method` (both always; after a `timeout` or `crash`, `self_after` repeats `self`). |
 
 Exactly one of `ok`, `err`, `crash`, `timeout` is present. A line is refused when a field is
@@ -127,6 +128,14 @@ An instance is never a field of another (a field cannot hold an instance, docs/c
 agent editing `cases.jsonl` or a setting, not one that also rewrites the sidecar with fresh hashes. Deliberate tampering is `gate`'s job ([gate.md](gate.md)): it re-runs the
 original on every recorded call and on held-out inputs, against baselines kept outside the port's
 files.
+
+- **`recording-c@1`**, for a C unit (#19, [record.md](record.md#c-units-19)): `unit` is
+  `{"language": "c", "source": "unit.c", "char": "signed" | "unsigned", "functions": {name: {"params": [...], "returns": {...}}}}`,
+  each parameter `{"name", "kind": "scalar" | "string" | "buffer" | "out" | "struct", ...}` with its C
+  type, so a later change of a signature is a new recording. The fingerprint holds the unit's files
+  (the source and the headers of its own it includes), the compiler's version and `CFLAGS`, the
+  platform and the locale (`C`). A call that returned carries `errno`; no other line does. Keyword
+  arguments are always empty.
 
 ## Reading a recording
 

@@ -169,6 +169,52 @@ A class is left out, with why, when:
 [["push", [1], {}], ...]}}` (fuzz prints such a line for what it finds); never a bare `self`, so
 every state is one the original reaches. Not yet for classes: `--from-tests`.
 
+## C units (#19)
+
+```sh
+pixi run python -m mojo_anything.record path/to/unit.c --out DIR [--fn NAME] [--inputs FILE] [--cases N]
+```
+
+The unit is compiled as a shared library with the system compiler (`CC`, default `cc`) and the
+project's `CFLAGS` (default `-O2`), headers next to it found first (`-iquote`). Its functions are
+those with external linkage it defines (not `static`), read with pycparser from the source
+preprocessed against `mojo_anything/c_headers/`, a stand-in for the libc headers pycparser cannot
+read (a header it lacks fails the record with its name). Each parameter and result must be one v1
+checks, else the function is left out with the reason:
+
+| C | A case holds |
+| --- | --- |
+| a scalar: `int8_t` ... `uint64_t`, `char`, `short`, `int`, `long`, `long long` (and unsigned), `size_t`, `ssize_t`, `bool`, `float`, `double` | an int (refused when it does not fit the type: ctypes would wrap it), a bool, a float (a `float` exactly representable in 32 bits) |
+| `const char *` | a `bytes` without NUL; a result may be NULL (`None`) |
+| a byte buffer and its length: `(const uint8_t *p, size_t n)` (`char`, `unsigned char`, `void` too; a `size_t` right after it named like a length: `len`, `n`, `size`, `count`, `nbytes`, `*_len`...) | one `bytes` (a `bytearray` when not `const`, whose content after the call is recorded); the length is its length, never passed apart |
+| an out-pointer to one non-byte scalar (`int *out`, with no length after it) | its value before the call; `args_after` holds what the call wrote |
+| a struct of scalars, by value, laid out as its fields in order with natural alignment | a dict of its fields, in order |
+
+A `size_t` after a `const char *` that is not named like a length (`seed`, `flags`) is a scalar
+of its own, and so is a bound (`maxlen`, `limit`, `cap`). A mutable `char *` without its length (a string changed in place), a pointer to
+several scalars (a length-like integer before or after it: `int32_t *xs, size_t n`), a packed or over-aligned struct (checked against the
+compiler with `_Static_assert`), and a K&R definition are refused. `char`'s signedness is the
+compiler's, with its flags (`-funsigned-char`). Each buffer, string and out-cell ends where an
+inaccessible page starts: the original reading or writing past it is a recorded `SIGSEGV`, not
+a value read from whatever was there; a `const` one is read-only, so writing to it crashes too.
+Reading before a buffer is not caught.
+
+Other pointers, arrays, unions, enums, function pointers, varargs and structs holding anything but
+scalars are refused. Each call runs in a child forked from a worker process that loaded the
+library once (in `--load-timeout`), with the locale pinned to C, stdin empty and C's stdout
+line-buffered: what it returned with `errno` after it (set to 0 before), what it printed on
+stdout (before a crash, up to its last newline; what the library printed while loading is not),
+the arguments after it; a signal is `crash` (`SIGSEGV`), a call that ends the process is
+`crash: "exit N"`, one that does not finish is `timeout` (what it printed is not kept: it depends
+on how far it got). A process the call forks does not report. Every call runs twice, in two
+worker processes: a function whose two runs differ in any way, a timeout in one included, is left
+out (the clock, `rand`). More than a fifth of a function's calls crashing is warned about: undefined behaviour, which
+`diff` counts apart. `--inputs` takes `{"fn": name, "args": [...]}` lines, values encoded as in
+[cases-schema.md](cases-schema.md), each recorded once; one that does not fit its C type fails the
+record. A function the stand-in headers compile in and libc's headers compile out fails the
+record; one the other way round (exported, not read) is warned about. The
+recording is `recording-c@1`. `diff`, `fuzz` and `gate` on a C unit are the next steps of #19.
+
 ## Limits for now
 
 - The checks are best-effort: they follow the project's code, not the standard library or installed

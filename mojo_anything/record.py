@@ -734,7 +734,7 @@ def record(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=command("record"), description=__doc__.split("\n\n")[0])
-    parser.add_argument("target", help="the unit: a .py file or an importable module name")
+    parser.add_argument("target", help="the unit: a .py file, an importable module name, or a .c file")
     parser.add_argument("--out", type=Path, required=True, help="directory for cases.jsonl and recording.json")
     parser.add_argument("--fn", action="append", dest="functions", help="record only this function (repeatable)")
     parser.add_argument("--inputs", type=Path, help='JSONL of extra calls: {"fn": name, "args": [...], "kwargs": {...}}, values encoded as in docs/cases-schema.md')
@@ -749,6 +749,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--float-tolerance", type=float, help="accepted relative float difference; decided by the user")
     parser.add_argument("--allow-large-tolerance", action="store_true", help=f"allow --float-tolerance above {MAX_TOLERANCE_WITHOUT_FLAG}")
     args = parser.parse_args(argv)
+    if args.target.endswith(".c"):  # a C unit (#19)
+        from mojo_anything import c_record
+        if args.from_tests is not None:
+            print("record failed: --from-tests is for Python units", file=sys.stderr)
+            return 1
+        try:
+            if args.float_tolerance is not None:
+                if not (args.float_tolerance > 0):
+                    raise RecordFailed("--float-tolerance must be positive")
+                if args.float_tolerance > MAX_TOLERANCE_WITHOUT_FLAG and not args.allow_large_tolerance:
+                    raise RecordFailed(f"--float-tolerance above {MAX_TOLERANCE_WITHOUT_FLAG} hides real differences; pass --allow-large-tolerance only if the user decided so")
+            report = c_record.record_c(args.target, args.out, functions=args.functions, inputs=_read_inputs(args.inputs) if args.inputs else None,
+                                       count=args.cases, seed=args.seed, timeout=args.timeout, load_timeout=args.load_timeout,
+                                       compare_messages=args.messages, float_tolerance=args.float_tolerance)
+        except (RecordFailed, c_record.CRecordFailed, RecordingError) as e:
+            print(f"record failed: {e}", file=sys.stderr)
+            return 1
+        print(report.text())
+        return 0
     try:
         report = record(
             args.target, args.out, functions=args.functions, inputs=args.inputs, count=args.cases, seed=args.seed,
