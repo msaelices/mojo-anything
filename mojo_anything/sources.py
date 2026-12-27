@@ -245,6 +245,8 @@ def pinned_copy(entry: dict, into: Path, cache_dir: Path | None = None) -> Path:
             raise SourceError(f"{why}, or its repository was changed (git cat-file gave {blobs[pos:end][:80]!r})")
         size = int(head[2])
         content = blobs[end + 1:end + 1 + size]
+        if hashlib.sha1(b"blob %d\0" % size + content).hexdigest() != sha:  # an object swapped after fsck
+            raise SourceError(f"{why}, or its repository was changed ({path} is not the blob its commit names)")
         pos = end + 1 + size + 1
         parts = path.split("/")
         if path.startswith("/") or any(p in ("", ".", "..", ".git") for p in parts):
