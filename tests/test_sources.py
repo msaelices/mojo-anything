@@ -1,6 +1,7 @@
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -256,3 +257,45 @@ def test_the_cli_asks_first_and_builds_with_yes(tmp_path, two, capsys, monkeypat
     (other / "mojo-0.9.json").write_text(json.dumps(full | {"mojo": "0.9", "compiler": "0.9.0"}))
     assert capabilities.main(["--matrix-dir", str(other), "--version", "0.9", "source", "top", "--yes"]) == 2
     assert "these source builds are for Mojo 0.9" in capsys.readouterr().err
+
+
+def _bridged(tmp_path, matrix, monkeypatch):
+    """A unit whose port imports `top`, a source build, with the matrix that names it."""
+    from mojo_anything import bridge
+    # The matrix for any compiler (a nightly has none of its own), naming these sources.
+    full = capabilities.load("1.3")
+    monkeypatch.setattr(capabilities, "load", lambda *a, **k: full | {"sources": matrix["sources"]})
+    unit = tmp_path / "quadunit.py"
+    unit.write_text("def quad(x: int) -> int:\n    return 4 * x\n")
+    out = tmp_path / "port"
+    bridge.new(str(unit), out)
+    (out / "port.mojo").write_text('from top import four_times\n\n\ndef quad(x: Int) raises -> Int:\n    """Original: quad(x: int) -> int."""\n    return four_times(x)\n')
+    return bridge, out
+
+
+def test_a_port_builds_against_the_source_builds_it_imports(tmp_path, two, monkeypatch):
+    matrix, _, _ = two
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch)
+    cache = tmp_path / "cache"
+    # Not built yet: the user is asked, nothing is fetched.
+    with pytest.raises(bridge.BridgeFailed, match=r"imports `top`.*`capabilities source top --yes`"):
+        bridge.build(out, cache_dir=cache)
+    assert not cache.exists()
+    sources.fetch(matrix, "top", capabilities.installed_compiler(), cache_dir=cache)
+    info = bridge.build(out, cache_dir=cache)
+    assert sorted(info["built_from_source"]) == ["base", "top"] and info["built_from_source"]["top"]["commit"] == matrix["sources"][1]["commit"]
+    run = subprocess.run([sys.executable, "-c", "import quadunit_port as m; print(m.quad(5))"], cwd=out, capture_output=True, text=True, timeout=120)
+    assert run.stdout.strip() == "20", run.stdout + run.stderr
+    assert bridge.check(out) is None
+
+
+def test_a_source_build_of_another_commit_is_refused(tmp_path, two, monkeypatch):
+    matrix, base, _ = two
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch)
+    cache = tmp_path / "cache"
+    sources.fetch(matrix, "top", capabilities.installed_compiler(), cache_dir=cache)
+    (base / "src" / "base" / "__init__.mojo").write_text("def twice(x: Int) -> Int:\n    return x + x\n")
+    _git(base, "commit", "-qam", "n")
+    matrix["sources"][0]["commit"] = _git(base, "rev-parse", "HEAD")  # the matrix moved on; the cache did not
+    with pytest.raises(bridge.BridgeFailed, match=r"imports `top`.*base is not built from the commit the matrix pins"):
+        bridge.build(out, cache_dir=cache)

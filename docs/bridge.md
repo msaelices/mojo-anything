@@ -31,7 +31,7 @@ functions `analyze` leaves out.
 | `_mojo_<module>.mojo` | `refresh` | Bindings: `PyInit__mojo_<module>` with `PythonModuleBuilder`, converting each argument to the port's Mojo type and the result back. Do not edit. |
 | `<module>_port.py` | `refresh` | The shim Python imports: the original's exact signatures, so keywords and defaults bind as in the original. Do not edit. |
 | `_mojo_<module>_rt.py` | `refresh` | The runtime the shim calls (type checks, errors to exceptions, `python_call`): a copy of mojo-anything's `port_runtime.py`, standard library only. Do not edit. |
-| `_mojo_<module>.so`, `build.json` | `build` | The extension; a hash of every other file in the folder; the places the port reaches Python or native code directly; the warnings (bridge's and the compiler's: `gate` refuses a port with any). |
+| `_mojo_<module>.so`, `build.json` | `build` | The extension; a hash of every other file in the folder; the places the port reaches Python or native code directly; the packages built from source compiled into it; the warnings (bridge's and the compiler's: `gate` refuses a port with any). |
 
 ## Trusting a built folder
 
@@ -194,6 +194,18 @@ declared (`python-calls.jsonl`), and the declaration covers every `Python.import
 file ([gate.md](gate.md#declaring-calls-into-python)). The port's own tests import the runtime
 too: gate runs them with the port folder on `PYTHONPATH`; `mojo run` by hand needs the same
 (`PYTHONPATH=ports/unit`).
+
+## Packages built from source
+
+A port may import a community package that lags on the channel but builds from its pinned source
+(the matrix's `sources`, [capabilities.md](capabilities.md#source-builds); `analyze` names it).
+`bridge build` reads the port's own Mojo files for imports of those packages and builds against
+them, and only them, with what they need. A package not built yet, or built from another commit
+than the matrix pins, is refused with the command to build it: `capabilities source NAME --yes`,
+run only with the user's yes. The package is compiled into the extension, so nothing of it ships
+with the port; `build.json` records each one's repository, commit and license
+(`built_from_source`). Like a package from the channel, its own code is not scanned for calls
+into Python: the port's is.
 
 ## What a port ships
 

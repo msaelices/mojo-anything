@@ -36,11 +36,26 @@ def test_a_generator_is_refused_at_its_def():
     assert "is a generator" in report["findings"][0]["why"]
 
 
-def test_re_needs_a_call_into_python_while_no_regex_package_imports():
-    report = _run("words.py")
+def _no_sources():
+    matrix = copy.deepcopy(MATRIX)
+    matrix.pop("sources", None)
+    return matrix
+
+
+def test_re_needs_a_call_into_python_while_no_regex_package_imports_or_builds():
+    report = _run("words.py", matrix=_no_sources())
     assert report["verdict"] == analyze.PYTHON
     (finding,) = [f for f in report["findings"] if f["what"] == "re"]
     assert finding["kind"] == "python" and "mojo-regex lags" in finding["why"] and finding["line"] == 7
+
+
+def test_a_lagging_package_that_builds_from_source_is_proposed_for_the_users_yes():
+    report = _run("words.py")
+    assert report["verdict"] == analyze.PORTABLE
+    (finding,) = [f for f in report["findings"] if f["what"] == "re"]
+    assert finding["kind"] == "package" and finding["line"] == 7
+    assert "mojo-regex lags on the channel but builds from its source (https://github.com/msaelices/mojo-regex at 9360d58c4d69, MIT)" in finding["why"]
+    assert "with the user's yes, `capabilities source mojo-regex --yes`, then the port imports `regex`" in finding["why"]
 
 
 def test_the_header_says_how_old_the_package_snapshot_is(capsys):
@@ -56,11 +71,11 @@ def test_the_header_says_how_old_the_package_snapshot_is(capsys):
 
 
 def test_a_package_checked_now_says_so():
-    matrix = copy.deepcopy(MATRIX)
+    matrix = _no_sources()
     matrix["packages"]["live"] = ["mojo-regex"]
     (finding,) = [f for f in _run("words.py", matrix=matrix)["findings"] if f["what"] == "re"]
     assert "checked on the channel now" in finding["why"]
-    (finding,) = [f for f in _run("words.py")["findings"] if f["what"] == "re"]
+    (finding,) = [f for f in _run("words.py", matrix=_no_sources())["findings"] if f["what"] == "re"]
     assert "checked" not in finding["why"] and "snapshot" not in finding["why"]
 
 
@@ -133,7 +148,7 @@ def test_constructs_are_found_and_weighed_by_the_matrix(tmp_path):
     found = {(f["kind"], f["what"].split(" (")[0]) for f in report["findings"]}
     assert {("blocks", "global-variables"), ("risk", "lambda"), ("risk", "del"), ("risk", "f-strings"), ("risk", "format-spec"),
             ("risk", "generator-expressions"), ("risk", "assert"), ("risk", "slices"), ("risk", "str-index"),
-            ("risk", "str-len"), ("risk", "str-case"), ("python", "json"), ("risk", "untyped xs")} <= found, found
+            ("risk", "str-len"), ("risk", "str-case"), ("package", "json"), ("risk", "untyped xs")} <= found, found
     assert ("risk", "for-else") not in found  # runs as in Python since Mojo 1.3
     assert report["verdict"] == analyze.BLOCKED
 
@@ -242,7 +257,7 @@ def test_cli_exit_code_and_json(capsys):
     assert "mixed.py: portable: 1 function (clamp)" in out and "left out evens" in out
     assert analyze.main([str(FIXTURES / "shapes.py"), str(FIXTURES / "words.py"), "--version", "1.3.0", "--json"]) == 1
     data = json.loads(capsys.readouterr().out)
-    assert [u["verdict"] for u in data["units"]] == [analyze.PYTHON, analyze.BLOCKED]
+    assert [u["verdict"] for u in data["units"]] == [analyze.PORTABLE, analyze.BLOCKED]  # re: mojo-regex builds from source
     assert analyze.main([str(FIXTURES / "shapes.py"), str(FIXTURES / "words.py"), "--fn", "words"]) == 2
     assert "--fn names functions of one unit" in capsys.readouterr().err
 
@@ -256,7 +271,7 @@ def test_bridge_refuses_what_analyze_judges_not_portable(tmp_path):
 
 
 def test_a_module_level_value_is_followed_to_what_it_needs():
-    report = _run("patterns.py")  # WORD = re.compile(...): still a regex
+    report = _run("patterns.py", matrix=_no_sources())  # WORD = re.compile(...): still a regex
     assert report["verdict"] == analyze.PYTHON
     assert any(f["what"] == "re" and "through WORD" in f["why"] for f in report["findings"])
 
@@ -355,11 +370,11 @@ def test_every_report_has_the_same_keys():
 def test_one_target_that_cannot_be_judged_keeps_the_others(capsys):
     assert analyze.main([str(FIXTURES / "words.py"), str(FIXTURES / "missing.py"), "--version", "1.3.0"]) == 2
     captured = capsys.readouterr()
-    assert "words.py: portable with calls into Python" in captured.out and "missing.py" in captured.err
+    assert "words.py: portable: " in captured.out and "missing.py" in captured.err
 
 
 def test_a_module_level_value_of_a_sibling_module_is_followed():
-    report = _run("from_patterns.py")
+    report = _run("from_patterns.py", matrix=_no_sources())
     assert report["verdict"] == analyze.PYTHON
     (regex,) = [f for f in report["findings"] if f["what"] == "re"]
     assert regex["functions"] == ["count", "first"] and regex["path"] == "patterns.py"

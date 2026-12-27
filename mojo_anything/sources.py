@@ -12,8 +12,9 @@ sources it imports (built first, and passed with `-I`); a port imports it by the
 name (`src/regex` is `regex`). Nothing is fetched without the user's yes
 (`--yes`): `fetch` clones the pinned commit into the cache, checks that the repository's license
 file is the one the entry names, and builds `<cache>/build/<compiler>/<module>.mojoc` with the
-installed compiler, against the sources it needs and nothing else. A port then builds against that folder (`bridge build`, #66 step 2); the package is
-compiled into the extension, so nothing of it ships with the port.
+installed compiler, against the sources it needs and nothing else. `analyze` proposes one where
+the channel's build lags; `bridge build` builds a port that imports one against that folder. The
+package is compiled into the extension, so nothing of it ships with the port.
 """
 
 from __future__ import annotations

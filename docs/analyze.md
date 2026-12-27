@@ -32,7 +32,7 @@ Each finding has a kind:
 | --- | --- |
 | `blocks` | not portable today |
 | `python` | a call into Python: a module with no Mojo form and no community package that imports, an installed package, a parameter or result whose hinted type has no Mojo form, reading files |
-| `package` | none, but the port needs the named community package |
+| `package` | none, but the port needs the named community package: one that imports from the channel, or one that lags there but builds from its pinned source (the matrix's `sources`, docs/capabilities.md): the finding then gives the command to build it, run only with the user's yes |
 | `risk` | none: a trap to port with care, with the matrix's note (`/` on ints, slices, `round`, a missing type hint, ...) |
 | `speed` | none: with `--speed`, the original does so little work per call that porting the function alone is unlikely to be much faster (below) |
 
@@ -67,7 +67,7 @@ The rule is shared with `bridge` (DECISIONS.md F3):
 
    Each imported name is looked up: a `partial` stdlib module is a risk; a `missing` one is a
    risk where the matrix says `fallback: rewrite` (`enum`, `collections.defaultdict`), else a
-   package (if a community candidate imports) or a call; an installed package is a call. A module
+   package (if a community candidate imports, or builds from its source) or a call; an installed package is a call. A module
    imported in a `try` that catches `ImportError` (an optional accelerator) and not installed
    where the original runs is a risk: the original takes the path without it.
 4. **The boundary.** A parameter or result hinted with a type `bridge` cannot convert crosses as

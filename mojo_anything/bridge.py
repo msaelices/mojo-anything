@@ -34,11 +34,13 @@ import json
 import keyword
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-from mojo_anything import mojo_types
+from mojo_anything import capabilities, mojo_types, sources as source_builds
 from mojo_anything.cases import _atomic_write
 from mojo_anything.describe import MOJO_RESERVED, mojo_name  # noqa: F401 - used here and by callers
 from mojo_anything.lock import LOCK_FILE, unit_lock
@@ -770,7 +772,45 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
     return hits
 
 
-def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> dict:
+IMPORT = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_]\w*)", re.MULTILINE)
+
+
+def source_packages(out: Path, generated: set[str], compiler: str | None, *, cache_dir: Path | None = None) -> tuple[list[dict], Path | None]:
+    """The source builds (#66) the port's Mojo imports, with what they need, each after what it
+    needs, and the folder they were built into; refused when one is not built, or was built from
+    another commit than the matrix pins."""
+    if compiler is None:
+        return [], None
+    try:
+        matrix = capabilities.load(compiler)
+    except capabilities.CapabilityError:
+        return [], None
+    by_module = {source_builds.module(e): e for e in matrix.get("sources", [])}
+    imported = set()
+    for path in Path(out).rglob("*.mojo"):
+        if str(path.relative_to(out)) not in generated and "__mojocache__" not in path.parts:
+            imported |= set(IMPORT.findall(_code_only(path.read_text("utf-8")))) & set(by_module)
+    if not imported:
+        return [], None
+    built_dir = (cache_dir or source_builds.CACHE_DIR) / "build" / compiler
+    try:
+        stamp = json.loads((built_dir / "built.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        stamp = {}
+    stamp = stamp if isinstance(stamp, dict) else {}
+    needed: list[dict] = []
+    for m in sorted(imported):
+        top = by_module[m]["name"]
+        for entry in source_builds.order(matrix, top):
+            if stamp.get(entry["name"]) != source_builds._key(matrix, entry) or not (built_dir / f"{source_builds.module(entry)}.mojoc").is_file():
+                raise BridgeFailed(f"the port imports `{m}`, a package built from its source, and {entry['name']} is not built from the "
+                                   f"commit the matrix pins, for mojo-compiler {compiler}: with the user's yes, `capabilities source {top} --yes`")
+            if entry not in needed:
+                needed.append(entry)
+    return needed, built_dir
+
+
+def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT, cache_dir: Path | None = None) -> dict:
     """Refresh, then compile the extension. Returns build.json's content."""
     out = Path(out)
     with unit_lock(out):
@@ -783,15 +823,22 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
         (out / BUILD_FILE).unlink(missing_ok=True)
         so = out / f"{ext}.so"
         so.unlink(missing_ok=True)
+        generated = {f"{ext}.mojo"}
+        built_from_source, built_dir = source_packages(out, generated, capabilities.installed_compiler(), cache_dir=cache_dir)
         try:
-            run = subprocess.run([mojo, "build", *FP_MODE, str(out / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(so)],
-                                 capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
+            with tempfile.TemporaryDirectory(prefix="mojo-anything-sources-") as deps:
+                # Only the packages the port imports, and what they need: an unlisted one fails.
+                for entry in built_from_source:
+                    name = f"{source_builds.module(entry)}.mojoc"
+                    shutil.copy2(built_dir / name, Path(deps) / name)
+                include = ["-I", deps] if built_from_source else []
+                run = subprocess.run([mojo, "build", *FP_MODE, *include, str(out / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(so)],
+                                     capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
             version = subprocess.run([mojo, "--version"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60).stdout.strip()
         except subprocess.TimeoutExpired:
             raise BridgeFailed(f"mojo build took longer than {timeout}s") from None
         if run.returncode != 0:
             raise BridgeFailed(f"mojo build failed:\n{(run.stdout + run.stderr).strip()}")
-        generated = {f"{ext}.mojo"}
         # The compiler's warnings, kept for gate, which refuses a port that builds with any.
         compiler_warnings = [line.strip() for line in (run.stdout + run.stderr).splitlines() if "warning:" in line]
         calls = python_calls(out, generated)
@@ -803,6 +850,9 @@ def build(out: Path, *, mojo: str = "mojo", timeout: float = BUILD_TIMEOUT) -> d
             "mojo": version,
             "sources": sources(out, so.name),
             "python_calls": calls,
+            # Compiled into the extension: which commit of each, for the record. Like a channel
+            # package, its code is not scanned for calls into Python: the port's own code is.
+            "built_from_source": {e["name"]: {"repo": e["repo"], "commit": e["commit"], "license": e["license"]} for e in built_from_source},
             "warnings": warnings,
             "compiler_warnings": compiler_warnings,
         }

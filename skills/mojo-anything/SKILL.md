@@ -83,7 +83,11 @@ porting (and analyzing) the loop that calls it instead.
   change the verdict (fewer functions with `--fn`, a refactor of the original they could choose
   to make, a later Mojo). Never work around a blocker silently, and never port anyway.
 - **Otherwise, show the verdict and wait for the user's yes** before going on: what will be
-  ported, what is left out, every call into Python and every package it needs.
+  ported, what is left out, every call into Python and every package it needs. A package that
+  "builds from its source" is fetched from the repository and commit analyze names, its license
+  checked, and built: say which, and run the `capabilities source NAME --yes` it gives only with
+  the user's yes (without `--yes` it prints the same plan and fetches nothing). Then the port
+  imports it by the name analyze gives, and `bridge build` uses it.
 
 ## 2. bridge: the stubs and the bindings
 
