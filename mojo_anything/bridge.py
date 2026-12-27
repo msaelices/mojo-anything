@@ -396,8 +396,10 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
             if original["name"] in fn["mutates"] and t.name == "List" and t.args[0].name == "List":
                 warnings.append(f"{name}: the original changes {original['name']} in place, and a {t} cannot be written back; declare it PythonObject")
             elif t.name in ("Bytes", "ByteArray") and original.get("mojo", "").startswith("List[") and original["mojo"] != "List[UInt8]":
-                takes = "a bytes or bytearray" if t.name == "Bytes" else "a bytearray"
+                takes = "a bytes" if t.name == "Bytes" else "a bytearray"
                 warnings.append(f"{name}: {pname} is List[UInt8], which takes {takes}, but the original is hinted {original['mojo']}: every list will be refused")
+            elif t.name == "ByteArray" and original.get("mojo") == "List[UInt8]" and original["name"] not in fn["mutates"]:
+                warnings.append(f"{name}: the original takes a bytes for {original['name']}, which `mut {pname}: List[UInt8]` refuses (it takes a bytearray); drop `mut`")
             elif original["name"] in fn["mutates"] and t.name == "Bytes":  # only a bytearray is in `mutates` and a List[UInt8]
                 warnings.append(f"{name}: the original takes a bytearray for {original['name']}, which only `mut {pname}: List[UInt8]` takes; declare it `mut`")
             elif original["name"] in fn["mutates"] and t.name == "List" and not mut:
@@ -427,7 +429,7 @@ def bindings(module: str, typed: dict, classes: dict | None = None) -> str:
         body = [f"    var a{i} = {mojo_types.to_mojo(t, f'p{i}')}" for i, t in enumerate(fn["types"])]
         call = f"port.{mojo_name(name)}({', '.join(f'a{i}' for i in range(len(fn['types'])))})"
         write_back = [
-            f"    {mojo_types.write_back(t, f'p{i}', f'a{i}')}"
+            f"    {mojo_types.write_back(t, f'p{i}', f'a{i}', runtime_name(module))}"
             for i, ((_, mut, _), t) in enumerate(zip(fn["params"], fn["types"])) if mut and t.name in ("List", "ByteArray")
         ]
         returns_none = fn["returns"].name == "NoneType"

@@ -89,8 +89,10 @@ A `bytearray` parameter is a `mut List[UInt8]`, changed or not: a `List[UInt8]` 
 only a `bytes`, whose copy is never seen, while a bytearray's would come back as a `bytes` or not at
 all. The bindings write the port's bytes back into the caller's own bytearray, in place when the
 length is the same and by `buf[:] = ...` when the port changed it, even when the port raises; a
-`bytes` passed for it is refused (`PortCannotTake`). A `bytearray` result, or a bytearray parameter
-of a method, stays `PythonObject` (a `List[UInt8]` result is a `bytes`, and methods write nothing
+`bytes` passed for it is refused (`PortCannotTake`). An error resizing it (a `BufferError` while the
+caller holds a `memoryview` of it) reaches the caller as itself. A `bytearray` result, a bytearray
+parameter with a default (never a bytearray: it would be shared by every call), or one of a method,
+stays `PythonObject` (a `List[UInt8]` result is a `bytes`, and methods write nothing
 back). record refuses a function that returns its bytearray argument, as it does a list.
 
 A list of lists cannot be `mut`: writing it

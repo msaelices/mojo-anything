@@ -91,11 +91,11 @@ def to_python(t: MojoType, expr: str) -> str:
     return f"_from_{t.ident}({expr})"
 
 
-def write_back(t: MojoType, py: str, expr: str) -> str:
+def write_back(t: MojoType, py: str, expr: str, runtime: str) -> str:
     """A Mojo statement writing the port's `expr` of type `t` (a `mut` List or bytearray) into
-    the caller's object `py`, in place."""
+    the caller's object `py`, in place. `runtime`: the port's runtime module (`python_call`)."""
     if t.name == "ByteArray":
-        return f"_into_ByteArray({py}, {expr})"
+        return f'_into_ByteArray({py}, {expr}, "{runtime}")'
     # A built-in slice: Python.evaluate would compile and run Python code on every call.
     return f'{py}.__setitem__(Python.import_module("builtins").slice(Python.none()), value={to_python(t, expr)})'
 
@@ -132,12 +132,15 @@ def _bytearray_address(obj: PythonObject) raises -> PythonObject:
     return ctypes.addressof(ctypes.c_char.from_buffer(obj))
 
 
-def _into_ByteArray(obj: PythonObject, values: List[UInt8]) raises:
+def _into_ByteArray(obj: PythonObject, values: List[UInt8], runtime: StaticString) raises:
     # The port's bytes, into the caller's bytearray: in place when the length is the same (a new
-    # bytes of that size would cost a fresh allocation each call), else by Python, which resizes.
+    # bytes of that size would cost a fresh allocation each call), else by Python, which resizes,
+    # through the port's runtime's `python_call`: a BufferError (the caller holds a memoryview of
+    # it) reaches the caller as itself, as the original's would.
     var n = len(values)
     if Int(py=obj.__len__()) != n:
-        obj.__setitem__(Python.import_module("builtins").slice(Python.none()), value=_from_Bytes(values))
+        var slice = Python.import_module("builtins").slice(Python.none())
+        _ = Python.import_module(runtime).python_call(Python.import_module("operator").setitem, obj, slice, _from_Bytes(values))
         return
     if n == 0:
         return

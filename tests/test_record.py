@@ -622,7 +622,7 @@ def test_a_row_of_a_field_returned_to_the_caller_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize(("body", "why"), [
-    ("return [[0] * 2] * len(g)", "the same list or bytearray twice inside its result"),
+    ("return [[0] * 2] * len(g)", "the same list twice inside its result"),
     ("return sorted(g)", "also inside an argument"),
     ("return g[0] if g else []", "also inside an argument"),
     ("return g", "returned its list argument itself"),
@@ -653,6 +653,7 @@ def test_a_list_argument_inside_a_result_is_refused(tmp_path, ret, body, why):
     ("return buf.append(1) or buf", "returned its bytearray argument itself"),
     ("return (buf, 1)", "one of its list or bytearray arguments inside its result"),
     ("return bytearray(buf)", None),  # a bytearray of its own
+    ("b = bytearray(buf)\n            return (b, b)", None),  # a result's bytearray is the port's own object, twice too
 ])
 def test_a_bytearray_argument_returned_is_refused(tmp_path, body, why):
     unit = _unit(tmp_path, f"""\

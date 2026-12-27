@@ -80,7 +80,9 @@ def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool
     params, bytearrays = [], set()
     instances = {name: classes[h] for name, h in hints.items() if h in classes}
     for p, shaped in zip(sig.parameters.values(), generate.params_of(fn, frozenset(instances))):
-        if shaped.shape == "bytearray" and not method and p.name not in instances:
+        # A default is never a bytearray (one would be shared by every call): that parameter
+        # takes something else too, so it stays PythonObject.
+        if shaped.shape == "bytearray" and not method and p.default is inspect.Parameter.empty:
             bytearrays.add(p.name)
         entry = {
             "name": p.name,

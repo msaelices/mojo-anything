@@ -486,7 +486,8 @@ def test_refresh_knows_a_bytes_from_a_list(tmp_path):
     stub = (out / "port.mojo").read_text()
     assert "def first(data: List[UInt8], xs: List[Int]) raises -> Int:" in stub
     (out / "port.mojo").write_text(stub.replace("data: List[UInt8]", "mut data: List[UInt8]"))
-    bridge.refresh(out)  # a bytearray now: every bytes is refused at the call
+    # A bytearray now: every bytes is refused at the call, so refresh says to drop `mut`.
+    assert any("takes a bytes for data, which `mut data: List[UInt8]` refuses" in w for w in bridge.refresh(out))
     assert '_mojo_anything_rt.check(data, "mut List[UInt8]", "first", "data")' in (out / "mixed_port.py").read_text()
     (out / "port.mojo").write_text(stub.replace("xs: List[Int]", "xs: List[UInt8]"))
     assert any("xs is List[UInt8], which takes a bytes" in w for w in bridge.refresh(out))
@@ -834,6 +835,11 @@ def test_describe_makes_a_bytearray_parameter_mut_and_leaves_its_result_python(t
     # A result a bytearray: List[UInt8] would give a bytes back.
     assert fn["returns"] == "PythonObject"
     assert describe.describe(module.f, module, method=True)["params"][0]["mojo"] == "PythonObject"
+    # A default is never a bytearray: that parameter takes something else too.
+    unit.write_text("def g(buf: bytearray = None) -> int:\n    return len(buf or b'')\n")
+    module = load(unit, "ba_describe_default")
+    fn = describe.describe(module.g, module)
+    assert fn["params"][0]["mojo"] == "PythonObject" and fn["mutates"] == []
 
 
 BYTEARRAY_UNIT = """\
@@ -956,6 +962,14 @@ def test_a_bytearray_is_written_back_into_the_callers(tmp_path):
     with pytest.raises(ValueError, match="stop"):
         port.zero_until_three(buf)
     assert buf == b"\x00\x00\x00def"  # the changes before the exception reach the caller
+    original = load(unit, "bufs_original")
+    view = memoryview(buf)  # a resize fails while it is held: the same BufferError as the original's
+    for module in (original, port):
+        with pytest.raises(BufferError):
+            module.grow(buf, "x")
+    port.invert(buf)  # the length is unchanged: written in place, seen through the view
+    assert bytes(view) == b"\xff\xff\xff\x9b\x9a\x99"
+    view.release()
     dst = bytearray(b"xyz")
     port.copy_into(dst, bytearray(b"1"))
     assert dst == b"1"
