@@ -20,6 +20,7 @@ from __future__ import annotations
 from mojo_anything import command
 
 import argparse
+import array
 import json
 import os
 import random
@@ -117,11 +118,35 @@ def strategy(shape: Any, depth: int = 0):
     if kind == "dict":
         pairs = st.lists(st.tuples(strategy(shape[1], depth + 1), strategy(shape[2], depth + 1)), max_size=0 if depth > 2 else MAX_SIZE)
         return pairs.map(_as_dict)
+    if kind == "array":  # of the typecode the recording holds (unit.arrays)
+        typecode = shape[1]
+        if typecode == "d":
+            item = strategy("float")
+        elif typecode == "f":
+            item = st.floats(width=32)
+        else:
+            bits = 8 * array.array(typecode).itemsize
+            lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if typecode.islower() else (0, (1 << bits) - 1)
+            item = st.one_of(st.sampled_from([lo, hi, 0, 1, hi - 1] + ([-1, lo + 1] if lo else [])), st.integers(lo, hi))
+        return st.lists(item, max_size=0 if depth > 2 else MAX_SIZE).map(lambda items: array.array(typecode, items))
     if kind == "union":
         return st.one_of(*(strategy(s, depth) for s in shape[1]))
     if kind == "literal":
         return st.sampled_from([decode_value(v) for v in shape[1]])
     raise FuzzFailed(f"cannot draw values of shape {shape!r}")
+
+
+def with_typecodes(params: dict[str, list[dict]], arrays: dict[str, dict[str, str]]) -> None:
+    """Give each array.array parameter the typecode its recording holds (`unit.arrays`): fuzz
+    draws arrays of that one only. One without is refused: the recording is older or the
+    signature changed."""
+    for fn, ps in params.items():
+        for p in ps:
+            if p["shape"] == "array":
+                typecode = arrays.get(fn, {}).get(p["name"])
+                if typecode is None:
+                    raise FuzzFailed(f"{fn} takes an array.array ({p['name']}) whose typecode the recording does not hold: record again")
+                p["shape"] = ["array", typecode]
 
 
 def call_strategy(params: list[dict]):
@@ -529,6 +554,7 @@ def fuzz(
         status, params = original.request(("params", functions), load_timeout)
         if status != "ok":
             raise FuzzFailed(f"could not read the signatures of {target}: {status}: {params}")
+        with_typecodes(params, rec.unit.get("arrays", {}))
         counter = [0]
         for fn in functions:
             # Each round looks past what earlier rounds found: kinds of difference confirmed, and

@@ -290,15 +290,29 @@ def handle(state: State, target: str, request) -> object:
     if state.module is None:
         raise RuntimeError("the unit is not loaded")
     if kind == "plan":
-        _, only, count, seed, inputs = request
-        module, functions, skipped = state.module, {}, {}
+        # `real`: the calls given (--inputs) and the tests' (--from-tests), whose arrays give each
+        # array.array parameter its typecode.
+        _, only, count, seed, inputs, *rest = request
+        real = rest[0] if rest else inputs
+        module, functions, skipped, arrays, bad_arrays = state.module, {}, {}, {}, []
         for name, fn in vars(module).items():
             if not _exported(name, fn, module, only):
                 continue
             try:
                 generate.check_recordable(fn, module)
-                calls = generate.calls_for(fn, count, seed)
+                given = []
+                for number, real_call in enumerate(real, start=1):
+                    if real_call.get("fn") == name:
+                        try:
+                            given.append(([decode_value(a) for a in real_call["args"]], {k: decode_value(v) for k, v in real_call["kwargs"].items()}))
+                        except RecordingError as e:  # named here: the function may be left out before _check_inputs sees it
+                            if number <= len(inputs):
+                                bad_arrays.append(f"line {number}: {e}")
+                typecodes = generate.array_typecodes(fn, given)
+                calls = generate.calls_for(fn, count, seed, typecodes=typecodes)
                 functions[name] = [[[encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()}] for args, kwargs in calls]
+                if typecodes:
+                    arrays[name] = typecodes
             except generate.Unrecordable as e:
                 skipped[name] = str(e)
         for name in sorted(set(only or []) - set(functions) - set(skipped)):
@@ -307,7 +321,8 @@ def handle(state: State, target: str, request) -> object:
             "module": module.__name__,
             "functions": functions,
             "skipped": skipped,
-            "input_problems": _check_inputs(module, functions, inputs),
+            "arrays": arrays,
+            "input_problems": bad_arrays + [p for p in _check_inputs(module, functions, inputs) if p not in bad_arrays],
         }
     if kind == "plan_classes":
         # Classes (docs/classes.md): sequences of calls for each, or why it cannot be recorded.

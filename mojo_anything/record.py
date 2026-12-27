@@ -549,7 +549,8 @@ def record(
             if functions and not only:
                 plan = {"module": class_plan["module"], "functions": {}, "skipped": {}, "input_problems": []}
             else:
-                status, plan = planner.request(("plan", only, count, seed, extra), load_timeout)
+                real = extra + (captured["calls"] if captured is not None else [])  # their arrays give the typecodes
+                status, plan = planner.request(("plan", only, count, seed, extra, real), load_timeout)
                 if status != "ok":
                     raise RecordFailed(f"could not plan {target}: {status}: {plan}")
             fingerprint = _fingerprint_of(planner)
@@ -712,6 +713,8 @@ def record(
                 "module": plan["module"],
                 "target": target_path.name if target_path.suffix == ".py" else target,
                 "functions": sorted(fn for fn in report.per_fn if "." not in fn),
+                # Each array.array parameter's typecode, from the real calls: fuzz and gate draw that one.
+                **({"arrays": arrays} if (arrays := {fn: tc for fn, tc in plan.get("arrays", {}).items() if fn in report.per_fn}) else {}),
                 "skipped": report.skipped,
                 "generator": {"cases_per_function": count, "seed": seed},
                 **({"from_tests": {k: v for k, v in report.tests.items() if k != "kept"} | {"calls_per_function": test_calls}} if report.tests else {}),

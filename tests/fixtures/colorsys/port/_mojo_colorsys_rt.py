@@ -17,6 +17,7 @@ raises its own exception, class and arguments kept.
 
 from __future__ import annotations
 
+import array
 import builtins
 import importlib.util
 import itertools
@@ -32,8 +33,20 @@ from typing import Any
 # ---------------------------------------------------------------------------------------------
 
 SCALARS = {"Int": int, "Float64": float, "Bool": bool, "String": str}
-SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[UInt8] (a bytes; `mut`, a bytearray), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
+SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[UInt8] (a bytes; `mut`, a bytearray), `mut List[E]` for an array.array parameter (E its typecode's element: Int8 to UInt64, Float32, Float64), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
+# What an array.array's items are in Mojo, by typecode: `l` and `L` are 4 or 8 bytes by platform.
+ARRAY_ELEMENTS = ("Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Float32", "Float64")
+
+
+def array_element(typecode: str) -> str | None:
+    """The Mojo element type of an array of `typecode`; None for a non-numeric one."""
+    if typecode not in "bBhHiIlLqQfd":
+        return None
+    size = array.array(typecode).itemsize
+    if typecode in "fd":
+        return "Float32" if size == 4 else "Float64"
+    return ("Int" if typecode.islower() else "UInt") + str(8 * size)
 
 
 class UnsupportedType(ValueError):
@@ -42,7 +55,7 @@ class UnsupportedType(ValueError):
 
 @dataclass(frozen=True)
 class MojoType:
-    name: str  # Int, Float64, Bool, String, PythonObject, NoneType, List, Optional, Tuple, Bytes, ByteArray
+    name: str  # Int, Float64, Bool, String, PythonObject, NoneType, List, Optional, Tuple, Bytes, ByteArray, Array
     args: tuple[MojoType, ...] = ()
 
     def __str__(self) -> str:
@@ -50,12 +63,23 @@ class MojoType:
         # takes them for a list. Both are `List[UInt8]` in Mojo.
         if self.name in ("Bytes", "ByteArray"):
             return "List[UInt8]"
+        if self.name == "Array":  # an array.array (`mut`, written back), its element type the typecode's
+            return f"List[{self.args[0].name}]"
         return self.name if not self.args else f"{self.name}[{', '.join(map(str, self.args))}]"
 
     @property
     def spelled(self) -> str:
-        """As a parameter writes it, the convention included: what `parse` reads back."""
+        """What `parse` reads back: as a parameter writes it, the convention included; an
+        array.array's `mut Array[E]` (port.mojo writes `mut List[E]`, which bridge reads as one
+        only for a parameter the original hints array.array)."""
+        if self.name == "Array":
+            return f"mut Array[{self.args[0].name}]"
         return "mut List[UInt8]" if self.name == "ByteArray" else str(self)
+
+    @property
+    def shown(self) -> str:
+        """As port.mojo writes it."""
+        return f"mut {self}" if self.name == "Array" else self.spelled
 
     @property
     def ident(self) -> str:
@@ -69,6 +93,9 @@ def parse(text: str) -> MojoType:
     text = text.strip()
     if text.startswith("mut ") and " ".join(text[4:].split()) == "List[UInt8]":
         return MojoType("ByteArray")
+    compact = "".join(text.split())
+    if compact.startswith("mutArray[") and compact.endswith("]") and compact[9:-1] in ARRAY_ELEMENTS:
+        return MojoType("Array", (MojoType(compact[9:-1]),))
     if "[" not in text:
         if text in SCALARS or text in ("PythonObject", "NoneType"):
             return MojoType(text)
@@ -138,6 +165,13 @@ def fits(value: Any, t: MojoType) -> str | None:
         if type(value) is bytes:
             return "a bytes, which is immutable: the port changes it in place, and only a bytearray can take the change"
         return None if type(value) is bytearray else f"{_a(type(value).__name__)}, not a bytearray"
+    if t.name == "Array":
+        if type(value) is not array.array:
+            return f"{_a(type(value).__name__)}, not an array.array"
+        element = array_element(value.typecode)
+        if element != t.args[0].name:
+            return f"an array of typecode {value.typecode!r}" + (f" ({element} items)" if element else "") + f", not one of {t.args[0].name} items"
+        return None
     if t.name == "Optional":
         return None if value is None else fits(value, t.args[0])
     if t.name == "List":
@@ -242,7 +276,7 @@ def _type(text: str) -> MojoType:
 def check(value: Any, mojo_type: str, fn: str, param: str) -> None:
     why = fits(value, _type(mojo_type))
     if why:
-        raise PortCannotTake(f"the port of {fn} takes {param}: {mojo_type}, got {why}; if the original takes it, declare {param} as PythonObject in port.mojo and run bridge refresh")
+        raise PortCannotTake(f"the port of {fn} takes {param}: {_type(mojo_type).shown}, got {why}; if the original takes it, declare {param} as PythonObject in port.mojo and run bridge refresh")
 
 
 def exception_for(message: str) -> Exception:
@@ -265,14 +299,14 @@ def exception_for(message: str) -> Exception:
 
 
 def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> None:
-    """Refuse a list or bytearray the port changes that is also another parameter, or inside one
+    """Refuse a list, bytearray or array the port changes that is also another parameter, or inside one
     at any depth (a row of a list of lists): the port gets copies, the original one object."""
     for name in mutated:
         i = names.index(name)
         for j, other in enumerate(values):
             if j != i and _holds(other, values[i], set()):
                 where = names[j] if other is values[i] else f"inside {names[j]}"
-                kind = "bytearray" if type(values[i]) is bytearray else "list"
+                kind = {bytearray: "bytearray", array.array: "array"}.get(type(values[i]), "list")
                 raise PortCannotTake(f"{fn} gets the same {kind} for {name} and {where}; the port changes copies, so it cannot share the change")
 
 

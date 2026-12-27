@@ -30,13 +30,19 @@ pixi run python -m mojo_anything.record path/to/unit.py --out recordings/unit --
 
 ## What it generates
 
-From type hints when present (`int`, `float`, `str`, `bool`, `bytes`, `bytearray`, `None`, unions, `list`,
+From type hints when present (`int`, `float`, `str`, `bool`, `bytes`, `bytearray`, `array.array`, `None`, unions, `list`,
 `tuple`, `set`, `dict`, `Literal`). Edge values first: 0, ±1, 32- and 64-bit boundaries and beyond;
 ±0.0, halves, thirds, smallest and largest floats, NaN, infinities; empty, non-ASCII, combining,
 Turkish, Arabic-Indic digit and emoji strings, and code points from every Unicode plane, among them
 pairs that share their low 16 bits (`A` and U+10041). Then seeded random draws, strings included,
 whose characters also come from every plane, and bytes (empty, NUL, all 256 values, random runs of
-up to 300; a bytearray holds the same, a new one for each call). A third of the calls omit parameters with defaults, to exercise them. One in eight gives
+up to 300; a bytearray holds the same, a new one for each call). An `array.array` parameter takes
+the typecode of the arrays the real calls give it (`--inputs`, `--from-tests`): a function with
+none, or with two typecodes for one parameter, or with an array inside another parameter
+(`list[array]`, `array | None`), is left out with that reason; a malformed `$array` line in
+`--inputs` fails the record with its own reason. Its arrays, a new one
+each call, hold the typecode's range ends and small values (a float32's for `f`), up to 40 items;
+`unit.arrays` in the recording keeps each parameter's typecode for fuzz and gate. A third of the calls omit parameters with defaults, to exercise them. One in eight gives
 same-typed parameters equal values (as copies), to reach `a == b` branches and grey colors.
 
 Without a hint, a parameter takes its default's type, or is a number when the body only does
@@ -157,7 +163,8 @@ special method (`__eq__`, `__add__`), is an instance made by a constructor call 
 
 A class is left out, with why, when:
 - it has a base, `__slots__`, a property or a static or class method, or a method fails the rule a
-  function gets (the environment, the clock, mutable module state, `*args`);
+  function gets (the environment, the clock, mutable module state, `*args`), or takes an
+  `array.array` (its typecode cannot be learnt yet);
 - a state breaks the rule on fields: each holds a deeply immutable value, exactly a list, dict or
   set of them, or a list of such lists with no row twice (checked on every state, the instances
   among the arguments and results too);

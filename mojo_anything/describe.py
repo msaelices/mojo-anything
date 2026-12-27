@@ -90,6 +90,17 @@ def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool
             "mojo": instances.get(p.name) or ("List[UInt8]" if p.name in bytearrays else mojo_types.from_shape(shaped.shape)),
             "default": None,
         }
+        # An array.array: PythonObject until the port declares `mut List[E]` with E its typecode's
+        # element type (record finds the typecode in the real calls; bridge runs before it).
+        # One with a default stays PythonObject (a method's is refused below).
+        # What record refuses, refused here too, so analyze blocks it: a method's array (its
+        # typecode cannot be learnt yet) and an array inside another parameter.
+        if method and generate._holds_array(shaped.shape):
+            raise generate.Unrecordable(generate.method_array_reason(p.name))
+        if shaped.shape != "array" and generate._holds_array(shaped.shape):
+            raise generate.Unrecordable(generate.nested_array_reason(p.name))
+        if shaped.shape == "array" and p.default is inspect.Parameter.empty:
+            entry["array"] = True
         if p.default is not inspect.Parameter.empty:
             entry["default"] = _literal(p.default)
             if entry["default"] is None:

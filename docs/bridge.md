@@ -74,6 +74,7 @@ with `--fn` that cannot be bridged makes `new` fail.
 | `bool`, `str` | `Bool`, `String` | exactly that type |
 | `bytes` | `List[UInt8]` | a `bytes` (not a `bytearray`), copied in one go each way: about 2 µs in and 1 µs out, plus 0.1 ms per megabyte, where a list pays per item |
 | `bytearray` (a parameter) | `mut List[UInt8]` | a `bytearray` (not a `bytes`), copied in and written back into the caller's in one go each: about 3 µs a call plus 0.1 ms per megabyte |
+| `array.array` (a parameter) | `mut List[E]`, E its typecode's element type (below) | an `array.array` of a typecode whose items are E, copied in and written back into the caller's in one go each, as a bytearray |
 | `list[T]` | `List[T]` | a `list` whose items are exactly `T` |
 | `list[list[T]]`, `list[list[list[T]]]` | `List[List[T]]`, `List[List[List[T]]]` | a `list` of `list`s, down to items exactly `T` |
 | `tuple[T, U]` | `Tuple[T, U]` | a `tuple` of that length and those types |
@@ -105,6 +106,29 @@ caller holds a `memoryview` of it) reaches the caller as itself. A `bytearray` r
 parameter with a default (never a bytearray: it would be shared by every call), or one of a method,
 stays `PythonObject` (a `List[UInt8]` result is a `bytes`, and methods write nothing
 back). record refuses a function that returns its bytearray argument, as it does a list.
+
+An `array.array` parameter (#121) starts as `PythonObject` in the stub, which names it: bridge runs
+before record, and a hint says no typecode. Declare it `mut List[E]`, E the element type of the
+typecode the original's real calls use (record finds it in `--inputs` and `--from-tests`, and
+refuses a function with no array there, or two typecodes for one parameter):
+
+| Typecode | `b` | `B` | `h` | `H` | `i` | `I` | `l` | `L` | `q` | `Q` | `f` | `d` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| E | `Int8` | `UInt8` | `Int16` | `UInt16` | `Int32` | `UInt32` | `Int64`* | `UInt64`* | `Int64` | `UInt64` | `Float32` | `Float64` |
+
+\* `l` and `L` are 4 bytes on some platforms (`Int32`, `UInt32`): the runtime checks the array's
+item size, not its letter. An array whose items are not E is refused (`PortCannotTake`), and so is
+anything but an exact `array.array` (the bindings check again before copying, for a call that
+skips the shim). The bindings write the port's list back as for a bytearray: in place when
+its length is the same, else by `xs[:] = ...` (a `BufferError` while the caller holds a memoryview
+reaches the caller as itself), even when the port raises (then that `BufferError`, not the port's
+error, reaches the caller, as for a bytearray). Without `mut`, or with another element
+type, refresh refuses. Assigning a value its typecode cannot hold raises `OverflowError` in the
+original (`array('i')[0] = 2**31`); E wraps in Mojo: the port checks and raises it (analyze says
+so). An array result stays `PythonObject`. Refused, each with the reason: a method or constructor
+taking an array (the whole class: record cannot learn its typecode yet), an array inside another
+parameter (`list[array]`, `array | None`), an array default (not a literal), `u` and `w` arrays
+(characters), and a function returning its array argument.
 
 A list of lists cannot be `mut`: writing it
 back would put new inner lists in the caller's list, where the original changes the caller's own;

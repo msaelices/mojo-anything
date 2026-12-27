@@ -5,11 +5,14 @@ Deterministic: the same function, seed and count give the same calls.
 
 from __future__ import annotations
 
+import array
 import ast
 import copy
 import inspect
+import math
 import os
 import random
+import struct
 import sys
 import textwrap
 import types
@@ -80,6 +83,8 @@ def shape_of(hint: Any) -> Any:
     if hint is typing.Any:
         return "unknown"
     origin, args = typing.get_origin(hint), typing.get_args(hint)
+    if hint is array.array or origin is array.array:  # its typecode comes from real calls (`array_typecodes`)
+        return "array"
     if origin in (typing.Union, types.UnionType):
         return ("union", tuple(shape_of(a) for a in args))
     if origin in (list, typing.List) or hint is list:
@@ -175,6 +180,23 @@ class Generator:
         lo, hi = self.rng.choice(STR_RANGES)
         return chr(self.rng.randint(lo, hi))
 
+    def array_item(self, typecode: str, i: int, slot: int) -> Any:
+        """An item an array of `typecode` holds: its range's ends and small values, or a float
+        (a float32 one for `f`)."""
+        if typecode in "fd":
+            value = self.value("float", i, slot)
+            if typecode == "d":
+                return value
+            if math.isfinite(value) and abs(value) > 3.4e38:  # beyond a float32: what storing it gives
+                value = math.copysign(math.inf, value)
+            return struct.unpack("f", struct.pack("f", value))[0]
+        bits = 8 * array.array(typecode).itemsize
+        lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if typecode.islower() else (0, (1 << bits) - 1)
+        edges = [v for v in (0, 1, -1, 2, 7, 100, lo, hi, lo + 1, hi - 1, 255, 256, 65535) if lo <= v <= hi]
+        if i < 64 or self.rng.random() < 0.5:
+            return edges[(i + 3 * slot) % len(edges)]
+        return self.rng.randint(lo, hi)
+
     def value(self, shape: Any, i: int, slot: int, depth: int = 0) -> Any:
         """The value for case `i` of parameter number `slot`. The first cases walk the edge lists;
         later ones draw from them and from random values."""
@@ -201,6 +223,11 @@ class Generator:
             return bytes(self.rng.randrange(256) for _ in range(length))
         if shape == "bytearray":  # a new one each call: the function may change it
             return bytearray(self.value("bytes", i, slot, depth))
+        if shape == "array":
+            raise Unrecordable("an array.array whose typecode no real call shows")
+        if isinstance(shape, tuple) and shape[0] == "array":  # a new one each call, of the recorded typecode
+            n = 0 if depth > 2 else (i + slot) % 6 if edge else self.rng.randint(0, 40)
+            return array.array(shape[1], [self.array_item(shape[1], i + k * 7 + 1, slot + k + 1) for k in range(n)])
         if shape == "none":
             return None
         if shape == "unknown":
@@ -487,10 +514,75 @@ def params_of(fn, placeholders: frozenset[str] = frozenset()) -> list[Param]:
     return out
 
 
-def calls_for(fn, count: int, seed: int, placeholders: frozenset[str] = frozenset()) -> list[tuple[list[Any], dict[str, Any]]]:
+def _holds_array(shape: Any) -> bool:
+    """Whether an array.array is anywhere in `shape`."""
+    if shape == "array":
+        return True
+    if not isinstance(shape, tuple):
+        return False
+    kind = shape[0]
+    if kind == "array":
+        return True
+    if kind in ("union", "tuple"):
+        return any(_holds_array(s) for s in shape[1])
+    if kind == "dict":
+        return _holds_array(shape[1]) or _holds_array(shape[2])
+    if kind in ("list", "set", "frozenset", "list-as-tuple"):
+        return _holds_array(shape[1])
+    return False
+
+
+def nested_array_reason(name: str) -> str:
+    return f"has an array.array inside the parameter {name}: only a parameter that is one is taken"
+
+
+def method_array_reason(name: str) -> str:
+    return f"a method takes an array.array ({name}): not supported yet (a function's parameter is)"
+
+
+def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[str, str]:
+    """The typecode of each array.array parameter, from real calls (`--inputs`, the tests'):
+    one per parameter (the port takes one element type). Raises `Unrecordable` with the reason
+    for a parameter no call gives an array, or two typecodes."""
+    params = params_of(fn)
+    wanted = [p.name for p in params if p.shape == "array"]
+    for p in params:
+        if p.shape != "array" and _holds_array(p.shape):
+            raise Unrecordable(nested_array_reason(p.name))
+    if not wanted:
+        return {}
+    sig = inspect.signature(fn)
+    seen: dict[str, set[str]] = {name: set() for name in wanted}
+    for args, kwargs in calls:
+        try:
+            bound = sig.bind(*args, **kwargs)
+        except TypeError:
+            continue
+        for name in wanted:
+            value = bound.arguments.get(name)
+            if type(value) is array.array:
+                seen[name].add(value.typecode)
+    out = {}
+    for name in wanted:
+        if not seen[name]:
+            raise Unrecordable(f"takes an array.array ({name}) and no real call shows its typecode: give some with --inputs or --from-tests")
+        if len(seen[name]) > 1:
+            raise Unrecordable(f"takes arrays of typecodes {', '.join(sorted(seen[name]))} for {name}: the port takes one element type")
+        out[name] = seen[name].pop()
+    return out
+
+
+def calls_for(fn, count: int, seed: int, placeholders: frozenset[str] = frozenset(),
+              typecodes: dict[str, str] | None = None) -> list[tuple[list[Any], dict[str, Any]]]:
     """`count` deterministic calls: (args, kwargs). Parameters with defaults are sometimes left
-    out, so the defaults are exercised too."""
+    out, so the defaults are exercised too. `typecodes`: each array.array parameter's
+    (`array_typecodes`)."""
     params = params_of(fn, placeholders)
+    for k, p in enumerate(params):
+        if p.shape == "array":
+            if not (typecodes or {}).get(p.name):
+                raise Unrecordable(f"takes an array.array ({p.name}) and no real call shows its typecode: give some with --inputs or --from-tests")
+            params[k] = Param(p.name, p.kind, ("array", typecodes[p.name]), p.has_default, p.default)
     gen = Generator(seed)
     calls = []
     optional = [k for k, p in enumerate(params) if p.has_default]
