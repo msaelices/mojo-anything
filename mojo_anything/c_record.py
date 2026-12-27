@@ -14,6 +14,7 @@ import json
 import math
 import os
 import random
+import select
 import struct
 import subprocess
 import sys
@@ -112,17 +113,23 @@ def generate(fn: c_unit.Function, count: int, seed: int) -> list[list]:
 class CLibrary:
     """A compiled C library, called through `_c_worker` in its own process."""
 
-    def __init__(self, library: Path, unit_description: dict):
+    def __init__(self, library: Path, unit_description: dict, load_timeout: float = 60.0):
         root = str(Path(__file__).resolve().parent.parent)  # mojo-anything, importable from any folder
         env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH")])), "LC_ALL": "C"}
         self.proc = subprocess.Popen([sys.executable, "-m", "mojo_anything._c_worker", str(library)],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
         self.proc.stdin.write(json.dumps(unit_description) + "\n")
         self.proc.stdin.flush()
+        ready, _, _ = select.select([self.proc.stdout], [], [], load_timeout)
+        if not ready:  # a constructor that never returns
+            self.proc.kill()
+            self.close()
+            raise CRecordFailed(f"{library.name} did not load in {load_timeout:g}s (a constructor that does not return?)")
         first = json.loads(self.proc.stdout.readline() or "{}")
         if "missing" in first:
             self.close()
-            raise CRecordFailed(f"{library.name} does not export {', '.join(first['missing'])}: compiled out (an #ifdef?) or static")
+            raise CRecordFailed(f"{library.name} does not export {', '.join(first['missing'])}: compiled out by an #if"
+                                " (the stand-in headers in mojo_anything/c_headers define fewer macros than libc's?)")
         if not first.get("ready"):
             self.close()
             raise CRecordFailed(f"{library.name} could not be loaded")
@@ -133,7 +140,10 @@ class CLibrary:
         line = self.proc.stdout.readline()
         if not line:
             raise CRecordFailed("the C worker stopped")
-        return json.loads(line)
+        out = json.loads(line)
+        if "internal" in out:
+            raise CRecordFailed(f"calling {fn} failed in this tool, not in the original: {out['internal']}")
+        return out
 
     def close(self) -> None:
         with contextlib.suppress(Exception):
@@ -162,7 +172,8 @@ def case_of(fn: str, args: list, out: dict, src: str) -> Case | None:
 
 
 def record_c(target: str, out: Path, *, functions: list[str] | None = None, inputs: list[dict] | None = None, count: int = 200,
-             seed: int = 0, timeout: float = 5.0, compare_messages: bool = False, float_tolerance: float | None = None):
+             seed: int = 0, timeout: float = 5.0, load_timeout: float = 60.0, compare_messages: bool = False,
+             float_tolerance: float | None = None):
     from mojo_anything.record import Report
 
     source = Path(target).resolve()
@@ -174,6 +185,7 @@ def record_c(target: str, out: Path, *, functions: list[str] | None = None, inpu
     except c_unit.CUnitError as e:
         raise CRecordFailed(str(e)) from None
     report = Report()
+    read = set(unit.functions) | set(unit.refused)
     for name, why in unit.refused.items():
         report.skipped[name] = why
     wanted = functions or list(unit.functions)
@@ -186,29 +198,46 @@ def record_c(target: str, out: Path, *, functions: list[str] | None = None, inpu
         unit.functions = {n: unit.functions[n] for n in wanted}
     if not unit.functions:
         raise CRecordFailed(f"{source.name} has no function v1 can check")
+    if count < 0 or (count == 0 and not inputs):
+        raise CRecordFailed("--cases must be positive (0 only with --inputs)")
     calls: list[tuple[str, list, str]] = []
     for name, fn in unit.functions.items():
         calls += [(name, args, "generated") for args in generate(fn, count, seed)] if count else []
+    seen = {json.dumps([fn, [encode_value(a) for a in args]]) for fn, args, _ in calls}
     for call in inputs or []:
+        if "fn" not in call:
+            raise CRecordFailed("--inputs: a C unit takes calls ({\"fn\": name, \"args\": [...]}), not sequences on a class")
         if call["fn"] not in unit.functions:
             raise CRecordFailed(f"--inputs calls {call['fn']}, which is not recorded")
         if call.get("kwargs"):
             raise CRecordFailed(f"--inputs: a C function takes no keyword arguments ({call['fn']})")
-        calls.append((call["fn"], [decode_value(a) for a in call["args"]], "inputs"))
+        args = [decode_value(a) for a in call["args"]]
+        key = json.dumps([call["fn"], call["args"]])
+        if key in seen:  # already a generated or an earlier input call
+            calls = [(f, a, "inputs" if json.dumps([f, [encode_value(x) for x in a]]) == key else s) for f, a, s in calls]
+            continue
+        seen.add(key)
+        calls.append((call["fn"], args, "inputs"))
     with tempfile.TemporaryDirectory(prefix="mojo-anything-c-") as scratch:
         try:
             library = c_unit.compile_library(source, Path(scratch) / f"lib{source.stem}.so")
         except c_unit.CUnitError as e:
             raise CRecordFailed(str(e)) from None
         description = unit.describe()
-        with CLibrary(library, description) as first, CLibrary(library, description) as second:
+        exported = c_unit.exported_functions(library)
+        if exported is not None:
+            unread = sorted(exported - read)
+            if unread:
+                report.warnings.append(f"{', '.join(unread)}: exported by the library but not read from {source.name}"
+                                       " (an #if the stand-in headers in mojo_anything/c_headers decide differently from libc's?)")
+        with CLibrary(library, description, load_timeout) as first, CLibrary(library, description, load_timeout) as second:
             answers = [(fn, args, src, first.call(fn, args, timeout)) for fn, args, src in calls]
             again = [second.call(fn, args, timeout) for fn, args, _ in reversed(calls)][::-1]
     cases: list[Case] = []
     invalid = Counter()
     unstable: dict[str, str] = {}
     for (fn, args, src, a), b in zip(answers, again):
-        if {k: v for k, v in a.items()} != {k: v for k, v in b.items()} and "timeout" not in a:
+        if a != b:
             unstable.setdefault(fn, f"two runs of the same call differ ({json.dumps([encode_value(x) for x in args])[:120]}): "
                                     "it depends on the clock, random or the environment")
         case = case_of(fn, args, a, src)
@@ -226,6 +255,9 @@ def record_c(target: str, out: Path, *, functions: list[str] | None = None, inpu
         if left:
             raise CRecordFailed("; ".join(f"{n}: {unstable[n]}" for n in left))
     cases = [c for c in cases if c.fn in unit.functions]
+    for fn, n in sorted(invalid.items()):
+        if fn in unit.functions:
+            report.warnings.append(f"{fn}: {n} generated calls left out, their arguments do not fit the C types")
     if not cases:
         raise CRecordFailed("no case could be recorded")
     for c in cases:

@@ -105,6 +105,8 @@ def verify(recording_dir: Path, target: str, *, load_timeout: float = 60.0) -> V
         rec = read_recording(Path(recording_dir))
     except RecordingError as e:
         raise Stale(str(e)) from None
+    if rec.unit.get("language") == "c":  # #19: diff, fuzz and gate on a C unit are its next steps
+        raise Stale(f"the recording is of a C unit ({rec.unit.get('source')}): checking a port of one is not supported yet (#19)")
     recorded_target = rec.unit.get("target")
     given = Path(target).name if Path(target).suffix == ".py" else target
     if recorded_target != given:

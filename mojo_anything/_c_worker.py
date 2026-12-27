@@ -6,8 +6,13 @@ one call per line, `{"fn": name, "args": [encoded...], "timeout": seconds}`. For
 writes one JSON line: `{"ok": value, "args_after": [...], "errno": n, "stdout": text}`, or
 `{"crash": "SIGSEGV", "stdout": text}` (a signal, or `exit N` for a call that ended the
 process), `{"timeout": true, "stdout": text}`, or `{"invalid": why}` for arguments the C types
-cannot hold. The locale is C; the library is loaded once, before the forks, so each call starts
-from its state at load.
+cannot hold, or `{"internal": why}` when this tool failed in the child. The locale is C; the
+library is loaded once, before the forks, so each call starts from its state at load.
+
+The protocol has its own descriptor: fd 1 is /dev/null while the library loads (a constructor
+that prints cannot corrupt it) and each child's stdout pipe during a call. A child reads
+/dev/null on stdin, writes C's stdout unbuffered (output before a crash is kept), and only the
+child itself reports: a process the C code forks leaves without writing.
 """
 
 from __future__ import annotations
@@ -30,18 +35,32 @@ def _write_all(fd: int, data: bytes) -> None:
         data = data[os.write(fd, data):]
 
 
+def _unbuffer_stdout(libc) -> None:
+    """C's stdout unbuffered in the child, so what it printed before a crash is kept."""
+    for symbol in ("stdout", "__stdoutp"):  # glibc and musl; macOS
+        try:
+            stream = ctypes.c_void_p.in_dll(libc, symbol)
+        except ValueError:
+            continue
+        libc.setvbuf.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_size_t]
+        libc.setvbuf(stream, None, 2, 0)  # _IONBF
+        return
+
+
 def run_one(library, libc, fn: c_unit.Function, args: list, timeout: float, cache: dict) -> dict:
     result_r, result_w = os.pipe()
     out_r, out_w = os.pipe()
-    sys.stdout.flush()
     pid = os.fork()
     if pid == 0:  # the child: call once, report, leave without running any Python cleanup
         try:
+            me = os.getpid()
+            os.close(sys.stdout.fileno())  # the protocol: the C code cannot reach it
             os.close(result_r)
             os.close(out_r)
             os.dup2(out_w, 1)
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, 2)
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+            _unbuffer_stdout(libc)
             try:
                 ctypes.set_errno(0)
                 value, after = c_unit.call(library, fn, args, cache)
@@ -49,8 +68,11 @@ def run_one(library, libc, fn: c_unit.Function, args: list, timeout: float, cach
                 payload = {"ok": encode_value(value), "args_after": [encode_value(a) for a in after], "errno": errno}
             except c_unit.CUnitError as e:
                 payload = {"invalid": str(e)}
+            except Exception as e:  # this tool's failure, not the original's
+                payload = {"internal": f"{type(e).__name__}: {e}"}
             libc.fflush(None)
-            _write_all(result_w, json.dumps(payload).encode())
+            if os.getpid() == me:  # a process the C code forked does not report
+                _write_all(result_w, json.dumps(payload).encode())
         finally:
             os._exit(0)
     os.close(result_w)
@@ -95,11 +117,16 @@ def run_one(library, libc, fn: c_unit.Function, args: list, timeout: float, cach
 
 def main(argv: list[str]) -> int:
     os.environ["LC_ALL"] = "C"
+    protocol = os.fdopen(os.dup(1), "w", buffering=1)
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    sys.stdout = protocol
+    description = json.loads(sys.stdin.readline())
+    c_unit.configure_char(description.get("char", "signed") == "signed")
+    locale.setlocale(locale.LC_ALL, "C")  # the C library's own setlocale
     library = ctypes.CDLL(os.path.abspath(argv[0]), use_errno=True)
     libc = ctypes.CDLL(None)
     libc.fflush.argtypes = [ctypes.c_void_p]
-    locale.setlocale(locale.LC_ALL, "C")  # the C library's own setlocale
-    description = json.loads(sys.stdin.readline())
+    libc.fflush(None)  # what a constructor printed goes to /dev/null now, not into a call's stdout
     functions = {name: c_unit.Function(name, d["params"], d["returns"]) for name, d in description["functions"].items()}
     missing = [name for name in functions if not hasattr(library, name)]
     if missing:

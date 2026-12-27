@@ -755,12 +755,15 @@ def main(argv: list[str] | None = None) -> int:
             print("record failed: --from-tests is for Python units", file=sys.stderr)
             return 1
         try:
-            if args.float_tolerance is not None and args.float_tolerance > MAX_TOLERANCE_WITHOUT_FLAG and not args.allow_large_tolerance:
-                raise RecordFailed(f"--float-tolerance above {MAX_TOLERANCE_WITHOUT_FLAG} needs --allow-large-tolerance")
+            if args.float_tolerance is not None:
+                if not (args.float_tolerance > 0):
+                    raise RecordFailed("--float-tolerance must be positive")
+                if args.float_tolerance > MAX_TOLERANCE_WITHOUT_FLAG and not args.allow_large_tolerance:
+                    raise RecordFailed(f"--float-tolerance above {MAX_TOLERANCE_WITHOUT_FLAG} hides real differences; pass --allow-large-tolerance only if the user decided so")
             report = c_record.record_c(args.target, args.out, functions=args.functions, inputs=_read_inputs(args.inputs) if args.inputs else None,
-                                       count=args.cases, seed=args.seed, timeout=args.timeout, compare_messages=args.messages,
-                                       float_tolerance=args.float_tolerance)
-        except (RecordFailed, c_record.CRecordFailed) as e:
+                                       count=args.cases, seed=args.seed, timeout=args.timeout, load_timeout=args.load_timeout,
+                                       compare_messages=args.messages, float_tolerance=args.float_tolerance)
+        except (RecordFailed, c_record.CRecordFailed, RecordingError) as e:
             print(f"record failed: {e}", file=sys.stderr)
             return 1
         print(report.text())
