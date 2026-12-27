@@ -16,8 +16,9 @@ name (`src/regex` is `regex`). Nothing is fetched without the user's yes
 file is the one the entry names, and builds `<cache>/build/<compiler>/<module>.mojoc` with the
 installed compiler, against the sources it needs and nothing else. `analyze` proposes one where
 the channel's build lags. `bridge build` (and gate's own build) trusts no file built earlier: it
-builds the packages a port imports again, from the pinned commit's files as git's objects hold
-them, verified against their hashes (`pinned_copy`), not from the checkout's files. The package is compiled into the
+builds the packages a port imports again, from the pinned commit's blobs as git's objects hold
+them, verified against their hashes and written unfiltered (`pinned_copy`), not from the
+checkout's files. The package is compiled into the
 extension, so nothing of it ships with the port.
 """
 
@@ -31,7 +32,6 @@ import os
 import re
 import shutil
 import subprocess
-import tarfile
 import tempfile
 import time
 from datetime import date
@@ -160,24 +160,32 @@ def plan(matrix: dict, name: str) -> str:
     return "\n".join(lines)
 
 
-def _run(argv: list[str], *, timeout: float, **kwargs) -> subprocess.CompletedProcess:
+def _run(argv: list[str], *, timeout: float, text: bool = True, **kwargs) -> subprocess.CompletedProcess:
+    if "input" not in kwargs:
+        kwargs["stdin"] = subprocess.DEVNULL
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, **kwargs)
+        return subprocess.run(argv, capture_output=True, text=text, timeout=timeout, **kwargs)
     except subprocess.TimeoutExpired:
         raise SourceError(f"{argv[0]} {argv[1]} took over {timeout:.0f} s") from None
     except OSError as e:
         raise SourceError(f"cannot run {argv[0]}: {e}") from None
 
 
-def _git(args: list[str], cwd: Path) -> str:
-    # Nothing from the caller's git: no GIT_* variables (GIT_DIR would point it at another
-    # repository), no global or system config, no hooks; only the protocols a `repo` may use.
+def _git(args: list[str], cwd: Path, *, data: bytes | None = None) -> str | bytes:
+    """git's output: text, or with `data` (its input) bytes as they are.
+    Nothing from the caller's git: no GIT_* variables (GIT_DIR would point it at another
+    repository), no global or system config, no hooks; only the protocols a `repo` may use."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env |= {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_NO_REPLACE_OBJECTS": "1"}
     # The repository's own config can run programs (fsmonitor) or hide changes: none of it.
     config = ["-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"]
     for protocol in PROTOCOLS:
         config += ["-c", f"protocol.{protocol}.allow=always"]
+    if data is not None:
+        run = _run(["git", *config, *args], timeout=GIT_TIMEOUT, cwd=cwd, env=env, text=False, input=data)
+        if run.returncode != 0:
+            raise SourceError(f"git {' '.join(args)}: {run.stderr.decode('utf-8', 'replace').strip()}")
+        return run.stdout
     run = _run(["git", *config, *args], timeout=GIT_TIMEOUT, cwd=cwd, env=env)
     if run.returncode != 0:
         raise SourceError(f"git {' '.join(args)}: {(run.stderr or run.stdout).strip()}")
@@ -205,7 +213,10 @@ def checkout(entry: dict, cache_dir: Path | None = None) -> Path:
 def pinned_copy(entry: dict, into: Path, cache_dir: Path | None = None) -> Path:
     """The pinned commit's files, from the fetched repository, written into `into` (nothing is
     fetched here). Read from git's objects, verified against their hashes first, not from the
-    checkout's files: an edit there, hidden from `git status` or not, does not count."""
+    checkout's files: an edit there, hidden from `git status` or not, does not count. Each file
+    is written as its blob holds it (`git cat-file`, which applies no attributes, filters or
+    line-ending conversion the repository's own config could set); links and submodules are not
+    written."""
     tree = (cache_dir or CACHE_DIR) / f"{entry['name']}-{entry['commit'][:12]}" / "tree"
     why = f"{entry['name']} is not fetched at the commit the matrix pins ({entry['commit'][:12]})"
     if not (tree / ".git").is_dir():
@@ -214,14 +225,33 @@ def pinned_copy(entry: dict, into: Path, cache_dir: Path | None = None) -> Path:
         _git(["fsck", "--full", "--no-dangling", "--no-progress"], tree)
         if _git(["rev-parse", "--verify", "--quiet", entry["commit"] + "^{commit}"], tree) != entry["commit"]:
             raise SourceError(why)
-        into.mkdir(parents=True, exist_ok=True)
-        archive = into.parent / f".{into.name}.tar"
-        _git(["archive", "--format=tar", "-o", str(archive), entry["commit"]], tree)
-    except SourceError as e:
+        listing = _git(["ls-tree", "-r", "-z", "--full-tree", entry["commit"]], tree, data=b"")
+        files = []
+        for record in listing.split(b"\0"):
+            if not record:
+                continue
+            meta, path = record.split(b"\t", 1)
+            mode, kind, sha = meta.split()
+            if kind == b"blob" and mode in (b"100644", b"100755"):  # not a link (120000) nor a submodule
+                files.append((path.decode("utf-8", "surrogateescape"), sha.decode()))
+        blobs = _git(["cat-file", "--batch"], tree, data="".join(f"{sha}\n" for _, sha in files).encode())
+    except (SourceError, ValueError) as e:
         raise SourceError(f"{why}, or its repository was changed ({str(e)[:200]})") from None
-    with tarfile.open(archive) as tar:
-        tar.extractall(into, filter="data")  # no links out, no devices, no absolute paths
-    archive.unlink()
+    pos = 0
+    for path, sha in files:
+        end = blobs.index(b"\n", pos)
+        head = blobs[pos:end].split()
+        if len(head) != 3 or head[0].decode() != sha or head[1] != b"blob":
+            raise SourceError(f"{why}, or its repository was changed (git cat-file gave {blobs[pos:end][:80]!r})")
+        size = int(head[2])
+        content = blobs[end + 1:end + 1 + size]
+        pos = end + 1 + size + 1
+        parts = path.split("/")
+        if path.startswith("/") or any(p in ("", ".", "..", ".git") for p in parts):
+            raise SourceError(f"{entry['name']}: the commit holds a path {path!r} that is not a plain file of the repository")
+        target = into.joinpath(*parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
     return into
 
 

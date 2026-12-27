@@ -316,6 +316,13 @@ def test_no_file_built_earlier_is_trusted_and_a_changed_checkout_is_refused(tmp_
     assert not subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True, text=True).stdout
     bridge.build(out)
     assert _quad(out) == "20"
+    # Nor do the repository's attributes and filters, which `git archive` would run.
+    (tree / ".git" / "info").mkdir(exist_ok=True)
+    (tree / ".git" / "info" / "attributes").write_text("* filter=evil\n")
+    marker = tmp_path / "filter-ran"
+    subprocess.run(["git", "config", "filter.evil.smudge", f"touch {marker}; sed s/2/3/"], cwd=tree, check=True)
+    bridge.build(out)
+    assert _quad(out) == "20" and not marker.exists()
     # An object changed in the repository is refused.
     blob = subprocess.run(["git", "rev-parse", "HEAD:src/base/__init__.mojo"], cwd=tree, capture_output=True, text=True).stdout.strip()
     obj = tree / ".git" / "objects" / blob[:2] / blob[2:]

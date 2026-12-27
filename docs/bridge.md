@@ -203,8 +203,9 @@ A port may import a community package that lags on the channel but builds from i
 folder defines itself is the port's) and builds against them, and only them, with what they
 need. No file built earlier is trusted: each package is built again, into a scratch folder, from
 the pinned commit's files as the fetched repository's objects hold them (`git fsck` checks them
-against their hashes, then `git archive` writes them out), not from the checkout's files, which
-could be edited and the edit hidden from `git status`. gate's own build and its run of the port's
+against their hashes, then `git cat-file` writes each blob as it is, with none of the filters or
+attributes the repository's own config could set), not from the checkout's files, which could be
+edited and the edit hidden from `git status`. Links and submodules are not written. gate's own build and its run of the port's
 tests do the same. A package not fetched, fetched at another commit than the matrix pins, or whose
 repository was changed, is refused with the command to fetch it: `capabilities source NAME --yes`, run only with the user's yes. A compiler with no
 matrix of its own has no source builds (the build says which Mojo the package is for).
