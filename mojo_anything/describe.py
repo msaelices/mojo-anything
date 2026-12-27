@@ -92,7 +92,7 @@ def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool
         }
         # An array.array: PythonObject until the port declares `mut List[E]` with E its typecode's
         # element type (record finds the typecode in the real calls; bridge runs before it).
-        # A method's, or one with a default, stays PythonObject, as a bytearray's does.
+        # One with a default stays PythonObject (a method's is refused below).
         # What record refuses, refused here too, so analyze blocks it: a method's array (its
         # typecode cannot be learnt yet) and an array inside another parameter.
         if method and generate._holds_array(shaped.shape):
