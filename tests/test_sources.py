@@ -309,14 +309,29 @@ def test_no_file_built_earlier_is_trusted_and_a_changed_checkout_is_refused(tmp_
     (built / "top.mojoc").write_bytes(b"not a package")  # a planted build is never read
     bridge.build(out)
     assert _quad(out) == "20"
+    # The checkout's files are not read: an edit, hidden from `git status` too, changes nothing.
     tree = next((tmp_path / "cache").glob("base-*/tree"))
     (tree / "src" / "base" / "__init__.mojo").write_text("def twice(x: Int) -> Int:\n    return 3 * x\n")
-    with pytest.raises(bridge.BridgeFailed, match="its checkout was changed"):
+    subprocess.run(["git", "update-index", "--assume-unchanged", "src/base/__init__.mojo"], cwd=tree, check=True)
+    assert not subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True, text=True).stdout
+    bridge.build(out)
+    assert _quad(out) == "20"
+    # An object changed in the repository is refused.
+    blob = subprocess.run(["git", "rev-parse", "HEAD:src/base/__init__.mojo"], cwd=tree, capture_output=True, text=True).stdout.strip()
+    obj = tree / ".git" / "objects" / blob[:2] / blob[2:]
+    if obj.is_file():  # loose (a shallow fetch may pack it instead)
+        obj.chmod(0o644)
+        obj.write_bytes(__import__("zlib").compress(b"blob 10\0def x(): 1"))
+    else:
+        pack = next((tree / ".git" / "objects" / "pack").glob("*.pack"))
+        pack.chmod(0o644)
+        data = bytearray(pack.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        pack.write_bytes(bytes(data))
+    with pytest.raises(bridge.BridgeFailed, match="or its repository was changed"):
         bridge.build(out)
-    (tree / "src" / "base" / "__init__.mojo").unlink()
-    subprocess.run(["git", "checkout", "-q", "--", "."], cwd=tree, check=True)
-    (tree / "src" / "base" / "extra.mojo").write_text("")  # an added file
-    with pytest.raises(bridge.BridgeFailed, match="its checkout was changed"):
+    shutil.rmtree(tree / ".git")
+    with pytest.raises(bridge.BridgeFailed, match="base is not fetched"):
         bridge.build(out)
 
 
@@ -337,12 +352,16 @@ def test_a_call_to_a_name_that_reaches_files_or_python_is_a_call_gate_refuses(tm
     bridge, out = _bridged(tmp_path, matrix, monkeypatch)
     sources.fetch(matrix, "top", capabilities.installed_compiler())
     info = bridge.build(out)
-    assert info["python_calls"] == ["port.mojo:6: four_times (top, built from source, reads files or reaches Python or native code)"]
+    why = "(top, built from source, reads files or reaches Python or native code)"
+    assert info["python_calls"] == [f"port.mojo:1: four_times {why}", f"port.mojo:6: four_times {why}"]
+    # Under another name too.
+    (out / "port.mojo").write_text('from top import four_times as ft\n\n\ndef quad(x: Int) raises -> Int:\n    """Original."""\n    return ft(x)\n')
+    assert bridge.build(out)["python_calls"] == [f"port.mojo:1: four_times {why}"]
 
 
 def test_a_module_of_the_port_folder_is_the_ports_and_every_imported_name_is_read(tmp_path, two, monkeypatch):
     matrix, _, _ = two
-    bridge, out = _bridged(tmp_path, matrix, monkeypatch, port='import std.math, top\n\n\ndef quad(x: Int) raises -> Int:\n    """Original."""\n    return top.four_times(x)\n')
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch, port='import std.math; import top\n\n\ndef quad(x: Int) raises -> Int:\n    """Original."""\n    return top.four_times(x)\n')
     assert [e["name"] for e in bridge.imported_sources(out, set(), "1.3.0")] == ["base", "top"]
     (out / "top.mojo").write_text("def four_times(x: Int) -> Int:\n    return 0\n")
     assert bridge.imported_sources(out, set(), "1.3.0") == []

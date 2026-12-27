@@ -753,7 +753,8 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
         reaching = {n: e["name"] for e in imported_sources(out, generated, capabilities.installed_compiler()) for n in e["reaches"]}
     except BridgeFailed:
         reaching = {}
-    reaches = re.compile(r"(?<![\w])(" + "|".join(map(re.escape, sorted(reaching))) + r")\s*[\[(]") if reaching else None
+    # Any mention, not only a call: an alias (`import read_lines as rl`) or a value takes one.
+    reaches = re.compile(r"(?<![\w])(" + "|".join(map(re.escape, sorted(reaching))) + r")\b") if reaching else None
     # The tests are spared the PythonObject rules, so the port's own code may not reach them.
     test_modules = sorted({p.stem for p in Path(out).rglob("test_*.mojo")})
     hits = []
@@ -790,7 +791,7 @@ def _imported_modules(code: str) -> set[str]:
     """The top-level modules a Mojo file imports (`import a.b as c, d` gives a and d; `from .x`
     none: relative)."""
     names = set()
-    for whole, source in IMPORT_LINE.findall(code):
+    for whole, source in IMPORT_LINE.findall(code.replace(";", "\n")):
         if source:
             names.add(source)
         for part in whole.split(","):
@@ -868,16 +869,17 @@ def source_includes(entries: list[dict], *, mojo: str = "mojo", cache_dir: Path 
         yield []
         return
     with tempfile.TemporaryDirectory(prefix="mojo-anything-sources-") as scratch:
+        built = Path(scratch) / "built"
         for entry in entries:
             try:
-                tree = source_builds.verified_tree(entry, cache_dir)
+                tree = source_builds.pinned_copy(entry, Path(scratch) / "src" / entry["name"], cache_dir)
                 source_builds.check_license(entry, tree)
-                source_builds.build(entry, tree, Path(scratch), [e for e in entries if e["name"] in _all_needs(entries, entry)], mojo=mojo)
+                source_builds.build(entry, tree, built, [e for e in entries if e["name"] in _all_needs(entries, entry)], mojo=mojo)
             except source_builds.SourceError as e:
                 top = entries[-1]["name"]
                 raise BridgeFailed(f"the port imports a package built from its source: {e}. With the user's yes, "
                                    f"`capabilities source {top} --yes`") from None
-        yield ["-I", scratch]
+        yield ["-I", str(built)]
 
 
 def _all_needs(entries: list[dict], entry: dict) -> set[str]:

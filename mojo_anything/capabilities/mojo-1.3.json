@@ -4677,6 +4677,7 @@
         "Generator",
         "NodeManager",
         "SystemTimeSource",
+        "TimeGenerator",
         "get_real_time_ns",
         "generate_secure_u16",
         "generate_secure_u64",

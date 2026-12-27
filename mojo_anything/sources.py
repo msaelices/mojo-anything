@@ -16,8 +16,8 @@ name (`src/regex` is `regex`). Nothing is fetched without the user's yes
 file is the one the entry names, and builds `<cache>/build/<compiler>/<module>.mojoc` with the
 installed compiler, against the sources it needs and nothing else. `analyze` proposes one where
 the channel's build lags. `bridge build` (and gate's own build) trusts no file built earlier: it
-builds the packages a port imports again, from the fetched checkouts, once git says each is the
-pinned commit with nothing changed or added (`verified_tree`). The package is compiled into the
+builds the packages a port imports again, from the pinned commit's files as git's objects hold
+them, verified against their hashes (`pinned_copy`), not from the checkout's files. The package is compiled into the
 extension, so nothing of it ships with the port.
 """
 
@@ -31,6 +31,7 @@ import os
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 from datetime import date
@@ -172,8 +173,9 @@ def _git(args: list[str], cwd: Path) -> str:
     # Nothing from the caller's git: no GIT_* variables (GIT_DIR would point it at another
     # repository), no global or system config, no hooks; only the protocols a `repo` may use.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env |= {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-    config = ["-c", "core.hooksPath=" + os.devnull, "-c", "protocol.allow=never"]
+    env |= {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_NO_REPLACE_OBJECTS": "1"}
+    # The repository's own config can run programs (fsmonitor) or hide changes: none of it.
+    config = ["-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"]
     for protocol in PROTOCOLS:
         config += ["-c", f"protocol.{protocol}.allow=always"]
     run = _run(["git", *config, *args], timeout=GIT_TIMEOUT, cwd=cwd, env=env)
@@ -200,17 +202,27 @@ def checkout(entry: dict, cache_dir: Path | None = None) -> Path:
     return tree
 
 
-def verified_tree(entry: dict, cache_dir: Path | None = None) -> Path:
-    """The fetched checkout of `entry`, when git says it is the pinned commit with no file changed,
-    added or ignored; else SourceError (nothing is fetched here)."""
+def pinned_copy(entry: dict, into: Path, cache_dir: Path | None = None) -> Path:
+    """The pinned commit's files, from the fetched repository, written into `into` (nothing is
+    fetched here). Read from git's objects, verified against their hashes first, not from the
+    checkout's files: an edit there, hidden from `git status` or not, does not count."""
     tree = (cache_dir or CACHE_DIR) / f"{entry['name']}-{entry['commit'][:12]}" / "tree"
+    why = f"{entry['name']} is not fetched at the commit the matrix pins ({entry['commit'][:12]})"
+    if not (tree / ".git").is_dir():
+        raise SourceError(why)
     try:
-        if tree.is_dir() and _git(["rev-parse", "HEAD"], tree) == entry["commit"] \
-                and not _git(["status", "--porcelain", "--ignored", "--untracked-files=all"], tree):
-            return tree
-    except SourceError:
-        pass
-    raise SourceError(f"{entry['name']} is not fetched at the commit the matrix pins ({entry['commit'][:12]}), or its checkout was changed")
+        _git(["fsck", "--full", "--no-dangling", "--no-progress"], tree)
+        if _git(["rev-parse", "--verify", "--quiet", entry["commit"] + "^{commit}"], tree) != entry["commit"]:
+            raise SourceError(why)
+        into.mkdir(parents=True, exist_ok=True)
+        archive = into.parent / f".{into.name}.tar"
+        _git(["archive", "--format=tar", "-o", str(archive), entry["commit"]], tree)
+    except SourceError as e:
+        raise SourceError(f"{why}, or its repository was changed ({str(e)[:200]})") from None
+    with tarfile.open(archive) as tar:
+        tar.extractall(into, filter="data")  # no links out, no devices, no absolute paths
+    archive.unlink()
+    return into
 
 
 def check_license(entry: dict, tree: Path) -> list[Path]:

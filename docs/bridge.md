@@ -202,10 +202,11 @@ A port may import a community package that lags on the channel but builds from i
 `bridge build` reads the port's own Mojo files for imports of those packages (a module the port
 folder defines itself is the port's) and builds against them, and only them, with what they
 need. No file built earlier is trusted: each package is built again, into a scratch folder, from
-its fetched checkout, once git says the checkout is the pinned commit with no file changed or
-added. gate's own build and its run of the port's tests do the same. A package not fetched,
-fetched at another commit than the matrix pins, or changed since, is refused with the command to
-fetch it: `capabilities source NAME --yes`, run only with the user's yes. A compiler with no
+the pinned commit's files as the fetched repository's objects hold them (`git fsck` checks them
+against their hashes, then `git archive` writes them out), not from the checkout's files, which
+could be edited and the edit hidden from `git status`. gate's own build and its run of the port's
+tests do the same. A package not fetched, fetched at another commit than the matrix pins, or whose
+repository was changed, is refused with the command to fetch it: `capabilities source NAME --yes`, run only with the user's yes. A compiler with no
 matrix of its own has no source builds (the build says which Mojo the package is for).
 
 The package is compiled into the extension, so nothing of it ships with the port; `build.json`
@@ -213,8 +214,9 @@ records each one's repository, commit and license (`built_from_source`), and `ch
 record that no longer matches the port's imports. Like a package from the channel, its own code
 is not scanned for calls into Python; instead, its entry's `reaches` lists the names whose calls
 read or write files, or reach Python or native code (emberjson's `read_lines`, `write_lines`,
-`to_python_object`; the random and clock functions of `crypto` and `uuid`), and a call to one in
-the port's code is listed with the port's own calls into Python, which gate refuses.
+`to_python_object`; the random and clock functions and types of `crypto` and `uuid`), and any
+mention of one in the port's code (the import line included, so an alias does not hide it) is
+listed with the port's own calls into Python, which gate refuses.
 
 To run the port's tests by hand against those packages, pass the folder `capabilities source`
 printed: `mojo run -I ports/unit -I <that folder> ports/unit/test_x.mojo`.
