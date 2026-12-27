@@ -119,20 +119,25 @@ their default branch's head, which `sources` pins; `mcrypto`, `small_time`, `moj
 `lightbug_http` do not (removed `InlineArray` and `fn`, private stdlib names).
 
 ```sh
-capabilities source                 # the matrix's source builds
-capabilities source emberjson       # what would be fetched: repository, commit, license; exits 1
-capabilities source emberjson --yes # the user said yes: fetch, check, build
+pixi run python -m mojo_anything.capabilities source                  # the matrix's source builds
+pixi run python -m mojo_anything.capabilities source emberjson        # what would be fetched; exits 1
+pixi run python -m mojo_anything.capabilities source emberjson --yes  # the user said yes: fetch, check, build
 ```
 
 Without `--yes` nothing is fetched: the plan is printed for the user to accept. With it, each
 source the package needs, then the package, is fetched at its pinned commit into
-`~/.cache/mojo-anything/source` (a shallow fetch of that one commit), its license file must be
-the license the entry names (MIT, Apache-2.0 and BSD-3-Clause are checked; none, or another, is
-refused), and it is built with the installed compiler into
-`~/.cache/mojo-anything/source/build/<compiler>/<module>.mojoc`, a folder the command prints. A
-port builds against that folder; the package is compiled into its extension, so nothing of it
-ships with the port. A package is rebuilt only when its commit, or that of a source it needs,
-changes. Nothing is copied into this repository: an entry names its repository and commit only.
+`$XDG_CACHE_HOME/mojo-anything/source` (`~/.cache` by default): a shallow fetch of that one commit,
+over https only, with none of the caller's git settings or hooks. Every license file of the
+repository (`LICENSE`, `COPYING`, ...) must be a file of its own, not a link, holding the sentences
+of the license the entry names and no copyleft license (MIT, Apache-2.0, Apache-2.0 WITH
+LLVM-exception and BSD-3-Clause are checked); none, or another, is refused. Each is then built with
+the installed compiler into `source/build/<compiler>/<module>.mojoc`, the folder the command
+prints, against the built packages it `needs` and nothing else, so a missing `needs` fails. A port
+builds against that folder; the package is compiled into its extension, so nothing of it ships
+with the port. A package is rebuilt when its commit, or that of anything it needs, changes, even
+across runs; a build replaces its file whole, and two runs at once wait for each other. Nothing is
+copied into this repository: an entry names its repository and commit only, and `source` refuses
+a matrix whose `sources` are not well formed.
 
 To add one: build the package from a commit with the matrix's compiler (`mojo package <folder>
 -o <module>.mojoc -I <its dependencies>`), check its license, and add the entry with that commit

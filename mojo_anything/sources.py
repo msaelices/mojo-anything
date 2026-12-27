@@ -11,40 +11,57 @@ its precompiled build cannot be imported:
 sources it imports (built first, and passed with `-I`); a port imports it by the folder's last
 name (`src/regex` is `regex`). Nothing is fetched without the user's yes
 (`--yes`): `fetch` clones the pinned commit into the cache, checks that the repository's license
-file is the one the entry names, and builds `<cache>/build/<compiler>/<module>.mojoc` with the installed
-compiler. A port then builds against that folder (`bridge build`, #66 step 2); the package is
+file is the one the entry names, and builds `<cache>/build/<compiler>/<module>.mojoc` with the
+installed compiler, against the sources it needs and nothing else. A port then builds against that folder (`bridge build`, #66 step 2); the package is
 compiled into the extension, so nothing of it ships with the port.
 """
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 from datetime import date
 from pathlib import Path
 
-CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "mojo-anything" / "source"
+
+def _cache_root() -> Path:
+    # XDG: an empty or relative XDG_CACHE_HOME is ignored.
+    xdg = os.environ.get("XDG_CACHE_HOME", "")
+    return (Path(xdg) if os.path.isabs(xdg) else Path.home() / ".cache") / "mojo-anything" / "source"
+
+
+CACHE_DIR = _cache_root()
 FIELDS = ("name", "repo", "commit", "license", "package", "needs", "checked")
+REPO = r"https://github\.com/[\w.-]+/[\w.-]+"  # what a `repo` may be; the only protocol git may use:
+PROTOCOLS = ("https",)
 GIT_TIMEOUT = 300.0
 BUILD_TIMEOUT = 900.0
-# How a license file starts, by the SPDX identifier an entry names (its first non-blank words).
+LOCK_TIMEOUT = 1800.0
+# Sentences a license file must hold, by the SPDX identifier an entry names (whitespace aside).
 LICENSE_TEXTS = {
-    "MIT": ("MIT License",),
-    "Apache-2.0": ("Apache License",),
-    "Apache-2.0 WITH LLVM-exception": ("Apache License",),
-    "BSD-3-Clause": ("BSD 3-Clause License",),
+    "MIT": ("Permission is hereby granted, free of charge",),
+    "Apache-2.0": ("Apache License", "Version 2.0, January 2004"),
+    "Apache-2.0 WITH LLVM-exception": ("Apache License", "Version 2.0, January 2004", "LLVM Exceptions"),
+    "BSD-3-Clause": ("Redistribution and use in source and binary forms", "Neither the name"),
 }
-LICENSE_FILES = ("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "COPYING")
+COPYLEFT = ("GNU GENERAL PUBLIC LICENSE", "GNU LESSER GENERAL PUBLIC LICENSE", "GNU AFFERO GENERAL PUBLIC LICENSE", "Mozilla Public License")
+LICENSE_FILES = ("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "COPYING", "COPYING.md", "COPYING.txt")
+RESERVED_MODULES = {"std", "python", "builtin", "port"}  # Mojo's own, and the port's
 
 
 class SourceError(Exception):
     pass
 
 
-def schema_problems(sources: list) -> list[str]:
+def schema_problems(sources: list, today: date | None = None) -> list[str]:
     """What is wrong with a matrix's `sources`."""
     problems = []
     if type(sources) is not list:
@@ -56,27 +73,41 @@ def schema_problems(sources: list) -> list[str]:
         if type(entry) is not dict or set(entry) != set(FIELDS):
             problems.append(f"{label}: needs exactly {', '.join(FIELDS)}")
             continue
+        if any(type(entry[f]) is not str for f in FIELDS if f != "needs") or type(entry["needs"]) is not list:
+            problems.append(f"{label}: every field is a string, and `needs` a list of names")
+            continue
         if entry["name"] in seen:
             problems.append(f"{label}: listed twice")
         seen.add(entry["name"])
-        if not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+", entry["repo"]):
+        if not re.fullmatch(REPO, entry["repo"]):
             problems.append(f"{label}: `repo` is a https://github.com/<owner>/<name> URL")
         if not re.fullmatch(r"[0-9a-f]{40}", entry["commit"]):
             problems.append(f"{label}: `commit` is a full 40-character commit id (a pin, not a branch or tag)")
         if entry["license"] not in LICENSE_TEXTS:
             problems.append(f"{label}: license {entry['license']!r} is not one this tool checks ({', '.join(LICENSE_TEXTS)})")
-        if not re.fullmatch(r"[\w.-]+(/[\w.-]+)*", entry["package"]) or ".." in entry["package"].split("/"):
+        parts = entry["package"].split("/")
+        if not re.fullmatch(r"[\w.-]+(/[\w.-]+)*", entry["package"]) or any(p in (".", "..") for p in parts):
             problems.append(f"{label}: `package` is a folder inside the repository")
+        elif not re.fullmatch(r"[A-Za-z_]\w*", module(entry)) or module(entry) in RESERVED_MODULES:
+            problems.append(f"{label}: imported as `{module(entry)}`, which is not a name a port can import")
         elif module(entry) in modules:
             problems.append(f"{label}: imported as `{module(entry)}`, as {modules[module(entry)]} is")
         else:
             modules[module(entry)] = entry["name"]
-        if type(entry["needs"]) is not list or any(n not in names or n == entry["name"] for n in entry["needs"]):
+        if any(type(n) is not str or n not in names or n == entry["name"] for n in entry["needs"]):
             problems.append(f"{label}: `needs` lists other sources of this matrix")
         try:
-            date.fromisoformat(entry["checked"])
-        except (TypeError, ValueError):
+            if date.fromisoformat(entry["checked"]) > (today or date.today()):
+                problems.append(f"{label}: `checked` is in the future")
+        except ValueError:
             problems.append(f"{label}: `checked` is a date (YYYY-MM-DD)")
+    if not problems:
+        for entry in sources:
+            try:
+                order({"mojo": "?", "sources": sources}, entry["name"])
+            except SourceError as e:
+                problems.append(str(e))
+                break
     return problems
 
 
@@ -118,76 +149,144 @@ def plan(matrix: dict, name: str) -> str:
     return "\n".join(lines)
 
 
+def _run(argv: list[str], *, timeout: float, **kwargs) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise SourceError(f"{argv[0]} {argv[1]} took over {timeout:.0f} s") from None
+    except OSError as e:
+        raise SourceError(f"cannot run {argv[0]}: {e}") from None
+
+
 def _git(args: list[str], cwd: Path) -> str:
-    run = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=GIT_TIMEOUT,
-                         env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    # Nothing from the caller's git: no GIT_* variables (GIT_DIR would point it at another
+    # repository), no global or system config, no hooks; only the protocols a `repo` may use.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    config = ["-c", "core.hooksPath=" + os.devnull, "-c", "protocol.allow=never"]
+    for protocol in PROTOCOLS:
+        config += ["-c", f"protocol.{protocol}.allow=always"]
+    run = _run(["git", *config, *args], timeout=GIT_TIMEOUT, cwd=cwd, env=env)
     if run.returncode != 0:
         raise SourceError(f"git {' '.join(args)}: {(run.stderr or run.stdout).strip()}")
     return run.stdout.strip()
 
 
-def checkout(entry: dict, cache_dir: Path = CACHE_DIR) -> Path:
-    """The pinned commit's files, in the cache (cloned once)."""
-    where = cache_dir / f"{entry['name']}-{entry['commit'][:12]}"
+def checkout(entry: dict, cache_dir: Path | None = None) -> Path:
+    """The pinned commit's files, in the cache (fetched once; again when the copy is broken)."""
+    where = (cache_dir or CACHE_DIR) / f"{entry['name']}-{entry['commit'][:12]}"
     tree = where / "tree"
-    if tree.is_dir() and _git(["rev-parse", "HEAD"], tree) == entry["commit"] and not _git(["status", "--porcelain"], tree):
-        return tree
+    if tree.is_dir():
+        with contextlib.suppress(SourceError):  # an interrupted fetch leaves no HEAD: fetch again
+            if _git(["rev-parse", "HEAD"], tree) == entry["commit"] and not _git(["status", "--porcelain"], tree):
+                return tree
     shutil.rmtree(where, ignore_errors=True)
     tree.mkdir(parents=True)
     _git(["init", "-q"], tree)
-    _git(["fetch", "-q", "--depth", "1", entry["repo"], entry["commit"]], tree)
+    _git(["fetch", "-q", "--depth", "1", "--", entry["repo"], entry["commit"]], tree)
     _git(["-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"], tree)
     if _git(["rev-parse", "HEAD"], tree) != entry["commit"]:
         raise SourceError(f"{entry['repo']} did not give commit {entry['commit']}")
     return tree
 
 
-def check_license(entry: dict, tree: Path) -> Path:
-    """The repository's license file, when it is the license the entry names."""
-    for name in LICENSE_FILES:
-        path = tree / name
-        if path.is_file():
-            text = " ".join(path.read_text("utf-8", errors="replace").split())
-            if any(text.startswith(start) or text.lstrip("= ").startswith(start) for start in LICENSE_TEXTS[entry["license"]]):
-                return path
-            raise SourceError(f"{entry['name']}: {name} at {entry['commit'][:12]} is not the {entry['license']} license the matrix names")
-    raise SourceError(f"{entry['name']}: no license file at {entry['commit'][:12]}: it cannot be used")
+def check_license(entry: dict, tree: Path) -> list[Path]:
+    """The repository's license files, when every one is the license the entry names."""
+    found = [tree / name for name in LICENSE_FILES if os.path.lexists(tree / name)]
+    if not found:
+        raise SourceError(f"{entry['name']}: no license file at {entry['commit'][:12]}: it cannot be used")
+    for path in found:
+        where = f"{entry['name']}: {path.name} at {entry['commit'][:12]}"
+        if path.is_symlink() or not path.is_file():
+            raise SourceError(f"{where} is a link or not a file: the license must be the repository's own file")
+        text = " ".join(path.read_text("utf-8", errors="replace").split())
+        missing = [s for s in LICENSE_TEXTS[entry["license"]] if s.lower() not in text.lower()]
+        other = [s for s in COPYLEFT if s.lower() in text.lower()]
+        if missing or other:
+            why = f"it lacks {missing[0]!r}" if missing else f"it names {other[0]!r}"
+            raise SourceError(f"{where} is not the {entry['license']} license the matrix names: {why}")
+    return found
 
 
-def build(entry: dict, tree: Path, out_dir: Path, *, mojo: str = "mojo") -> Path:
-    """Build the entry's package into `out_dir/<module>.mojoc` (the file's name is the name it
-    is imported by), against what is already there."""
+def _write_json(path: Path, data: dict) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", "utf-8")
+    os.replace(tmp, path)
+
+
+def build(entry: dict, tree: Path, out_dir: Path, needs: list[dict], *, mojo: str = "mojo") -> Path:
+    """Build the entry's package into `out_dir/<module>.mojoc` (the file's name is the name it is
+    imported by), against the built packages of `needs` only, so a missing `needs` shows."""
     source = (tree / entry["package"]).resolve()
     if not source.is_relative_to(tree.resolve()) or not (source / "__init__.mojo").is_file():
         raise SourceError(f"{entry['name']}: {entry['package']} is not a Mojo package (no __init__.mojo) at {entry['commit'][:12]}")
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{module(entry)}.mojoc"
-    run = subprocess.run([mojo, "package", str(source), "-o", str(target), "-I", str(out_dir)],
-                         capture_output=True, text=True, timeout=BUILD_TIMEOUT)
-    if run.returncode != 0:
-        errors = [line for line in (run.stdout + run.stderr).splitlines() if "error:" in line]
-        raise SourceError(f"{entry['name']} does not build at {entry['commit'][:12]}: {len(errors)} errors, first: "
-                          + (errors[0] if errors else (run.stderr or run.stdout).strip()[:300]))
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix=".build-") as tmp:
+        deps = Path(tmp) / "deps"
+        deps.mkdir()
+        for dep in needs:
+            shutil.copy2(out_dir / f"{module(dep)}.mojoc", deps / f"{module(dep)}.mojoc")
+        built = Path(tmp) / target.name
+        run = _run([mojo, "package", str(source), "-o", str(built), "-I", str(deps)], timeout=BUILD_TIMEOUT)
+        if run.returncode != 0 or not built.is_file():
+            errors = [line for line in (run.stdout + run.stderr).splitlines() if "error:" in line]
+            raise SourceError(f"{entry['name']} does not build at {entry['commit'][:12]}: {len(errors)} errors, first: "
+                              + (errors[0] if errors else (run.stderr or run.stdout).strip()[:300]))
+        os.replace(built, target)  # whole, or not at all
     return target
+
+
+def _key(matrix: dict, entry: dict) -> str:
+    """What a build of `entry` depends on: its commit, and that of everything it needs."""
+    parts = [entry["commit"]] + [_key(matrix, by_name(matrix)[n]) for n in sorted(entry["needs"])]
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()
+
+
+@contextlib.contextmanager
+def _locked(directory: Path):
+    directory.mkdir(parents=True, exist_ok=True)
+    fd = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise SourceError(f"another source build holds {directory / '.lock'}") from None
+                time.sleep(0.2)
+        yield
+    finally:
+        os.close(fd)
 
 
 def fetch(matrix: dict, name: str, compiler: str, *, cache_dir: Path | None = None, mojo: str = "mojo") -> Path:
     """Fetch, check and build `name` and what it needs; the folder to build a port against.
-    Rebuilt only when a source or the compiler changed (`built.json` says what built it)."""
+    A package is rebuilt when its commit, or that of anything it needs, changed (`built.json`
+    keeps what each build depended on), or when the compiler did (one folder per compiler)."""
+    problems = schema_problems(matrix.get("sources"))
+    if problems:
+        raise SourceError("the matrix's sources are not well formed: " + "; ".join(problems))
     cache_dir = cache_dir or CACHE_DIR
     out_dir = cache_dir / "build" / compiler
-    stamp_path = out_dir / "built.json"
-    stamp = json.loads(stamp_path.read_text("utf-8")) if stamp_path.is_file() else {}
-    rebuilt: set[str] = set()
-    for entry in order(matrix, name):
-        tree = checkout(entry, cache_dir)
-        check_license(entry, tree)
-        fresh = stamp.get(entry["name"]) == entry["commit"] and (out_dir / f"{module(entry)}.mojoc").is_file()
-        if fresh and not rebuilt & set(entry["needs"]):  # what it needs was not rebuilt either
-            continue
-        stamp.pop(entry["name"], None)  # not built until it is
-        build(entry, tree, out_dir, mojo=mojo)
-        rebuilt.add(entry["name"])
-        stamp[entry["name"]] = entry["commit"]
-        stamp_path.write_text(json.dumps(stamp, indent=2, sort_keys=True) + "\n", "utf-8")
+    with _locked(cache_dir):
+        stamp_path = out_dir / "built.json"
+        try:
+            stamp = json.loads(stamp_path.read_text("utf-8"))
+            stamp = stamp if type(stamp) is dict else {}
+        except (OSError, ValueError):
+            stamp = {}  # none yet, or unreadable: everything is built again
+        steps = order(matrix, name)
+        for entry in steps:
+            tree = checkout(entry, cache_dir)
+            check_license(entry, tree)
+            key = _key(matrix, entry)
+            if stamp.get(entry["name"]) == key and (out_dir / f"{module(entry)}.mojoc").is_file():
+                continue
+            needs = order(matrix, entry["name"])[:-1]
+            build(entry, tree, out_dir, needs, mojo=mojo)
+            stamp[entry["name"]] = key
+            _write_json(stamp_path, stamp)
     return out_dir
