@@ -4,6 +4,7 @@
     python -m mojo_anything.capabilities check        # run every probe on the installed compiler
     python -m mojo_anything.capabilities packages     # community packages, and which lag the compiler
     python -m mojo_anything.capabilities packages --write   # ... and store them in the matrix
+    python -m mojo_anything.capabilities source NAME [--yes] # build a lagging package from its pinned source
 
 One matrix per Mojo minor version, `capabilities/mojo-<major>.<minor>.json`, in three parts:
 
@@ -23,7 +24,7 @@ fixing what `check` reports.
 
 from __future__ import annotations
 
-from mojo_anything import command
+from mojo_anything import command, sources
 
 import argparse
 import json
@@ -117,6 +118,8 @@ def schema_problems(matrix: dict) -> list[str]:
     for key in ("mojo", "compiler", "language", "stdlib", "packages"):
         if key not in matrix:
             problems.append(f"no `{key}`")
+    if "sources" in matrix:
+        problems += sources.schema_problems(matrix["sources"])
     fetched = matrix.get("packages", {}).get("fetched")
     if fetched is not None:
         try:
@@ -702,6 +705,9 @@ def main(argv: list[str] | None = None) -> int:
     pk.add_argument("--json", action="store_true")
     pk.add_argument("--community-index", type=Path, action="append", help="a saved repodata.json of the community channel, instead of fetching")
     pk.add_argument("--modular-index", type=Path, action="append", help="a saved repodata.json of Modular's channel, instead of fetching")
+    src = sub.add_parser("source", help="build a community package from its pinned source, for this compiler (asks first)")
+    src.add_argument("name", nargs="?", help="the package (none: list the matrix's source builds)")
+    src.add_argument("--yes", action="store_true", help="the user said yes: fetch, check the license and build")
     tb = sub.add_parser("table", help="the packages that may cover each Python module, as the Markdown table in docs/capabilities.md")
     tb.add_argument("--write", action="store_true", help="put it in docs/capabilities.md")
     parser.add_argument("--docs", type=Path, help=argparse.SUPPRESS)  # default: the repo's, with the repo's matrices only
@@ -736,6 +742,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"capabilities check: {total - len(failures)} of {total} probes hold on mojo-compiler {compiler}"
                   + ("" if not problems else f"; {len(problems)} problems with the matrix"))
             return 1 if failures or problems else 0
+        if args.command == "source":
+            if not args.name:
+                listed = matrix.get("sources", [])
+                print("\n".join(f"{e['name']}: {e['repo']} at {e['commit'][:12]} ({e['license']})" for e in listed)
+                      or f"no source builds for Mojo {matrix['mojo']}")
+                return 0
+            if not args.yes:
+                print(sources.plan(matrix, args.name))
+                print("Ask the user; with their yes, run again with --yes.")
+                return 1
+            if compiler is None or minor_of(compiler) != matrix["mojo"]:
+                raise CapabilityError(f"the installed compiler is {compiler or 'none'}; these source builds are for Mojo {matrix['mojo']}")
+            print(sources.fetch(matrix, args.name, compiler))
+            return 0
         if args.command == "packages":
             # A full version given is used as is; a minor one means the matrix's compiler.
             target = args.version if args.version and re.fullmatch(r"\d+\.\d+\.\d+\S*", args.version) else (matrix["compiler"] if args.version else compiler)
@@ -756,7 +776,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(json.dumps(matrix, indent=2, ensure_ascii=False) if getattr(args, "json", False) else summary(matrix))
         return 0
-    except CapabilityError as e:
+    except (CapabilityError, sources.SourceError) as e:
         print(f"capabilities: {e}", file=sys.stderr)
         return 2
 

@@ -8,6 +8,7 @@ pixi run python -m mojo_anything.capabilities              # the matrix for the 
 pixi run python -m mojo_anything.capabilities check        # run every probe on the installed compiler
 pixi run python -m mojo_anything.capabilities packages     # community packages, and which lag the compiler
 pixi run python -m mojo_anything.capabilities packages --write   # ... stored in the matrix
+pixi run python -m mojo_anything.capabilities source [NAME] [--yes]   # a lagging package, built from its pinned source
 ```
 
 One file per Mojo minor version: `mojo_anything/capabilities/mojo-1.3.json` (the target), `mojo-1.2.json`.
@@ -19,6 +20,7 @@ One file per Mojo minor version: `mojo_anything/capabilities/mojo-1.3.json` (the
 | `language` | Python constructs (`class`, generators, f-strings, `/` on ints, `for ... else`, ...) | `supported`: works as in Python; `trap`: a Mojo form exists but is spelled or behaves differently (the note says how); `unsupported`: no Mojo form (the note gives the usual rewrite; `fallback` says what a port does: `rewrite`, call back into `python`, or `none`, which blocks the port in `analyze`) |
 | `stdlib` | Python modules | `partial`: the Mojo modules (`mojo`) covering part of it, and which part; `missing`: no Mojo module, with community packages that may cover it (`community`, by name: check them), and `fallback: rewrite` where the note gives an easy rewrite (`analyze` then reports a risk, not a call into Python) |
 | `packages` | every package of the [modular-community](https://repo.prefix.dev/modular-community) channel | `imports` (newest version importable with the matrix's compiler), `lags` (no build can), `unknown` (nothing tells; `why` says what is missing) |
+| `sources` | lagging packages that build from their source with the matrix's compiler | a pinned commit, the license checked, the package folder, the other sources it needs, the date it was checked (below) |
 
 The traps are those a port meets without an error: `Int` wraps at 64 bits (`2 ** 100` is 0),
 `n ** -1` on an `Int` value aborts the process (the literal `2 ** -1` is 0.5), `a / b` on `Int`
@@ -107,6 +109,39 @@ Community packages for Python modules with no Mojo stdlib module, with Mojo 1.3.
 | `socket` | `lightbug_http` | lags | needs max >=25.4.0,<26.0a0 |
 | `uuid` | `uuid` | lags | needs crypto >=0.2.0,<1.0a0: precompiled by Mojo 1.0.0, which Mojo 1.3.0 refuses to import |
 <!-- end of packages table -->
+
+## Source builds
+
+Many packages lag only because the channel's build was precompiled by an older Mojo: their
+source builds with the current one (#66). On 2026-12-27, with Mojo 1.3.0, `emberjson` (with
+`emberserde`), `mojo-regex` (imported as `regex`), `crypto` and `uuid` (with `crypto`) build from
+their default branch's head, which `sources` pins; `mcrypto`, `small_time`, `mojo_datetime` and
+`lightbug_http` do not (removed `InlineArray` and `fn`, private stdlib names).
+
+```sh
+pixi run python -m mojo_anything.capabilities source                  # the matrix's source builds
+pixi run python -m mojo_anything.capabilities source emberjson        # what would be fetched; exits 1
+pixi run python -m mojo_anything.capabilities source emberjson --yes  # the user said yes: fetch, check, build
+```
+
+Without `--yes` nothing is fetched: the plan is printed for the user to accept. With it, each
+source the package needs, then the package, is fetched at its pinned commit into
+`$XDG_CACHE_HOME/mojo-anything/source` (`~/.cache` by default): a shallow fetch of that one commit,
+over https only, with none of the caller's git settings or hooks. Every license file of the
+repository (`LICENSE`, `COPYING`, `LICENSE-GPL`, ...) must be a file of its own, not a link, holding the sentences
+of the license the entry names, and no copyleft license or BSD-4-Clause advertising clause (MIT, Apache-2.0, Apache-2.0 WITH
+LLVM-exception and BSD-3-Clause are checked); none, or another, is refused. Each is then built with
+the installed compiler into `source/build/<compiler>/<module>.mojoc`, the folder the command
+prints, against the built packages it `needs` and nothing else, so a missing `needs` fails. A port
+builds against that folder; the package is compiled into its extension, so nothing of it ships
+with the port. A package is rebuilt when its commit, or that of anything it needs, changes, even
+across runs; a build replaces its file whole, and two runs at once wait for each other. Nothing is
+copied into this repository: an entry names its repository and commit only, and `source` refuses
+a matrix whose `sources` are not well formed.
+
+To add one: build the package from a commit with the matrix's compiler (`mojo package <folder>
+-o <module>.mojoc -I <its dependencies>`), check its license, and add the entry with that commit
+and the day's date; `schema_problems` checks its shape.
 
 ## A new Mojo version
 
