@@ -147,7 +147,7 @@ OverflowError: beyond 64 bits
 
 ## Bytes are `UInt8`
 
-A `bytes` crosses as a `List[UInt8]`. Python's items are ints; Mojo's are `UInt8`, whose `+`,
+A `bytes` crosses as a `List[UInt8]`, a `bytearray` as a `mut List[UInt8]`. Python's items are ints; Mojo's are `UInt8`, whose `+`,
 `*` and `<<` wrap at 256 without an error. Widen each item with `Int(b)` before arithmetic, as a
 checksum or a hash does.
 

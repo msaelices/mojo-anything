@@ -637,13 +637,27 @@ def test_a_result_sharing_a_row_is_refused(tmp_path, body, why):
 
 
 @pytest.mark.parametrize(("ret", "body", "why"), [
-    ("dict[str, list[int]]", 'return {"a": xs}', "one of its list arguments inside its result"),
-    ("tuple[list[int], int]", "return (xs, 1)", "one of its list arguments inside its result"),
+    ("dict[str, list[int]]", 'return {"a": xs}', "one of its list or bytearray arguments inside its result"),
+    ("tuple[list[int], int]", "return (xs, 1)", "one of its list or bytearray arguments inside its result"),
     ("dict[str, list[int]]", 'return {"a": [xs[0]] if xs else []}', None),  # a list of its own
 ])
 def test_a_list_argument_inside_a_result_is_refused(tmp_path, ret, body, why):
     unit = _unit(tmp_path, f"""\
         def f(xs: list[int]) -> {ret}:
+            {body}
+        """)
+    _record_or_refuse(unit, tmp_path, why)
+
+
+@pytest.mark.parametrize(("body", "why"), [
+    ("return buf.append(1) or buf", "returned its bytearray argument itself"),
+    ("return (buf, 1)", "one of its list or bytearray arguments inside its result"),
+    ("return bytearray(buf)", None),  # a bytearray of its own
+    ("b = bytearray(buf)\n            return (b, b)", None),  # a result's bytearray is the port's own object, twice too
+])
+def test_a_bytearray_argument_returned_is_refused(tmp_path, body, why):
+    unit = _unit(tmp_path, f"""\
+        def f(buf: bytearray) -> object:
             {body}
         """)
     _record_or_refuse(unit, tmp_path, why)

@@ -916,7 +916,7 @@ def _boundary(name: str, fn: dict, node: ast.FunctionDef, label: str) -> list[di
                     "why": "an `Int` at the boundary is 64 bits; Python ints beyond that are refused by the bindings, and arithmetic inside wraps"})
     if "List[UInt8]" in types:
         out.append({"kind": "risk", "what": "bytes-items", "path": label, "line": node.lineno, "function": name,
-                    "why": "a bytes is a `List[UInt8]` in the port: its items are `UInt8`, whose arithmetic wraps at 256 (`200 + 100` is 44), "
+                    "why": "a bytes or bytearray is a `List[UInt8]` in the port: its items are `UInt8`, whose arithmetic wraps at 256 (`200 + 100` is 44), "
                            "where Python's are ints; widen with `Int(b)` before adding, multiplying or shifting"})
     return out
 

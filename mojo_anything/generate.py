@@ -75,7 +75,7 @@ def shape_of(hint: Any) -> Any:
         return "unknown"
     if hint is None or hint is type(None):
         return "none"
-    if hint in (int, float, str, bool, bytes):
+    if hint in (int, float, str, bool, bytes, bytearray):
         return hint.__name__
     if hint is typing.Any:
         return "unknown"
@@ -199,6 +199,8 @@ class Generator:
                 return pick(EDGE_BYTES)
             length = self.rng.randint(0, 16) if self.rng.random() < 0.5 else self.rng.randint(0, 300)
             return bytes(self.rng.randrange(256) for _ in range(length))
+        if shape == "bytearray":  # a new one each call: the function may change it
+            return bytearray(self.value("bytes", i, slot, depth))
         if shape == "none":
             return None
         if shape == "unknown":

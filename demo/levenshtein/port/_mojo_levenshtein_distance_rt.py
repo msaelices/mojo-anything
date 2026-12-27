@@ -32,7 +32,7 @@ from typing import Any
 # ---------------------------------------------------------------------------------------------
 
 SCALARS = {"Int": int, "Float64": float, "Bool": bool, "String": str}
-SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[UInt8] (a bytes), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
+SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[UInt8] (a bytes; `mut`, a bytearray), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
 
 
@@ -42,13 +42,20 @@ class UnsupportedType(ValueError):
 
 @dataclass(frozen=True)
 class MojoType:
-    name: str  # Int, Float64, Bool, String, PythonObject, NoneType, List, Optional, Tuple, Bytes
+    name: str  # Int, Float64, Bool, String, PythonObject, NoneType, List, Optional, Tuple, Bytes, ByteArray
     args: tuple[MojoType, ...] = ()
 
     def __str__(self) -> str:
-        if self.name == "Bytes":  # a `bytes`: its own type here, so nothing takes it for a list the port may change
+        # A `bytes`, and a `bytearray` (`mut`, written back): their own types here, so nothing
+        # takes them for a list. Both are `List[UInt8]` in Mojo.
+        if self.name in ("Bytes", "ByteArray"):
             return "List[UInt8]"
         return self.name if not self.args else f"{self.name}[{', '.join(map(str, self.args))}]"
+
+    @property
+    def spelled(self) -> str:
+        """As a parameter writes it, the convention included: what `parse` reads back."""
+        return "mut List[UInt8]" if self.name == "ByteArray" else str(self)
 
     @property
     def ident(self) -> str:
@@ -57,8 +64,11 @@ class MojoType:
 
 
 def parse(text: str) -> MojoType:
-    """Parse a Mojo type as written in a signature; raise `UnsupportedType` for others."""
+    """Parse a Mojo type as written in a signature; raise `UnsupportedType` for others. The one
+    convention read is `mut List[UInt8]`: a bytearray."""
     text = text.strip()
+    if text.startswith("mut ") and " ".join(text[4:].split()) == "List[UInt8]":
+        return MojoType("ByteArray")
     if "[" not in text:
         if text in SCALARS or text in ("PythonObject", "NoneType"):
             return MojoType(text)
@@ -121,7 +131,13 @@ def fits(value: Any, t: MojoType) -> str | None:
                 return "a str with lone surrogates, which a Mojo String cannot hold"
         return None
     if t.name == "Bytes":
+        if type(value) is bytearray:  # its copy would come back as a bytes, never changed in place
+            return "a bytearray, not a bytes (a function takes a bytearray as `mut List[UInt8]`)"
         return None if type(value) is bytes else f"{_a(type(value).__name__)}, not a bytes"
+    if t.name == "ByteArray":
+        if type(value) is bytes:
+            return "a bytes, which is immutable: the port changes it in place, and only a bytearray can take the change"
+        return None if type(value) is bytearray else f"{_a(type(value).__name__)}, not a bytearray"
     if t.name == "Optional":
         return None if value is None else fits(value, t.args[0])
     if t.name == "List":
@@ -249,14 +265,15 @@ def exception_for(message: str) -> Exception:
 
 
 def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> None:
-    """Refuse a list the port changes that is also another parameter, or inside one at any depth
-    (a row of a list of lists): the port gets copies, the original one object."""
+    """Refuse a list or bytearray the port changes that is also another parameter, or inside one
+    at any depth (a row of a list of lists): the port gets copies, the original one object."""
     for name in mutated:
         i = names.index(name)
         for j, other in enumerate(values):
             if j != i and _holds(other, values[i], set()):
                 where = names[j] if other is values[i] else f"inside {names[j]}"
-                raise PortCannotTake(f"{fn} gets the same list for {name} and {where}; the port changes copies, so it cannot share the change")
+                kind = "bytearray" if type(values[i]) is bytearray else "list"
+                raise PortCannotTake(f"{fn} gets the same {kind} for {name} and {where}; the port changes copies, so it cannot share the change")
 
 
 def _holds(value: Any, target: Any, seen: set[int]) -> bool:

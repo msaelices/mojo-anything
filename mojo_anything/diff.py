@@ -80,6 +80,14 @@ def first_difference(expected: Any, got: Any, path: str, tolerance: float | None
         expected, got = decode_value(expected), decode_value(got)
     elif exp_marker != got_marker:  # a dict with non-string keys against one with string keys
         return path, f"{_show(expected)} expected, got {_show(got)}"
+    elif exp_marker in ("$bytes", "$bytearray"):  # by byte, not by hex digit
+        expected, got = bytes.fromhex(expected[exp_marker]), bytes.fromhex(got[got_marker])
+        if expected == got:
+            return None
+        i = next((i for i, (a, b) in enumerate(zip(expected, got)) if a != b), None)
+        if i is None:
+            return path, f"{len(expected)} bytes expected, got {len(got)}"
+        return f"{path}, byte {i}", f"0x{expected[i]:02x} expected, got 0x{got[i]:02x}"
     elif exp_marker is not None:
         expected, got = expected[exp_marker], got[got_marker]
     if isinstance(expected, float):

@@ -1,7 +1,8 @@
 """The Mojo types `bridge` converts at the boundary, and the code that converts them.
 
 A type is written as in Mojo: `Int`, `Float64`, `Bool`, `String`, `PythonObject`, `NoneType`
-(returns only), `List[UInt8]` for a `bytes` (copied in one go, both ways), `List[T]` and
+(returns only), `List[UInt8]` for a `bytes` (copied in one go, both ways) and `mut List[UInt8]` for a
+`bytearray` (copied in, and written back into the caller's in one go), `List[T]` and
 `Optional[T]` with `T` one of the first four, `List[List[T]]` and `List[List[List[T]]]` of those,
 and `Tuple[T, ...]` with `T` one of the first four or `PythonObject` (a result that is sometimes the
 caller's own value, an int or a float, comes back as it was).
@@ -42,7 +43,7 @@ def from_shape(shape: Any, *, is_return: bool = False) -> str:
         return _SCALAR_OF_SHAPE[shape]
     if shape == "none" and is_return:
         return "NoneType"
-    if shape == "bytes":
+    if shape == "bytes":  # a bytearray parameter is a `mut List[UInt8]` too: describe makes it one
         return "List[UInt8]"
     if isinstance(shape, tuple):
         if shape[0] == "list" and shape[1] in _SCALAR_OF_SHAPE:
@@ -70,6 +71,8 @@ def to_mojo(t: MojoType, expr: str) -> str:
         return expr
     if t.name in SCALARS:
         return f"{t.name}(py={expr})"
+    if t.name == "ByteArray":
+        return f"_to_Bytes({expr})"
     return f"_to_{t.ident}({expr})"
 
 
@@ -83,11 +86,24 @@ def to_python(t: MojoType, expr: str) -> str:
         return f"PythonObject({expr})"
     if t.name == "Tuple":
         return "Python.tuple(" + ", ".join(to_python(a, f"{expr}[{i}]") for i, a in enumerate(t.args)) + ")"
+    if t.name == "ByteArray":  # a new bytes (the bindings write back with `write_back`)
+        return f"_from_Bytes({expr})"
     return f"_from_{t.ident}({expr})"
 
 
+def write_back(t: MojoType, py: str, expr: str, runtime: str) -> str:
+    """A Mojo statement writing the port's `expr` of type `t` (a `mut` List or bytearray) into
+    the caller's object `py`, in place. `runtime`: the port's runtime module (`python_call`)."""
+    if t.name == "ByteArray":
+        return f'_into_ByteArray({py}, {expr}, "{runtime}")'
+    # A built-in slice: Python.evaluate would compile and run Python code on every call.
+    return f'{py}.__setitem__(Python.import_module("builtins").slice(Python.none()), value={to_python(t, expr)})'
+
+
 # A bytes crosses in one copy each way, not an item at a time (a list's ~200 ns per item): in, from
-# the address of its buffer, which Python owns and the caller keeps alive for the call; out, through
+# the address of its buffer, which Python owns and the caller keeps alive for the call (a bytearray's
+# address comes from a ctypes char over its first byte, since `c_char_p` takes only a bytes, and
+# it is written back in place when its length is unchanged); out, through
 # `ctypes.string_at`, which copies the list's buffer into a new bytes. Its size is a C int, so
 # beyond 2 GiB the copy is the `.raw` of a ctypes char array (a new array type per length: slower).
 # Each way costs a few ctypes calls, about 2 µs in and 1 µs out, plus about 0.1 ms per megabyte.
@@ -97,11 +113,40 @@ BYTES_HELPERS = """def _to_Bytes(obj: PythonObject) raises -> List[UInt8]:
     if n == 0:
         return out^
     var ctypes = Python.import_module("ctypes")
-    var address = ctypes.cast(ctypes.c_char_p(obj), ctypes.c_void_p).value
+    var address: PythonObject
+    if obj.__class__ is Python.import_module("builtins").bytearray:
+        address = _bytearray_address(obj)
+    else:
+        address = ctypes.cast(ctypes.c_char_p(obj), ctypes.c_void_p).value
     var source = address.unsafe_get_as_pointer[DType.uint8]()
-    # SAFETY: `source` is the bytes' own buffer of `n` bytes; `obj` is borrowed, so it outlives the copy.
+    # SAFETY: `source` is the object's own buffer of `n` bytes; `obj` is borrowed, so it outlives the copy.
     unsafe_memcpy(dest=out.unsafe_ptr(), src=source, count=n)
     return out^
+
+
+def _bytearray_address(obj: PythonObject) raises -> PythonObject:
+    # Its first byte as a ctypes char (one type for every length): the export lasts this line
+    # only, and no Python code runs before the caller's copy, so nothing can resize the
+    # bytearray and move its buffer meanwhile. `obj` is not empty.
+    var ctypes = Python.import_module("ctypes")
+    return ctypes.addressof(ctypes.c_char.from_buffer(obj))
+
+
+def _into_ByteArray(obj: PythonObject, values: List[UInt8], runtime: StaticString) raises:
+    # The port's bytes, into the caller's bytearray: in place when the length is the same (a new
+    # bytes of that size would cost a fresh allocation each call), else by Python, which resizes,
+    # through the port's runtime's `python_call`: a BufferError (the caller holds a memoryview of
+    # it) reaches the caller as itself, as the original's would.
+    var n = len(values)
+    if Int(py=obj.__len__()) != n:
+        var slice = Python.import_module("builtins").slice(Python.none())
+        _ = Python.import_module(runtime).python_call(Python.import_module("operator").setitem, obj, slice, _from_Bytes(values))
+        return
+    if n == 0:
+        return
+    var dest = _bytearray_address(obj).unsafe_get_as_pointer[DType.uint8]()
+    # SAFETY: `dest` is the bytearray's own buffer of `n` bytes, borrowed for the copy.
+    unsafe_memcpy(dest=dest, src=values.unsafe_ptr(), count=n)
 
 
 def _from_Bytes(values: List[UInt8]) raises -> PythonObject:
@@ -118,7 +163,7 @@ def _from_Bytes(values: List[UInt8]) raises -> PythonObject:
 
 def needs_helper(t: MojoType) -> bool:
     """Whether converting `t` takes a helper function (`helpers`)."""
-    return bool(t.args) or t.name == "Bytes"
+    return bool(t.args) or t.name in ("Bytes", "ByteArray")
 
 
 def every_type(types: set[MojoType]) -> set[MojoType]:
@@ -135,10 +180,13 @@ def every_type(types: set[MojoType]) -> set[MojoType]:
 def helpers(types: set[MojoType]) -> str:
     """Mojo helper functions the conversions of `types` need."""
     out = []
-    for t in sorted(every_type(types), key=str):
-        if t.name == "Bytes":
-            out.append(BYTES_HELPERS)
-        elif t.name == "List":
+    every = every_type(types)
+    if any(t.name in ("Bytes", "ByteArray") for t in every):
+        out.append(BYTES_HELPERS)  # once: a bytes and a bytearray share them
+    for t in sorted(every, key=str):
+        if t.name in ("Bytes", "ByteArray"):
+            continue
+        if t.name == "List":
             item = t.args[0]
             out.append(
                 f"def _to_{t.ident}(obj: PythonObject) raises -> {t}:\n"

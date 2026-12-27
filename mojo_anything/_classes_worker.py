@@ -450,28 +450,30 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
     return line, built
 
 
-def _lists_in(value, out: list, depth: int = 0, dicts: bool = False) -> list:
-    """(id, depth) of every list inside `value`, `value` itself at depth 0, tuples entered too, and
-    with `dicts` a dict's values (a result: a port builds the dict from its own lists)."""
-    if type(value) is list:
+def _lists_in(value, out: list, depth: int = 0, dicts: bool = False, bytearrays: bool = False) -> list:
+    """(id, depth) of every list inside `value`, `value` itself at depth 0, tuples entered too,
+    with `dicts` a dict's values (a result: a port builds the dict from its own lists), and with
+    `bytearrays` every bytearray too."""
+    if type(value) is list or bytearrays and type(value) is bytearray:
         out.append((id(value), depth))
     if depth < 64:
         if isinstance(value, (list, tuple)):
             for v in value:
-                _lists_in(v, out, depth + 1, dicts)
+                _lists_in(v, out, depth + 1, dicts, bytearrays)
         elif dicts and type(value) is dict:
             for v in value.values():
-                _lists_in(v, out, depth + 1, dicts)
+                _lists_in(v, out, depth + 1, dicts, bytearrays)
     return out
 
 
-_CONVERTED: dict = {}  # function -> names of its parameters bridge converts to a Mojo list
+_CONVERTED: dict = {}  # function -> names of its parameters bridge converts to a Mojo list (a bytearray's too)
 
 
 def copied_args(fn, args: list, kwargs: dict) -> list:
-    """The arguments a bridged port gets as copies: those whose parameter bridge converts to a
-    Mojo `List[...]` (from its hint, as `describe` gives it). Others (untyped, a dict, a set, a list
-    bridge keeps as `PythonObject`) reach the port as the caller's own objects."""
+    """The lists and bytearrays a bridged port gets as copies: those whose parameter bridge
+    converts to a Mojo `List[...]` (from its hint, as `describe` gives it; a bytes is immutable, so
+    its copy is never seen). Others (untyped, a dict, a set, a list bridge keeps as `PythonObject`)
+    reach the port as the caller's own objects."""
     func = getattr(fn, "__func__", fn)
     if func not in _CONVERTED:
         from mojo_anything import describe
@@ -480,8 +482,8 @@ def copied_args(fn, args: list, kwargs: dict) -> list:
         # The unit's classes, as bridge gives them to describe: an instance parameter is a struct.
         classes = {v: n for n, v in vars(module).items() if inspect.isclass(v) and v.__module__ == module.__name__}
         try:
-            params = describe.describe(func, module, classes)["params"]
-            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[") and p["mojo"] != "List[UInt8]"}  # a bytes is no list
+            params = describe.describe(func, module, classes, method=func is not fn)["params"]
+            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[")}
         except generate.Unrecordable:  # bridge does not bridge it either: there is no port of it
             _CONVERTED[func] = set()
     if not _CONVERTED[func]:
@@ -490,7 +492,7 @@ def copied_args(fn, args: list, kwargs: dict) -> list:
         bound = inspect.signature(fn).bind(*args, **kwargs)
     except TypeError:
         return []
-    return [v for name, v in bound.arguments.items() if name in _CONVERTED[func]]
+    return [v for name, v in bound.arguments.items() if name in _CONVERTED[func] and type(v) is not bytes]
 
 
 def shared_rows(result, copied: list = ()) -> str | None:
@@ -499,16 +501,16 @@ def shared_rows(result, copied: list = ()) -> str | None:
     a row of one, so it returns a copy too. An argument the port gets as the caller's own object
     (`PythonObject`) may be returned, whole or inside another value: the port shares it too. The
     value a recording keeps cannot tell; the caller who changes it later can."""
-    if type(result) is list and any(result is v for v in copied):
-        return ("returned its list argument itself: the port gets a copy of it (List) and returns that, so a caller who "
+    if type(result) in (list, bytearray) and any(result is v for v in copied):
+        return (f"returned its {type(result).__name__} argument itself: the port gets a copy of it (List) and returns that, so a caller who "
                 "changes one would not see it in the other")
     inside = [i for i, depth in _lists_in(result, [], dicts=True) if depth > 0]
-    if len(inside) != len(set(inside)):
+    if len(inside) != len(set(inside)):  # not a bytearray: one inside a result is never converted
         return "returned the same list twice inside its result: the port would return two lists"
     rows = {i for v in copied for i, depth in _lists_in(v, []) if depth > 0}
-    top = {id(v) for v in copied if type(v) is list}
-    if set(inside) & top:
-        return "returned one of its list arguments inside its result: the port would return a copy"
+    top = {id(v) for v in copied if type(v) in (list, bytearray)}
+    if {i for i, depth in _lists_in(result, [], dicts=True, bytearrays=True) if depth > 0} & top:
+        return "returned one of its list or bytearray arguments inside its result: the port would return a copy"
     if set(inside) & rows or (type(result) is list and id(result) in rows):
         return "returned a list that is also inside an argument: the port would return a copy"
     return None

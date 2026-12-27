@@ -41,7 +41,7 @@ even if the refusal looks alike.
 | --- | --- | --- |
 | `correct` | nothing: the control, must pass | |
 | `off-by-one`, `float-off`, `wrong-on-one-call`, `one-byte-wrong` | a wrong value for some inputs; a float 1% off; wrong on one recorded call; a `bytes` result wrong in one byte value | `value` |
-| `mutation-not-performed` | the caller's list is not changed | `args_after` |
+| `mutation-not-performed`, `bytearray-one-byte` | the caller's list is not changed; one byte value of the caller's `bytearray` is not changed | `args_after` |
 | `self-not-changed` | a method (`Words.add`) leaves its instance as it was | `self_after` |
 | `missing-output` | prints nothing | `stdout` |
 | `always-raise`, `stub-left-in` | raises where the original returns | `outcome` |
