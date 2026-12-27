@@ -67,11 +67,24 @@ SCALARS: dict[str, tuple] = {
 BYTE_TYPES = ("uint8_t", "int8_t", "char", "signed char", "unsigned char", "void")
 # A `size_t` right after a byte pointer is its length only when named like one.
 # A bound (`maxlen`, `limit`, `cap`) is not one: the call passes it apart.
-LENGTH_NAME = re.compile(r"(?!max|lim|cap)(n|nb|sz|cnt|num|count|len|length|size|nbytes?|nchars?|n_\w+|\w+_(len|length|size|count|cnt|bytes|sz|n)|\w*len)", re.IGNORECASE)
+LENGTH_NAME = re.compile(r"(n|nb|sz|cnt|num|count|len|length|size|nbytes?|nchars?|n_\w+|\w+_(len|length|size|count|cnt|bytes|sz|n)|\w*len)", re.IGNORECASE)
 
 
 class CUnitError(Exception):
     """The unit cannot be compiled, read or called; the message says why."""
+
+
+_BOUNDS = ("maximum", "max", "limit", "lim", "capacity", "cap")
+_UNITS = ("", "len", "length", "size", "sz", "n", "count", "bytes")
+
+
+def is_length_name(name: str) -> bool:
+    """A name a buffer's length goes by (`len`, `n`, `caption_len`), not a bound: a word of it
+    is `max`, `limit`, `cap`... alone or joined to a unit (`maxlen`, `capn`)."""
+    for word in name.lower().split("_"):
+        if any(word.startswith(b) and word[len(b):] in _UNITS for b in _BOUNDS):
+            return False
+    return LENGTH_NAME.fullmatch(name) is not None
 
 
 def configure_char(signed: bool) -> None:
@@ -382,14 +395,14 @@ def _function(decl, node, typedefs, structs) -> Function:
         if i + 1 >= len(resolved):
             return False
         name, ty = resolved[i + 1]
-        return ty.kind == "scalar" and ty.detail == "size_t" and LENGTH_NAME.fullmatch(name) is not None
+        return ty.kind == "scalar" and ty.detail == "size_t" and is_length_name(name)
 
     def length_beside(i: int) -> bool:
         """A length-like integer right before or after: the pointer is to several scalars."""
         for j in (i - 1, i + 1):
             if 0 <= j < len(resolved):
                 name, ty = resolved[j]
-                if ty.kind == "scalar" and SCALARS[ty.detail][1] == "int" and (ty.detail == "size_t" or LENGTH_NAME.fullmatch(name) is not None):
+                if ty.kind == "scalar" and SCALARS[ty.detail][1] == "int" and (ty.detail == "size_t" or is_length_name(name)):
                     return True
         return False
 

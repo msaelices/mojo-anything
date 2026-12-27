@@ -23,7 +23,7 @@ Schema id: `mojo-anything/recording@1` for functions, `mojo-anything/recording@2
 | `err` | The exception: `type` (`ValueError` for built-ins, `package.module.QualName` otherwise) and `message`. |
 | `crash` | The signal name (`SIGSEGV`), when a C original crashed. |
 | `timeout` | `true`: the call did not finish in time. |
-| `stdout` | What the call printed. Always present. |
+| `stdout` | What the call printed. Always present. In a C unit's recording (`recording-c@1`) a timeout's is `""` and a crash's ends at its last newline ([record.md](record.md#c-units-19)). |
 | `args_after`, `kwargs_after` | The arguments after the call, so in-place mutation is checked. After a `timeout` or `crash` they repeat `args` and are not compared. Always present, written by whoever ran the call; no default. `record` must snapshot the arguments *before* the call and pass that as `args`: post-call objects in both would record a mutated input and let a no-op port pass. `Case.returned` and `Case.raised` snapshot every argument when the case is built, so later mutation of the caller's objects cannot leak in. |
 | `src` | Origin: `generated`, `inputs`, `tests` or `fuzz`. |
 | `errno` | Only in a C unit's recording (`recording-c@1`), on exactly the calls that returned: `errno` after the call, set to 0 before it. |
