@@ -31,7 +31,7 @@ functions `analyze` leaves out.
 | `_mojo_<module>.mojo` | `refresh` | Bindings: `PyInit__mojo_<module>` with `PythonModuleBuilder`, converting each argument to the port's Mojo type and the result back. Do not edit. |
 | `<module>_port.py` | `refresh` | The shim Python imports: the original's exact signatures, so keywords and defaults bind as in the original. Do not edit. |
 | `_mojo_<module>_rt.py` | `refresh` | The runtime the shim calls (type checks, errors to exceptions, `python_call`): a copy of mojo-anything's `port_runtime.py`, standard library only. Do not edit. |
-| `_mojo_<module>.so`, `build.json` | `build` | The extension; a hash of every other file in the folder; the places the port reaches Python or native code directly; the warnings (bridge's and the compiler's: `gate` refuses a port with any). |
+| `_mojo_<module>.so`, `build.json` | `build` | The extension; a hash of every other file in the folder; the places the port reaches Python or native code directly; the packages built from source compiled into it; the warnings (bridge's and the compiler's: `gate` refuses a port with any). |
 
 ## Trusting a built folder
 
@@ -194,6 +194,33 @@ declared (`python-calls.jsonl`), and the declaration covers every `Python.import
 file ([gate.md](gate.md#declaring-calls-into-python)). The port's own tests import the runtime
 too: gate runs them with the port folder on `PYTHONPATH`; `mojo run` by hand needs the same
 (`PYTHONPATH=ports/unit`).
+
+## Packages built from source
+
+A port may import a community package that lags on the channel but builds from its pinned source
+(the matrix's `sources`, [capabilities.md](capabilities.md#source-builds); `analyze` names it).
+`bridge build` reads the port's own Mojo files for imports of those packages (a module the port
+folder defines itself is the port's) and builds against them, and only them, with what they
+need. No file built earlier is trusted: each package is built again, into a scratch folder, from
+the pinned commit's files as the fetched repository's objects hold them (`git fsck` checks them
+against their hashes, then `git cat-file` writes each blob as it is, with none of the filters or
+attributes the repository's own config could set), not from the checkout's files, which could be
+edited and the edit hidden from `git status`. Links and submodules are not written. gate's own build and its run of the port's
+tests do the same. A package not fetched, fetched at another commit than the matrix pins, or whose
+repository was changed, is refused with the command to fetch it: `capabilities source NAME --yes`, run only with the user's yes. A compiler with no
+matrix of its own has no source builds (the build says which Mojo the package is for).
+
+The package is compiled into the extension, so nothing of it ships with the port; `build.json`
+records each one's repository, commit and license (`built_from_source`), and `check` refuses a
+record that no longer matches the port's imports. Like a package from the channel, its own code
+is not scanned for calls into Python; instead, its entry's `reaches` lists the names whose calls
+read or write files, or reach Python or native code (emberjson's `read_lines`, `write_lines`,
+`to_python_object`; the random and clock functions and types of `crypto` and `uuid`), and any
+mention of one in the port's code (the import line included, so an alias does not hide it) is
+listed with the port's own calls into Python, which gate refuses.
+
+To run the port's tests by hand against those packages, pass the folder `capabilities source`
+printed: `mojo run -I ports/unit -I <that folder> ports/unit/test_x.mojo`.
 
 ## What a port ships
 

@@ -639,9 +639,10 @@ def fresh_build_warnings(port_dir: Path, mojo: str = "mojo") -> list[str]:
     (build.json's own list could be edited)."""
     spec = json.loads((port_dir / bridge.BRIDGE_FILE).read_text("utf-8"))
     ext = bridge.ext_name(spec["module"])
-    with tempfile.TemporaryDirectory(prefix="mojo-anything-build-") as scratch:
+    packages = bridge.imported_sources(port_dir, {f"{ext}.mojo"}, bridge._compiler_of(mojo))
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-build-") as scratch, bridge.source_includes(packages, mojo=mojo) as include:
         copy_dir = _scratch_copy(port_dir, Path(scratch))
-        run = subprocess.run([mojo, "build", *bridge.FP_MODE, str(copy_dir / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(Path(scratch) / "check.so")],
+        run = subprocess.run([mojo, "build", *bridge.FP_MODE, *include, str(copy_dir / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(Path(scratch) / "check.so")],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=BUILD_TIMEOUT, cwd=scratch)
         if run.returncode != 0:
             raise RuntimeError(f"the port does not build: {(run.stdout + run.stderr).strip()[:300]}")
@@ -680,7 +681,13 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
     files = [p for p in sorted(port_dir.rglob("test_*.mojo")) if "__mojocache__" not in p.parts]
     if not files:
         return total
-    with tempfile.TemporaryDirectory(prefix="mojo-anything-tests-") as scratch:
+    try:
+        ext = bridge.ext_name(json.loads((port_dir / bridge.BRIDGE_FILE).read_text("utf-8"))["module"])
+    except (OSError, ValueError, KeyError):
+        ext = None
+    # The packages built from source the port or its tests import.
+    packages = bridge.imported_sources(port_dir, {f"{ext}.mojo"} if ext else set(), bridge._compiler_of(mojo), tests=True)
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-tests-") as scratch, bridge.source_includes(packages, mojo=mojo) as include:
         copy_dir = _scratch_copy(port_dir, Path(scratch))
         for path in files:
             total["files"] += 1
@@ -695,7 +702,7 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
             nonce = f"gate-tests-done-{random.SystemRandom().getrandbits(64):016x}"
             runnable.write_text("from std.testing import TestSuite\n" + body + GATE_MAIN.format(nonce=nonce))
             try:
-                run = subprocess.run([mojo, "run", *bridge.FP_MODE, "-I", str(copy_dir), str(runnable)], capture_output=True, text=True,
+                run = subprocess.run([mojo, "run", *bridge.FP_MODE, "-I", str(copy_dir), *include, str(runnable)], capture_output=True, text=True,
                                      stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir, env=_test_env(copy_dir))
             except subprocess.TimeoutExpired:
                 total["failures"].append(f"{path.name}: took longer than {timeout}s")

@@ -31,7 +31,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
-from mojo_anything import capabilities
+from mojo_anything import capabilities, sources
 from mojo_anything.cases import RecordingError, decode_value
 
 PORTABLE, PYTHON, BLOCKED = "portable", "portable with calls into Python", "not portable today"
@@ -95,6 +95,8 @@ def load_matrix(version: str | None = None) -> tuple[dict, str | None]:
     if not older:
         raise AnalyzeFailed(f"no capability matrix for Mojo {version} or an older version")
     matrix = json.loads(older[-1][1].read_text("utf-8"))
+    # Its source builds are for its compiler only (`capabilities source` refuses another one).
+    matrix.pop("sources", None)
     return matrix, f"Mojo {version} has no capability matrix yet: judged with Mojo {matrix['mojo']}'s"
 
 
@@ -599,6 +601,15 @@ class Scan:
             self.add("package", name, f"no Mojo stdlib module; community package {', '.join(ready)} imports with Mojo {self.analysis.compiler}"
                      f"{self.analysis.as_of(ready)}", source, line, via)
             return
+        built = [c for c in entry["community"] if c in self.analysis.source_builds]
+        if built:
+            # The channel's build lags, but the source builds with this compiler (#66): the user decides.
+            src = self.analysis.source_builds[built[0]]
+            self.add("package", name, f"no Mojo stdlib module; community package {built[0]} lags on the channel but builds from its source"
+                     f" ({src['repo']} at {src['commit'][:12]}, {src['license']}, checked {src['checked']}): with the user's yes, "
+                     f"`capabilities source {built[0]} --yes`, then the port imports `{sources.module(src)}`. Its own code, not Python's:"
+                     f" diff and fuzz show where it differs", source, line, via)
+            return
         why = "; ".join(f"{c} {packages[c]['status'] if c in packages else 'is not in the channel'}"
                         + (f" ({packages[c]['why']})" if c in packages and packages[c].get("why") else "") for c in entry["community"])
         self.add("python", name, "no Mojo stdlib module" + (f", and no community package imports: {why}{self.analysis.as_of(entry['community'])}" if why else " nor community package")
@@ -644,6 +655,7 @@ class Analysis:
         self.language = {e["id"]: e for e in matrix["language"]}
         self.stdlib = {e["python"]: e for e in matrix["stdlib"]}
         self.packages = {e["name"]: e for e in matrix["packages"].get("entries", [])}
+        self.source_builds = sources.by_name(matrix)
         self.compiler = matrix["packages"].get("compiler", matrix["compiler"])
         self.live = set(matrix["packages"].get("live", []))  # checked on the channels now (--live-packages)
         self.sources: dict[Path, Source | None] = {}

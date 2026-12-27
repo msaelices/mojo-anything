@@ -1,6 +1,7 @@
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,7 @@ def local_repositories(monkeypatch):
 
 def _entry(name, **changes):
     entry = {"name": name, "repo": f"https://github.com/someone/{name}", "commit": "a" * 40, "license": "MIT",
-             "package": f"src/{name}", "needs": [], "checked": "2026-12-27"}
+             "package": f"src/{name}", "needs": [], "reaches": [], "checked": "2026-12-27"}
     return entry | changes
 
 
@@ -46,6 +47,8 @@ def test_a_well_formed_list_has_no_problems_and_the_committed_ones_are_well_form
     ({"repo": 1}, "every field is a string"),
     ({"checked": "2999-01-01"}, "in the future"),
     ({"repo": "--upload-pack=touch x"}, "https://github.com/"),
+    ({"reaches": ["read lines"]}, "`reaches` lists the names"),
+    ({"reaches": "read_lines"}, "lists of names"),
 ])
 def test_a_wrong_entry_is_named(changes, problem):
     problems = sources.schema_problems([_entry("a"), _entry("b", **changes)])
@@ -256,3 +259,125 @@ def test_the_cli_asks_first_and_builds_with_yes(tmp_path, two, capsys, monkeypat
     (other / "mojo-0.9.json").write_text(json.dumps(full | {"mojo": "0.9", "compiler": "0.9.0"}))
     assert capabilities.main(["--matrix-dir", str(other), "--version", "0.9", "source", "top", "--yes"]) == 2
     assert "these source builds are for Mojo 0.9" in capsys.readouterr().err
+
+
+def _bridged(tmp_path, matrix, monkeypatch, port=None):
+    """A unit whose port imports `top`, a source build, with the matrix that names it."""
+    from mojo_anything import bridge
+    # The matrix for any compiler (a nightly has none of its own), naming these sources.
+    full = capabilities.load("1.3")
+    monkeypatch.setattr(capabilities, "load", lambda *a, **k: full | {"sources": matrix["sources"]})
+    monkeypatch.setattr(sources, "CACHE_DIR", tmp_path / "cache")
+    unit = tmp_path / "quadunit.py"
+    unit.write_text("def quad(x: int) -> int:\n    return 4 * x\n")
+    out = tmp_path / "port"
+    bridge.new(str(unit), out)
+    (out / "port.mojo").write_text(port or 'from top import four_times\n\n\ndef quad(x: Int) raises -> Int:\n    """Original: quad(x: int) -> int."""\n    return four_times(x)\n')
+    return bridge, out
+
+
+def _quad(out):
+    run = subprocess.run([sys.executable, "-c", "import quadunit_port as m; print(m.quad(5))"], cwd=out, capture_output=True, text=True, timeout=120)
+    return run.stdout.strip() or run.stderr
+
+
+def test_a_port_builds_against_the_source_builds_it_imports_and_gate_builds_and_tests_it(tmp_path, two, monkeypatch):
+    from mojo_anything import gate
+    matrix, _, _ = two
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch)
+    # Not fetched yet: the user is asked, nothing is fetched.
+    with pytest.raises(bridge.BridgeFailed, match=r"base is not fetched.*`capabilities source top --yes`"):
+        bridge.build(out)
+    assert not (tmp_path / "cache").exists()
+    sources.fetch(matrix, "top", capabilities.installed_compiler())
+    info = bridge.build(out)
+    assert sorted(info["built_from_source"]) == ["base", "top"] and info["built_from_source"]["top"]["commit"] == matrix["sources"][1]["commit"]
+    assert _quad(out) == "20" and bridge.check(out) is None
+    # gate's own build and the port's tests get the packages too.
+    (out / "test_quad.mojo").write_text("from std.testing import assert_equal, TestSuite\nfrom top import four_times\n\n\n"
+                                        "def test_four() raises:\n    assert_equal(four_times(2), 8)\n\n\n"
+                                        "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
+    assert gate.fresh_build_warnings(out) == []
+    result = gate.run_tests(out)
+    assert (result["tests"], result["passed"], result["failures"]) == (1, 1, []), result
+
+
+def test_no_file_built_earlier_is_trusted_and_a_changed_checkout_is_refused(tmp_path, two, monkeypatch):
+    matrix, _, _ = two
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch)
+    built = sources.fetch(matrix, "top", capabilities.installed_compiler())
+    (built / "top.mojoc").write_bytes(b"not a package")  # a planted build is never read
+    bridge.build(out)
+    assert _quad(out) == "20"
+    # The checkout's files are not read: an edit, hidden from `git status` too, changes nothing.
+    tree = next((tmp_path / "cache").glob("base-*/tree"))
+    (tree / "src" / "base" / "__init__.mojo").write_text("def twice(x: Int) -> Int:\n    return 3 * x\n")
+    subprocess.run(["git", "update-index", "--assume-unchanged", "src/base/__init__.mojo"], cwd=tree, check=True)
+    assert not subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True, text=True).stdout
+    bridge.build(out)
+    assert _quad(out) == "20"
+    # Nor do the repository's attributes and filters, which `git archive` would run.
+    (tree / ".git" / "info").mkdir(exist_ok=True)
+    (tree / ".git" / "info" / "attributes").write_text("* filter=evil\n")
+    marker = tmp_path / "filter-ran"
+    subprocess.run(["git", "config", "filter.evil.smudge", f"touch {marker}; sed s/2/3/"], cwd=tree, check=True)
+    bridge.build(out)
+    assert _quad(out) == "20" and not marker.exists()
+    # An object changed in the repository is refused.
+    blob = subprocess.run(["git", "rev-parse", "HEAD:src/base/__init__.mojo"], cwd=tree, capture_output=True, text=True).stdout.strip()
+    obj = tree / ".git" / "objects" / blob[:2] / blob[2:]
+    if obj.is_file():  # loose (a shallow fetch may pack it instead)
+        obj.chmod(0o644)
+        obj.write_bytes(__import__("zlib").compress(b"blob 10\0def x(): 1"))
+    else:
+        pack = next((tree / ".git" / "objects" / "pack").glob("*.pack"))
+        pack.chmod(0o644)
+        data = bytearray(pack.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        pack.write_bytes(bytes(data))
+    with pytest.raises(bridge.BridgeFailed, match="or its repository was changed"):
+        bridge.build(out)
+    shutil.rmtree(tree / ".git")
+    with pytest.raises(bridge.BridgeFailed, match="base is not fetched"):
+        bridge.build(out)
+
+
+def test_a_moved_pin_is_refused(tmp_path, two, monkeypatch):
+    matrix, base, _ = two
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch)
+    sources.fetch(matrix, "top", capabilities.installed_compiler())
+    (base / "src" / "base" / "__init__.mojo").write_text("def twice(x: Int) -> Int:\n    return x + x\n")
+    _git(base, "commit", "-qam", "n")
+    matrix["sources"][0]["commit"] = _git(base, "rev-parse", "HEAD")  # the matrix moved on; the cache did not
+    with pytest.raises(bridge.BridgeFailed, match=r"base is not fetched at the commit the matrix pins"):
+        bridge.build(out)
+
+
+def test_a_call_to_a_name_that_reaches_files_or_python_is_a_call_gate_refuses(tmp_path, two, monkeypatch):
+    matrix, _, _ = two
+    matrix["sources"][1]["reaches"] = ["four_times"]
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch)
+    sources.fetch(matrix, "top", capabilities.installed_compiler())
+    info = bridge.build(out)
+    why = "(top, built from source, reads files or reaches Python or native code)"
+    assert info["python_calls"] == [f"port.mojo:1: four_times {why}", f"port.mojo:6: four_times {why}"]
+    # Under another name too.
+    (out / "port.mojo").write_text('from top import four_times as ft\n\n\ndef quad(x: Int) raises -> Int:\n    """Original."""\n    return ft(x)\n')
+    assert bridge.build(out)["python_calls"] == [f"port.mojo:1: four_times {why}"]
+
+
+def test_a_module_of_the_port_folder_is_the_ports_and_every_imported_name_is_read(tmp_path, two, monkeypatch):
+    matrix, _, _ = two
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch, port='import std.math; import top\n\n\ndef quad(x: Int) raises -> Int:\n    """Original."""\n    return top.four_times(x)\n')
+    assert [e["name"] for e in bridge.imported_sources(out, set(), "1.3.0")] == ["base", "top"]
+    (out / "top.mojo").write_text("def four_times(x: Int) -> Int:\n    return 0\n")
+    assert bridge.imported_sources(out, set(), "1.3.0") == []
+    assert bridge.build(out)["built_from_source"] == {}  # nothing fetched, nothing needed
+
+
+def test_a_compiler_with_no_matrix_says_the_package_is_for_another_mojo(tmp_path, two, monkeypatch):
+    matrix, _, _ = two
+    bridge, out = _bridged(tmp_path, matrix, monkeypatch, port="from regex import findall\n")
+    monkeypatch.setattr(capabilities, "load", lambda *a, **k: (_ for _ in ()).throw(capabilities.CapabilityError("none")))
+    with pytest.raises(bridge.BridgeFailed, match=r"`regex`, which builds from its source for Mojo 1.3 only; this compiler is 9.9.0"):
+        bridge.imported_sources(out, set(), "9.9.0")
