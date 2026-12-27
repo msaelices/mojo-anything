@@ -16,38 +16,73 @@ concurrency:
   group: packages-refresh
   cancel-in-progress: false
 
+env:
+  BRANCH: packages-refresh
+
 jobs:
   refresh:
+    # From main only: a run by hand on another branch would carry that branch's commits.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.8.14
         with:
           environments: default
           locked: true
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/mojo-anything/conda
+          key: packages-conda-${{ github.run_id }}
+          restore-keys: packages-conda-
       - name: Fetch the packages into the matrix and the docs' table
         run: pixi run python -m mojo_anything.capabilities packages --write
       - name: Did anything but the fetch date change?
         id: changed
         run: |
-          changed=$(pixi run python scripts/packages_changed.py)
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
-          git diff --stat
+          pixi run python scripts/packages_changed.py > "$RUNNER_TEMP/changes.txt"
+          cat "$RUNNER_TEMP/changes.txt"
+          if [ -s "$RUNNER_TEMP/changes.txt" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Run the tests that read the snapshot
+        id: tests
+        if: steps.changed.outputs.changed == 'true'
+        continue-on-error: true
+        run: pixi run pytest -q -p no:cacheprovider tests/test_capabilities.py tests/test_analyze.py -k "not every_probe_holds"
       - name: Open or update the pull request
-        if: steps.changed.outputs.changed != ''
+        if: steps.changed.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          CHANGED: ${{ steps.changed.outputs.changed }}
+          TESTS: ${{ steps.tests.outcome }}
         run: |
-          branch=packages-refresh
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$branch"
-          git commit -am "Refresh the package snapshot: $CHANGED"
-          git push --force origin "$branch"
-          body="\`capabilities packages --write\`, run by the weekly job (.github/workflows/packages.yml). Changed: $CHANGED. A pull request opened by this job does not start CI: push to the branch, or close and reopen it, to run it."
-          if [ -z "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
-            gh pr create --head "$branch" --title "Refresh the package snapshot" --body "$body"
+          summary=$(head -n 1 "$RUNNER_TEMP/changes.txt")
+          { echo "Refresh the package snapshot ($summary)"; echo; tail -n +2 "$RUNNER_TEMP/changes.txt"; } > "$RUNNER_TEMP/message.txt"
+          git checkout -B "$BRANCH"
+          git commit -a -F "$RUNNER_TEMP/message.txt"
+          # Force: the branch is the job's own; each run replaces it with a fresh snapshot.
+          git push --force origin "$BRANCH"
+          { echo "\`capabilities packages --write\`, run by the weekly job (.github/workflows/packages.yml)."
+            echo
+            echo "The tests that read the snapshot (test_capabilities, test_analyze): **$TESTS**."
+            echo "This pull request does not start CI by itself: push to the branch, or close and reopen it, to run it."
+            echo
+            echo "Changed ($summary):"
+            echo
+            tail -n +2 "$RUNNER_TEMP/changes.txt" | sed 's/^/- /'; } > "$RUNNER_TEMP/body.md"
+          open=$(gh pr list --head "$BRANCH" --author "app/github-actions" --state open --json number --jq '.[0].number')
+          if [ -z "$open" ]; then
+            gh pr create --head "$BRANCH" --title "Refresh the package snapshot ($summary)" --body-file "$RUNNER_TEMP/body.md"
           else
-            gh pr edit "$branch" --body "$body"
+            gh pr edit "$open" --title "Refresh the package snapshot ($summary)" --body-file "$RUNNER_TEMP/body.md"
+          fi
+      - name: Close a refresh pull request that main matches again
+        if: steps.changed.outputs.changed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          open=$(gh pr list --head "$BRANCH" --author "app/github-actions" --state open --json number --jq '.[0].number')
+          if [ -n "$open" ]; then
+            gh pr close "$open" --delete-branch --comment "The snapshot matches main again: nothing to refresh."
           fi

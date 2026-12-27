@@ -1026,7 +1026,9 @@ def snapshot_line(known: dict) -> str:
     if not known["fetched"]:
         return "no package snapshot: `capabilities packages --write`, or `--live-packages`"
     age = known["age_days"]
-    return f"package snapshot of {known['fetched']}, {'today' if age == 0 else f'{age} day' + ('s' if age != 1 else '') + ' old'}; `--live-packages` checks now"
+    # The weekly job commits a snapshot only when a status changed: an old date can be a recent check.
+    return (f"package snapshot of {known['fetched']}, {'today' if age == 0 else f'{age} day' + ('s' if age != 1 else '') + ' old'} "
+            "(the date of its last change); `--live-packages` checks now")
 
 
 def _names_packages(report: dict) -> bool:

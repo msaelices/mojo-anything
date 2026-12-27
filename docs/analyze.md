@@ -38,7 +38,8 @@ Each finding has a kind:
 
 Community packages' statuses come from a stored snapshot (docs/capabilities.md). When a
 finding names one, the header says the snapshot's date and age; the JSON has them under
-`packages` (`fetched`, `age_days`). `--live-packages` checks every package the matrix names
+`packages` (`fetched`, `age_days`). The weekly job (docs/capabilities.md) commits a snapshot only
+when something in it changed, so its date is that of its last change, not of its last check. `--live-packages` checks every package the matrix names
 for a Python module on the channels as analyze runs (it downloads, as `capabilities packages`
 does, and leaves the stored snapshot as it is); those findings then say "checked on the channel
 now", and `packages.live` lists them.
