@@ -24,7 +24,7 @@ def test_only_the_fetch_date_is_no_change():
 def test_each_kind_of_change_is_named():
     after = _snapshot("2026-12-08", dict(A, status="imports", imports=True, why=""), dict(B, latest="2.1"),
                       {"name": "c", "latest": "0.1", "status": "unknown", "imports": None, "why": "?"})
-    assert packages_changed.changes(_snapshot("2026-12-01", A, B), after) == ["c added (unknown)", "a lags -> imports", "b latest 2.0 -> 2.1"]
+    assert packages_changed.changes(_snapshot("2026-12-01", A, B), after) == ["c added (unknown)", "a lags -> imports, imports None -> True", "b latest 2.0 -> 2.1"]
     assert packages_changed.changes(_snapshot("x", A, B), _snapshot("y", A)) == ["b removed"]
     assert packages_changed.changes(_snapshot("x", A), _snapshot("y", dict(A, imports=False))) == ["a imports None -> False"]
     assert packages_changed.changes(_snapshot("x", A), _snapshot("y", dict(A, why="newer"))) == ["a changed (why)"]
