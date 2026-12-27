@@ -532,6 +532,10 @@ def _holds_array(shape: Any) -> bool:
     return False
 
 
+def nested_array_reason(name: str) -> str:
+    return f"has an array.array inside the parameter {name}: only a parameter that is one is taken"
+
+
 def method_array_reason(name: str) -> str:
     return f"a method takes an array.array ({name}): not supported yet (a function's parameter is)"
 
@@ -544,7 +548,7 @@ def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[s
     wanted = [p.name for p in params if p.shape == "array"]
     for p in params:
         if p.shape != "array" and _holds_array(p.shape):
-            raise Unrecordable(f"has an array.array inside the parameter {p.name}: only a parameter that is one is taken")
+            raise Unrecordable(nested_array_reason(p.name))
     if not wanted:
         return {}
     sig = inspect.signature(fn)

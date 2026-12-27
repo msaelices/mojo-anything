@@ -292,6 +292,21 @@ def test_what_cannot_take_an_array_says_why(tmp_path):
     assert rep.skipped["Acc"] == "a method takes an array.array (xs): not supported yet (a function's parameter is)"
 
 
+def test_analyze_blocks_what_record_refuses(tmp_path):
+    from mojo_anything import analyze, capabilities
+
+    unit = tmp_path / "nest.py"
+    unit.write_text("from array import array\n\n\ndef rows(rs: list[array]) -> int:\n    return len(rs)\n\n\n"
+                    "def maybe(xs: array | None) -> int:\n    return 0\n\n\n"
+                    "class Box:\n    def __init__(self):\n        self.n: int = 0\n\n    def put(self, rs: list[array]) -> int:\n        return self.n\n\n\n"
+                    "class Box2:\n    def __init__(self, xs: array | None = None):\n        self.n: int = 0\n")
+    report = analyze.analyze_unit(str(unit), None, matrix=capabilities.load("1.3.0"))
+    text = json.dumps(report, default=str)
+    assert report["verdict"].startswith("not portable"), report["verdict"]
+    for why in ("inside the parameter rs", "inside the parameter xs", "a method takes an array.array (rs)", "a method takes an array.array (xs)"):
+        assert why in text, why
+
+
 def test_gate_nudges_an_array_within_its_typecode():
     import random
 
