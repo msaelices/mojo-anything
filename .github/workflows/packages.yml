@@ -31,11 +31,13 @@ jobs:
         with:
           environments: default
           locked: true
-      - uses: actions/cache@v4
+      - name: This month, for the download cache's key
+        id: month
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4  # a new one each month: builds the channel dropped do not pile up
         with:
           path: ~/.cache/mojo-anything/conda
-          key: packages-conda-${{ github.run_id }}
-          restore-keys: packages-conda-
+          key: packages-conda-${{ steps.month.outputs.month }}
       - name: Fetch the packages into the matrix and the docs' table
         run: pixi run python -m mojo_anything.capabilities packages --write
       - name: Did anything but the fetch date change?

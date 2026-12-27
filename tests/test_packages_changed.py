@@ -28,6 +28,7 @@ def test_each_kind_of_change_is_named():
     assert packages_changed.changes(_snapshot("x", A, B), _snapshot("y", A)) == ["b removed"]
     assert packages_changed.changes(_snapshot("x", A), _snapshot("y", dict(A, imports=False))) == ["a imports None -> False"]
     assert packages_changed.changes(_snapshot("x", A), _snapshot("y", dict(A, why="newer"))) == ["a changed (why)"]
+    assert packages_changed.changes(_snapshot("x", A), _snapshot("y", dict(A, status="imports", latest="1.1"))) == ["a lags -> imports, latest 1.0 -> 1.1"]
     assert packages_changed.changes(_snapshot("x", A), _snapshot("y", A, compiler="1.4.0")) == ["compiler 1.3.0 -> 1.4.0"]
     assert packages_changed.changes(None, _snapshot("y", A)) == ["a added (lags)", "channel None -> c", "compiler None -> 1.3.0"]
     assert packages_changed.changes(_snapshot("x", A), None) == ["packages removed"] and packages_changed.changes(None, None) == []

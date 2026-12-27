@@ -36,9 +36,10 @@ def changes(before: dict | None, after: dict | None) -> list[str]:
     out += [f"{name} removed" for name in sorted(old.keys() - new.keys())]
     for name in sorted(old.keys() & new.keys()):
         a, b = old[name], new[name]
-        field = next((f for f in ("status", "latest", "imports") if a.get(f) != b.get(f)), None)
-        if field:
-            out.append(f"{name} {field} {a.get(field)} -> {b.get(field)}" if field != "status" else f"{name} {a.get(field)} -> {b.get(field)}")
+        fields = [(f"{a.get(f)} -> {b.get(f)}" if f == "status" else f"{f} {a.get(f)} -> {b.get(f)}")
+                  for f in ("status", "latest", "imports") if a.get(f) != b.get(f)]
+        if fields:
+            out.append(f"{name} {', '.join(fields)}")
         elif a != b:
             out.append(f"{name} changed ({', '.join(sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k)))})")
     for key in ("channel", "compiler"):
