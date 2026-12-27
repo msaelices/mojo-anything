@@ -641,12 +641,13 @@ def fresh_build_warnings(port_dir: Path, mojo: str = "mojo") -> list[str]:
     ext = bridge.ext_name(spec["module"])
     packages = bridge.imported_sources(port_dir, {f"{ext}.mojo"}, bridge._compiler_of(mojo))
     with tempfile.TemporaryDirectory(prefix="mojo-anything-build-") as scratch, bridge.source_includes(packages, mojo=mojo) as include:
-        copy_dir = _scratch_copy(port_dir, Path(scratch))
+        copy_dir = bridge.compile_copy(port_dir, Path(scratch) / "port", ext)  # as bridge build compiles it
         run = subprocess.run([mojo, "build", *bridge.FP_MODE, *include, str(copy_dir / f"{ext}.mojo"), "--emit", "shared-lib", "-o", str(Path(scratch) / "check.so")],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=BUILD_TIMEOUT, cwd=scratch)
+        output = bridge.from_copy(run.stdout + run.stderr, copy_dir, "", ext)
         if run.returncode != 0:
-            raise RuntimeError(f"the port does not build: {(run.stdout + run.stderr).strip()[:300]}")
-        return [line.strip().replace(str(copy_dir) + "/", "") for line in (run.stdout + run.stderr).splitlines() if "warning:" in line]
+            raise RuntimeError(f"the port does not build: {output.strip()[:300]}")
+        return [line.strip() for line in output.splitlines() if "warning:" in line]
 
 
 SUMMARY = re.compile(r"(\d+) tests run: (\d+) passed\s*,\s*(\d+) failed\s*,\s*(\d+) skipped")

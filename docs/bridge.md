@@ -33,6 +33,14 @@ functions `analyze` leaves out.
 | `_mojo_<module>_rt.py` | `refresh` | The runtime the shim calls (type checks, errors to exceptions, `python_call`): a copy of mojo-anything's `port_runtime.py`, standard library only. Do not edit. |
 | `_mojo_<module>.so`, `build.json` | `build` | The extension; a hash of every other file in the folder; the places the port reaches Python or native code directly; the packages built from source compiled into it; the warnings (bridge's and the compiler's: `gate` refuses a port with any). |
 
+`build` compiles a copy of the folder in which `port.mojo` is `_mojo_<module>_port.mojo` and its
+imports (`import port`, `from port import ...`, in the bindings and the port's own files; tests are
+not compiled into the extension) name it so. Mojo names a type by its module, and Python's
+bindings register one type per name in a process: compiled as `port`, two ports that both define
+a class `Box` could not be imported together (the second aborts the process, #129). The
+compiler's messages are read back to name `port.mojo` in the port folder. Do not name a file of
+the port `_mojo_<module>_port.mojo`.
+
 ## Trusting a built folder
 
 `check` (and `bridge.check(dir, target)`, run by `diff` and `gate`) refuses a folder when:

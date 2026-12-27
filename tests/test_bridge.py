@@ -1326,3 +1326,34 @@ def test_every_committed_port_is_what_bridge_generates(port):
     files, _ = bridge._generate(ROOT / port)
     stale = [name for name, text in files.items() if (ROOT / port / name).read_text("utf-8") != text]
     assert not stale, f"{port}: run bridge build ({', '.join(stale)})"
+
+
+_BOX = "class Box:\n    def __init__(self, n: int):\n        self.n = n\n\n    def get(self) -> int:\n        return self.n\n"
+
+
+def test_two_ports_with_a_class_of_the_same_name_load_in_one_process(tmp_path):
+    """Each port's port.mojo is compiled under its own module name (#129): two `Box` types are
+    two Mojo types, not one registered twice (which aborts the process)."""
+    for unit in ("boxone", "boxtwo"):
+        (tmp_path / f"{unit}.py").write_text(_BOX)
+        out = tmp_path / unit
+        bridge.new(str(tmp_path / f"{unit}.py"), out)
+        _edit(out / "port.mojo", 'raise Error("NotImplementedError: Box.__init__ is not ported yet")', "self.n = n")
+        _edit(out / "port.mojo", 'raise Error("NotImplementedError: Box.get is not ported yet")', "return self.n")
+        bridge.build(out)
+    code = "import sys; sys.path[:0] = sys.argv[1:]\nimport boxone_port, boxtwo_port\nprint(boxone_port.Box(3).get() + boxtwo_port.Box(4).get())"
+    run = subprocess.run([sys.executable, "-c", code, str(tmp_path / "boxone"), str(tmp_path / "boxtwo")], capture_output=True, text=True, timeout=120)
+    assert run.stdout.strip() == "7", run.stdout + run.stderr
+
+
+def test_the_imports_of_port_are_renamed_and_messages_name_port_mojo(tmp_path):
+    code = "import port\nfrom port import Box, f\n    import port as p\nimport std.math, port\nimport portable\nfrom portx import y\n"
+    assert bridge._rename_port_imports(code, "U") == (
+        "import U as port\nfrom U import Box, f\n    import U as p\nimport std.math, U as port\nimport portable\nfrom portx import y\n")
+    (tmp_path / "boxbad.py").write_text(_BOX)
+    out = tmp_path / "boxbad"
+    bridge.new(str(tmp_path / "boxbad.py"), out)
+    (out / "port.mojo").write_text((out / "port.mojo").read_text() + "\noops\n")
+    with pytest.raises(bridge.BridgeFailed) as failed:
+        bridge.build(out)
+    assert f"{out}/port.mojo:" in str(failed.value) and "_port.mojo" not in str(failed.value) and "mojo-anything-build-" not in str(failed.value)
