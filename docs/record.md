@@ -169,6 +169,38 @@ A class is left out, with why, when:
 [["push", [1], {}], ...]}}` (fuzz prints such a line for what it finds); never a bare `self`, so
 every state is one the original reaches. Not yet for classes: `--from-tests`.
 
+## C units (#19)
+
+```sh
+pixi run python -m mojo_anything.record path/to/unit.c --out DIR [--fn NAME] [--inputs FILE] [--cases N]
+```
+
+The unit is compiled as a shared library with the system compiler (`CC`, default `cc`) and the
+project's `CFLAGS` (default `-O2`), headers next to it found first (`-iquote`). Its functions are
+those with external linkage it defines (not `static`), read with pycparser from the source
+preprocessed against `mojo_anything/c_headers/`, a stand-in for the libc headers pycparser cannot
+read (a header it lacks fails the record with its name). Each parameter and result must be one v1
+checks, else the function is left out with the reason:
+
+| C | A case holds |
+| --- | --- |
+| a scalar: `int8_t` ... `uint64_t`, `char`, `short`, `int`, `long`, `long long` (and unsigned), `size_t`, `ssize_t`, `bool`, `float`, `double` | an int (refused when it does not fit the type: ctypes would wrap it), a bool, a float (a `float` exactly representable in 32 bits) |
+| `const char *` | a `bytes` without NUL; a result may be NULL (`None`) |
+| a byte buffer and its length: `(const uint8_t *p, size_t n)` (`char`, `unsigned char`, `void` too; the `size_t` right after it) | one `bytes` (a `bytearray` when not `const`, whose content after the call is recorded); the length is its length |
+| an out-pointer to one scalar (`int *out`, no length after it) | its value before the call; `args_after` holds what the call wrote |
+| a struct of scalars, by value | a dict of its fields, in order |
+
+Other pointers, arrays, unions, enums, function pointers, varargs and structs holding anything but
+scalars are refused. Each call runs in a child forked from a worker process that loaded the
+library once, with the locale pinned to C: what it returned with `errno` after it (set to 0
+before), what it printed on stdout, the arguments after it; a signal is `crash` (`SIGSEGV`), a
+call that ends the process is `crash: "exit N"`, one that does not finish is `timeout`. Every call
+runs twice, in two worker processes: a function whose results differ (the clock, `rand`) is left
+out. More than a fifth of a function's calls crashing is warned about: undefined behaviour, which
+`diff` counts apart. `--inputs` takes `{"fn": name, "args": [...]}` lines, values encoded as in
+[cases-schema.md](cases-schema.md); one that does not fit its C type fails the record. The
+recording is `recording-c@1`. `diff`, `fuzz` and `gate` on a C unit are the next steps of #19.
+
 ## Limits for now
 
 - The checks are best-effort: they follow the project's code, not the standard library or installed
