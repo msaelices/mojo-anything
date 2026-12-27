@@ -908,24 +908,23 @@ def unique_module(ext: str) -> str:
 
 def _rename_port_imports(code: str, unique: str) -> str:
     """`import port` as `import <unique> as port`, `import port as p` as `import <unique> as p`,
-    `from port import` as `from <unique> import`; each statement of a line (`;`), a comment kept."""
-    def statement(text: str) -> str:
-        if re.match(r"\s*from\s+port\s+import\b", text):
-            return re.sub(r"(\s*from\s+)port", lambda m: m.group(1) + unique, text, count=1)
-        m = re.match(r"(\s*import\b)(.*)$", text, re.S)
-        if not m:
-            return text
-        parts = []
-        for part in m.group(2).split(","):
+    `from port import` as `from <unique> import`. The statements are found in the code with its
+    strings and comments blanked (same positions), so text in a string is never rewritten."""
+    blank = _code_only(code)
+    edits: list[tuple[int, int, str]] = []
+    for m in re.finditer(r"(?:^|;)[ \t]*from[ \t]+(port)(?=[ \t]+import\b)", blank, re.M):
+        edits.append((m.start(1), m.end(1), unique))
+    for m in re.finditer(r"(?:^|;)[ \t]*import\b([^;\n]*)", blank, re.M):
+        pos = m.start(1)
+        for part in m.group(1).split(","):
             p = re.fullmatch(r"(\s*)port(\s+as\s+\w+)?(\s*)", part)
-            parts.append(part if p is None else f"{p.group(1)}{unique}{p.group(2) or ' as port'}{p.group(3)}")
-        return m.group(1) + ",".join(parts)
-
-    lines = []
-    for line in code.split("\n"):
-        body, hash_, comment = line.partition("#")
-        lines.append(";".join(statement(t) for t in body.split(";")) + hash_ + comment)
-    return "\n".join(lines)
+            if p:
+                start = pos + len(p.group(1))
+                edits.append((start, start + 4, unique if p.group(2) else f"{unique} as port"))
+            pos += len(part) + 1
+    for start, end, text in sorted(edits, reverse=True):
+        code = code[:start] + text + code[end:]
+    return code
 
 
 def compile_copy(out: Path, dest: Path, ext: str) -> Path:

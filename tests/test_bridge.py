@@ -1358,6 +1358,9 @@ def test_the_imports_of_port_are_renamed_and_messages_name_port_mojo(tmp_path):
     assert bridge._rename_port_imports(code, "U") == (
         "import U as port\nfrom U import Box, f\n    import U as p\nimport std.math, U as port\nimport portable\nfrom portx import y\n"
         "import U as port  # the port\nimport U as port; import std.math\nfrom U import (\n    a,\n)\n")
+    # Text in a string or a docstring is not code.
+    text = 'var s = "usage; from port import x"\nvar t = "x; import a, port"\n"""\nimport port\n"""\n'
+    assert bridge._rename_port_imports(text, "U") == text
     (tmp_path / "boxbad.py").write_text(_BOX)
     out = tmp_path / "boxbad"
     bridge.new(str(tmp_path / "boxbad.py"), out)
