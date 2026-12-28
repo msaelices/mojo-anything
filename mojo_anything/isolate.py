@@ -29,6 +29,11 @@ import struct
 import sys
 from pathlib import Path
 
+try:
+    import resource  # here, not in no_core_files: a preexec_fn must not import
+except ImportError:  # not a Unix
+    resource = None
+
 _CREATE_RULESET, _ADD_RULE, _RESTRICT_SELF = 444, 445, 446  # the same on x86_64 and arm64
 _CREATE_RULESET_VERSION = 1
 _RULE_PATH_BENEATH = 1
@@ -122,6 +127,37 @@ def plan(denied: list[str], writable: list[str], handled: int) -> list[tuple[str
     return rules
 
 
+def no_core_files() -> None:
+    """The core size limit 0: a crash leaves no core file. Kept across exec, so it is also the
+    `preexec_fn` of the programs gate and the capability probes run, which may crash on purpose;
+    systemd-coredump still logs such a crash, with no file. As a `preexec_fn` it runs in a child
+    forked from a process that may have threads: only two system calls, nothing imported there."""
+    if resource is None:
+        return
+    try:
+        _, hard = resource.getrlimit(resource.RLIMIT_CORE)
+        resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
+    except (ValueError, OSError):  # a platform without the limit: the crashes are reported as before
+        pass
+
+
+def no_core_dumps() -> None:
+    """A crash of the code a worker runs is a recorded outcome, often made on purpose (a call
+    past a buffer, a division by zero): no core file for it (`no_core_files`), and on Linux no
+    entry in the system's crash log either, the process not dumpable, so the kernel hands the
+    crash to no core handler. Forked processes inherit both; a program started by exec keeps only
+    the zero limit. macOS's ReportCrash still writes its reports.
+
+    Not dumpable, the process cannot read its own /proc/self/environ and /proc/self/auxv (the
+    rest of /proc/self it reads as before). A C unit's recording and its port run in such a
+    worker alike; a Python unit reading them is refused by record already (a file outside its
+    folder)."""
+    no_core_files()
+    if sys.platform == "linux":
+        # A kernel that refuses it leaves the zero limit: no core file still, only a log entry.
+        _libc().prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0)
+
+
 def restrict(denied: list[str], writable: list[str]) -> int:
     """Apply the rules to the calling thread and what it starts from now on; return how many
     rules. Make the `writable` folders before: the process cannot create them afterwards."""
@@ -168,6 +204,7 @@ def restrict(denied: list[str], writable: list[str]) -> int:
 
 # seccomp: refuse socket() (and any system call of another architecture) with EACCES.
 _PR_SET_SECCOMP, _SECCOMP_MODE_FILTER = 22, 2
+_PR_SET_DUMPABLE = 4
 _RET_ALLOW, _RET_EACCES = 0x7FFF0000, 0x00050000 | 13
 _ARCHES = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198)}  # audit arch, socket's number
 _X32_BIT = 0x40000000
