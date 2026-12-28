@@ -148,6 +148,7 @@ def _defined_in(library, name: str, path: str) -> bool:
 
 
 def main(argv: list[str]) -> int:
+    isolate.no_core_dumps()
     os.environ["LC_ALL"] = "C"
     protocol = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)

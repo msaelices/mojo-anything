@@ -525,6 +525,9 @@ def written_views(args: list, kwargs: dict, args_after: list, kwargs_after: dict
 
 
 def main(conn, target: str) -> None:
+    from mojo_anything.isolate import no_core_dumps
+
+    no_core_dumps()
     # The original must not read the recorder's input: replace file descriptor 0 itself, not
     # only sys.stdin.
     devnull = os.open(os.devnull, os.O_RDONLY)

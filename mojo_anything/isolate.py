@@ -122,6 +122,21 @@ def plan(denied: list[str], writable: list[str], handled: int) -> list[tuple[str
     return rules
 
 
+def no_core_dumps() -> None:
+    """A crash of the code a worker runs is a recorded outcome, often made on purpose (a call
+    past a buffer, a division by zero): no core file for it, nor an entry in the system's crash
+    log. Inherited by the processes the worker forks."""
+    import resource
+
+    try:
+        _, hard = resource.getrlimit(resource.RLIMIT_CORE)
+        resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
+    except (ValueError, OSError):  # a platform without the limit: the crashes are reported as before
+        pass
+    if sys.platform == "linux":  # not dumpable: the kernel hands the crash to no core handler at all
+        _libc().prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0)
+
+
 def restrict(denied: list[str], writable: list[str]) -> int:
     """Apply the rules to the calling thread and what it starts from now on; return how many
     rules. Make the `writable` folders before: the process cannot create them afterwards."""
@@ -168,6 +183,7 @@ def restrict(denied: list[str], writable: list[str]) -> int:
 
 # seccomp: refuse socket() (and any system call of another architecture) with EACCES.
 _PR_SET_SECCOMP, _SECCOMP_MODE_FILTER = 22, 2
+_PR_SET_DUMPABLE = 4
 _RET_ALLOW, _RET_EACCES = 0x7FFF0000, 0x00050000 | 13
 _ARCHES = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198)}  # audit arch, socket's number
 _X32_BIT = 0x40000000

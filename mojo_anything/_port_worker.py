@@ -401,6 +401,7 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
          denied: list[str] | None, bench: bool = False) -> None:
     """`denied`: the paths Landlock keeps from the port, or None to run without isolation.
     `bench`: set up measuring the time the port spends in Python (PythonTime)."""
+    isolate.no_core_dumps()
     global _capture_file
     devnull = os.open(os.devnull, os.O_RDONLY)
     os.dup2(devnull, 0)

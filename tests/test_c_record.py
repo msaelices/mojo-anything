@@ -2,6 +2,8 @@
 children, results with errno, out-buffers and out-pointers recorded."""
 
 import json
+import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -282,3 +284,22 @@ def test_bytes_that_are_not_utf8_leave_the_call_out_with_a_reason(tmp_path):
     assert {c.fn for c in cases} == {"shout", "fine"} and all(c.args[0] <= 0 for c in cases if c.fn == "shout")
     with pytest.raises(c_record.CRecordFailed, match="--inputs: shout\\(5\\) printed bytes that are not UTF-8"):
         c_record.record_c(str(src), tmp_path / "rec2", functions=["shout"], count=0, inputs=[{"fn": "shout", "args": [5]}])
+
+
+@pytest.mark.skipif(not Path("/proc/self/limits").exists(), reason="reads /proc/<pid>/limits")
+def test_the_worker_leaves_no_core_dump_for_a_crash(tmp_path):
+    # Crashes are outcomes, often planted: none goes to the system's crash handler.
+    library = c_unit.compile_library(C / "checks.c", tmp_path / "libchecks.so")
+    with c_record.CLibrary(library, c_unit.read_unit(C / "checks.c").describe()) as lib:
+        limits = Path(f"/proc/{lib.proc.pid}/limits").read_text()
+        assert re.search(r"^Max core file size\s+0\s", limits, re.M), limits
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="prctl(PR_GET_DUMPABLE) is Linux's")
+def test_no_core_dumps_makes_the_process_not_dumpable():
+    import subprocess
+
+    code = ("import ctypes, resource\nfrom mojo_anything import isolate\nisolate.no_core_dumps()\n"
+            "print(resource.getrlimit(resource.RLIMIT_CORE)[0], ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))\n")
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert run.stdout.split() == ["0", "0"], run.stderr
