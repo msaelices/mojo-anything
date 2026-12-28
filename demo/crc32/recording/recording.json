@@ -1,0 +1,76 @@
+{
+  "schema": "mojo-anything/recording-c@1",
+  "unit": {
+    "language": "c",
+    "source": "crc32.c",
+    "char": "signed",
+    "functions": {
+      "crc32_raw": {
+        "params": [
+          {
+            "name": "buf",
+            "kind": "buffer",
+            "type": "void",
+            "const": true,
+            "len": "size"
+          },
+          {
+            "name": "size",
+            "kind": "scalar",
+            "type": "size_t"
+          },
+          {
+            "name": "crc",
+            "kind": "scalar",
+            "type": "uint32_t"
+          }
+        ],
+        "returns": {
+          "kind": "scalar",
+          "type": "uint32_t"
+        }
+      },
+      "crc32": {
+        "params": [
+          {
+            "name": "buf",
+            "kind": "buffer",
+            "type": "void",
+            "const": true,
+            "len": "size"
+          },
+          {
+            "name": "size",
+            "kind": "scalar",
+            "type": "size_t"
+          }
+        ],
+        "returns": {
+          "kind": "scalar",
+          "type": "uint32_t"
+        }
+      }
+    }
+  },
+  "fingerprint": {
+    "files": {
+      "crc32.c": "1d9d8dca600f92b5e8a54fbab070e9d0d479e8920dba2eaa5e0dd4186091c4ae"
+    },
+    "compiler": "cc (GCC) 16.2.1 20260810",
+    "cflags": "-O2",
+    "platform": "linux-x86_64",
+    "locale": "C"
+  },
+  "settings": {
+    "compare_messages": false,
+    "float_tolerance": null
+  },
+  "cases": {
+    "count": 452,
+    "sha256": "e621bf3590cfb58e9ecd4e09297fce7dcd15235e39494fd668c4572b61745283"
+  },
+  "appended": {
+    "count": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}
