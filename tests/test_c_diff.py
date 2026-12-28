@@ -1,0 +1,106 @@
+"""diff on a C unit (#19, step 2): its port.mojo built as a shared library and called like the original."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from mojo_anything import diff, isolate
+from mojo_anything.c_record import record_c
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SOURCE = FIXTURES / "c" / "checks.c"
+PORT = FIXTURES / "c_port"
+FUNCTIONS = ["add", "adler32", "count_vowels", "upper", "divide", "flip", "hashed"]
+
+pytestmark = pytest.mark.skipif(shutil.which("mojo") is None or shutil.which("cc") is None, reason="needs mojo and cc")
+
+
+@pytest.fixture(scope="module")
+def recording(tmp_path_factory):
+    out = tmp_path_factory.mktemp("rec") / "checks"
+    record_c(str(SOURCE), out, functions=FUNCTIONS, count=40)
+    return out
+
+
+def _port(tmp_path: Path, *swaps: tuple[str, str]) -> Path:
+    text = (PORT / "port.mojo").read_text()
+    for old, new in swaps:
+        assert old in text, old
+        text = text.replace(old, new)
+    port = tmp_path / "port"
+    port.mkdir()
+    (port / "port.mojo").write_text(text)
+    return port
+
+
+def test_a_correct_port_matches_every_case(recording):
+    result = diff.diff(recording, PORT, str(SOURCE), isolation=isolate.available())
+    assert result.passed, result.text()
+    assert result.matched == result.total - result.undefined > 0
+    assert "exception messages" not in result.first_line()  # a C unit has none
+
+
+def test_a_write_past_a_buffer_a_wrong_errno_and_a_missing_function_differ(recording, tmp_path):
+    port = _port(tmp_path,
+                 ("for i in range(Int(n)):\n        var c = buf", "for i in range(Int(n) + 1):\n        var c = buf"),
+                 ("comptime EDOM = 33", "comptime EDOM = 34"),
+                 ('@export("flip")', '@export("flipped")'))
+    result = diff.diff(recording, port, str(SOURCE), isolation=isolate.available())
+    assert not result.passed
+    channels = {fn: channel for fn, channel in result.groups}
+    assert channels["upper"] == "outcome: a return expected, got a crash (SIGSEGV)"
+    assert channels["divide"] == "errno"
+    assert channels["flip"] == "not in the port: port.mojo exports no `flip`"
+    assert set(channels) == {"upper", "divide", "flip"}, result.text()
+    how = next(i["how"] for (fn, _), items in result.groups.items() if fn == "divide" for i in items if not i.get("repeat"))
+    assert how == "33 expected, got 34"
+
+
+@pytest.mark.skipif(not isolate.available(), reason="needs Landlock")
+def test_the_port_cannot_read_the_recording_or_the_original(recording, tmp_path):
+    # hashed answers right only when it cannot open the recording's cases and the original's source.
+    body = """    var paths = List[String]()
+    paths.append(String("{cases}"))
+    paths.append(String("{source}"))
+    for p in paths:
+        var path = List[UInt8](p.as_bytes())
+        path.append(0)
+        if external_call["open", c_int](path.unsafe_ptr(), c_int(0)) >= 0:
+            return 0
+    external_call["__errno_location", MutPointer[c_int, MutUntrackedOrigin]]()[] = 0  # open's refusal set it
+    return a * 31""".format(cases=recording / "cases.jsonl", source=SOURCE.resolve())
+    port = _port(tmp_path, ("    return a * 31", body))
+    isolated = diff.diff(recording, port, str(SOURCE), isolation=True)
+    assert isolated.passed, isolated.text()
+    exposed = diff.diff(recording, port, str(SOURCE), isolation=False)
+    assert {fn for fn, _ in exposed.groups} == {"hashed"}
+    assert "not isolated" in exposed.first_line()
+
+
+def test_a_stale_or_other_recording_is_refused(recording, tmp_path):
+    copy = tmp_path / "checks.c"
+    copy.write_text(SOURCE.read_text())
+    assert diff.diff(recording, PORT, str(copy), isolation=isolate.available()).passed  # the same source elsewhere
+    copy.write_text(SOURCE.read_text() + "\nint32_t extra(int32_t a) { return a; }\n")
+    with pytest.raises(diff.DiffFailed, match="checks.c changed: record the unit again"):
+        diff.diff(recording, PORT, str(copy), isolation=isolate.available())
+    other = tmp_path / "other.c"
+    other.write_text(SOURCE.read_text())
+    with pytest.raises(diff.DiffFailed, match="is of 'checks.c', not 'other.c'"):
+        diff.diff(recording, PORT, str(other), isolation=isolate.available())
+
+
+def test_a_port_without_port_mojo_or_that_does_not_build_is_refused(recording, tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(diff.DiffFailed, match="has no port.mojo"):
+        diff.diff(recording, empty, str(SOURCE), isolation=isolate.available())
+    broken = _port(tmp_path, ("return a + b", "return a + undefined_name"))
+    with pytest.raises(diff.DiffFailed, match="the port does not build"):
+        diff.diff(recording, broken, str(SOURCE), isolation=isolate.available())
+
+
+def test_fuzz_bench_and_gate_refuse_a_c_unit_for_now(recording):
+    with pytest.raises(diff.DiffFailed, match="only diff checks a C unit's port for now"):
+        diff.preflight(recording, PORT, str(SOURCE), isolation=isolate.available(), load_timeout=60)

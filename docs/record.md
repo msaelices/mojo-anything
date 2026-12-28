@@ -225,7 +225,8 @@ out (the clock, `rand`). More than a fifth of a function's calls crashing is war
 [cases-schema.md](cases-schema.md), each recorded once; one that does not fit its C type fails the
 record. A function the stand-in headers compile in and libc's headers compile out fails the
 record; one the other way round (exported, not read) is warned about. The
-recording is `recording-c@1`. `diff`, `fuzz` and `gate` on a C unit are the next steps of #19.
+recording is `recording-c@1`. `diff` checks a port of it ([diff.md](diff.md#c-units-19)); `fuzz` and
+`gate` on a C unit are the next steps of #19.
 
 ## Limits for now
 

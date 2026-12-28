@@ -113,7 +113,8 @@ def generate(fn: c_unit.Function, count: int, seed: int) -> list[list]:
 class CLibrary:
     """A compiled C library, called through `_c_worker` in its own process."""
 
-    def __init__(self, library: Path, unit_description: dict, load_timeout: float = 60.0):
+    def __init__(self, library: Path, unit_description: dict, load_timeout: float = 60.0, what: str = "the original"):
+        self.what = what
         root = str(Path(__file__).resolve().parent.parent)  # mojo-anything, importable from any folder
         env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH")])), "LC_ALL": "C"}
         self.proc = subprocess.Popen([sys.executable, "-m", "mojo_anything._c_worker", str(library)],
@@ -125,24 +126,45 @@ class CLibrary:
             self.proc.kill()
             self.close()
             raise CRecordFailed(f"{library.name} did not load in {load_timeout:g}s (a constructor that does not return?)")
-        first = json.loads(self.proc.stdout.readline() or "{}")
-        if "missing" in first:
+        try:
+            first = json.loads(self.proc.stdout.readline() or "{}")
+        except ValueError:
+            first = {}
+        if type(first) is not dict:
+            first = {}
+        if "refused" in first:
+            self.close()
+            raise CRecordFailed(str(first["refused"]))
+        if "missing" in first and not first.get("ready"):
             self.close()
             raise CRecordFailed(f"{library.name} does not export {', '.join(first['missing'])}: compiled out by an #if"
                                 " (the stand-in headers in mojo_anything/c_headers define fewer macros than libc's?)")
         if not first.get("ready"):
             self.close()
             raise CRecordFailed(f"{library.name} could not be loaded")
+        self.missing = set(first.get("missing") or [])
 
     def call(self, fn: str, args: list, timeout: float) -> dict:
+        """One call's answer. The worker runs the library's code (its constructors, fork handlers):
+        an answer that does not come, or is not one the worker writes, is an error, never a value."""
         self.proc.stdin.write(json.dumps({"fn": fn, "args": [encode_value(a) for a in args], "timeout": timeout}) + "\n")
         self.proc.stdin.flush()
+        ready, _, _ = select.select([self.proc.stdout], [], [], timeout + 30)
+        if not ready:
+            self.proc.kill()
+            raise CRecordFailed(f"the C worker running {self.what} did not answer a call to {fn}")
         line = self.proc.stdout.readline()
         if not line:
-            raise CRecordFailed("the C worker stopped")
-        out = json.loads(line)
+            raise CRecordFailed(f"the C worker running {self.what} stopped")
+        try:
+            out = json.loads(line)
+        except ValueError:
+            out = None
+        if type(out) is not dict or not ({"ok", "crash", "timeout", "invalid", "internal"} & out.keys()):
+            self.proc.kill()
+            raise CRecordFailed(f"the C worker running {self.what} wrote an answer it does not write (from the library's own code?)")
         if "internal" in out:
-            raise CRecordFailed(f"calling {fn} failed in this tool, not in the original: {out['internal']}")
+            raise CRecordFailed(f"calling {fn} failed in this tool, not in {self.what}: {out['internal']}")
         return out
 
     def close(self) -> None:
@@ -150,6 +172,8 @@ class CLibrary:
             self.proc.stdin.close()
         with contextlib.suppress(Exception):
             self.proc.wait(timeout=30)
+        with contextlib.suppress(Exception):
+            self.proc.stdout.close()
 
     def __enter__(self):
         return self

@@ -1,0 +1,140 @@
+"""A C unit's port (#19): its `port.mojo` built as a shared library, and diff against the recording.
+
+The port folder holds `port.mojo` (and any `.mojo` files it imports), with one
+`@export("name") def name(...) abi("C") -> T` per C function, of the same C types. diff builds it
+fresh (`mojo build --emit shared-lib`, in a scratch folder: never an old library), loads it in
+the same worker that recorded the original (`_c_worker`), restricted so it cannot read the
+original, and calls it on every recorded case, each in a forked child: a crash, including a
+write past a buffer (it ends at an inaccessible page), is an outcome that never matches a return.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+
+from mojo_anything import isolate
+from mojo_anything.bridge import BUILD_TIMEOUT, FP_MODE
+from mojo_anything.c_record import CLibrary, CRecordFailed
+from mojo_anything.cases import SIDECAR_FILE, case_line
+from mojo_anything.verify import Verified
+
+PORT_FILE = "port.mojo"
+# Built originals a port could load instead of porting: denied next to the unit's source.
+BUILT = ("*.so", "*.so.*", "*.dylib", "*.a", "*.o")
+
+
+def build(port_dir: Path, scratch: Path, *, mojo: str | None = None, timeout: float = BUILD_TIMEOUT) -> tuple[Path, list[str]]:
+    """Build `port_dir/port.mojo` as a shared library in `scratch`; return it and the compiler's
+    warnings. Raises `DiffFailed` when it does not build."""
+    from mojo_anything.diff import DiffFailed
+
+    source = Path(port_dir) / PORT_FILE
+    if not source.is_file():
+        raise DiffFailed(f"{port_dir} has no {PORT_FILE}: a C unit's port is a {PORT_FILE} with one `@export(\"name\") def name(...) abi(\"C\")` per function")
+    mojo = mojo or shutil.which("mojo")
+    if mojo is None:
+        raise DiffFailed("no `mojo` on PATH to build the port (run diff through pixi)")
+    library = Path(scratch) / "libport.so"
+    try:
+        run = subprocess.run([mojo, "build", *FP_MODE, "-I", str(Path(port_dir).resolve()), str(source.resolve()), "--emit", "shared-lib", "-o", str(library)],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd=scratch)
+    except subprocess.TimeoutExpired:
+        raise DiffFailed(f"mojo build took longer than {timeout}s") from None
+    if run.returncode != 0 or not library.is_file():
+        raise DiffFailed(f"the port does not build (mojo build {PORT_FILE} --emit shared-lib):\n{(run.stdout + run.stderr).strip()[:4000]}")
+    return library, [line.strip() for line in (run.stdout + run.stderr).splitlines() if "warning:" in line]
+
+
+def denied_paths(source: Path, fingerprint: dict, recording_dir: Path) -> list[str]:
+    """What the port's library may not read: the unit's files (its source and the headers of its
+    own the recording fingerprinted), built libraries and objects next to the source (a build of
+    the original), the version-control folders above it, and the recording."""
+    root = source.parent
+    paths = {source, Path(recording_dir).resolve()}
+    paths.update((root / key).resolve() for key in fingerprint["files"])
+    for pattern in BUILT:
+        paths.update(p.resolve() for p in root.glob(pattern))
+    paths.update(Path(v) for v in isolate.version_control(str(root)))
+    return sorted(str(p) for p in paths if p.exists())
+
+
+def diff_c(verified: Verified, recording_dir: Path, port_dir: Path, *, known_diffs: Path | None, timeout: float | None,
+           load_timeout: float, isolation: bool, nonce: str | None):
+    """diff for a C unit: the same `Result` as a Python unit's, its cases compared by `compare`."""
+    from mojo_anything import diff as d
+    from mojo_anything.record import DEFAULT_TIMEOUT
+
+    rec = verified.recording
+    source = Path(verified.file)
+    known_path = known_diffs if known_diffs is not None else recording_dir / d.KNOWN_DIFFS_FILE
+    if known_diffs is not None and not known_diffs.is_file():
+        raise d.DiffFailed(f"{known_diffs} does not exist")
+    sidecar = json.loads((recording_dir / SIDECAR_FILE).read_text("utf-8"))
+    recorded_timeout = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
+    per_call = timeout if timeout is not None else recorded_timeout
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-c-port-") as scratch:
+        library, warnings = build(port_dir, Path(scratch))
+        result = d.Result(total=len(rec.cases), settings=dict(rec.settings), known_name=known_path.name,
+                          timeout=timeout if timeout is not None and timeout != recorded_timeout else None, isolated=isolation, notes=list(verified.notes), c_unit=True,
+                          run={"nonce": nonce if nonce is not None else uuid.uuid4().hex, "cases_sha256": sidecar["cases"]["sha256"],
+                               "appended_sha256": sidecar["appended"]["sha256"], "extension_sha256": hashlib.sha256(library.read_bytes()).hexdigest()})
+        result.known = d.read_known_diffs(known_path, {c.fn for c in rec.cases})
+        result.warnings += [f"mojo build: {w}" for w in warnings]
+        description = {**rec.unit, "allow_missing": True}
+        if isolation:
+            description["isolate"] = {"denied": denied_paths(source, rec.fingerprint, recording_dir), "writable": [scratch]}
+        try:
+            with CLibrary(library, description, load_timeout, what="the port") as port:
+                for case in rec.cases:
+                    if case.crash is not None:  # undefined behaviour of the original: nothing to match
+                        result.undefined += 1
+                        continue
+                    expected = json.loads(case_line(case))
+                    if case.fn in port.missing:
+                        got, found = {"missing": True}, (f"not in the port: {PORT_FILE} exports no `{case.fn}`", "", "")
+                    else:
+                        got = {**port.call(case.fn, case.args, per_call), "kwargs_after": {}}
+                        found = d.compare(expected, got, compare_messages=rec.settings["compare_messages"], tolerance=rec.settings["float_tolerance"])
+                    _count(result, case, expected, got, found)
+        except CRecordFailed as e:
+            raise d.DiffFailed(f"the port cannot be run: {e}") from None
+    compared = result.total - result.undefined
+    if result.matched + result.accepted + result.differ != compared:
+        raise d.DiffFailed(f"compared {result.matched + result.accepted + result.differ} of {compared} cases; the verdict does not add up")
+    if compared == 0:
+        raise d.DiffFailed("no case could be compared: every recorded case is a crash of the original")
+    if result.accepted > d.KNOWN_DIFFS_CAP * compared:
+        raise d.DiffFailed(f"known differences cover {result.accepted} of {compared} cases, above the cap of {d.KNOWN_DIFFS_CAP:.0%}: "
+                           "the port does not do what the original does; fix it rather than accepting more")
+    for k in result.known:
+        if not k.used:
+            result.warnings.append(f"{known_path.name}:{k.line} ({k.fn}) accepts nothing now: remove it")
+    return result
+
+
+def _count(result, case, expected: dict, got: dict, found) -> None:
+    from mojo_anything import diff as d
+
+    if found is None:
+        result.matched += 1
+        return
+    entry = d._accepted_by(result.known, case, got)
+    if entry is not None:
+        entry.used += 1
+        result.accepted += 1
+        result.accepted_fns.add(case.fn)
+        return
+    channel, where, how = found
+    result.differ += 1
+    group = result.groups[(case.fn, channel)]
+    call = d._call_text(case)
+    if any(item["call"] == call for item in group):
+        group.append({"call": call, "repeat": True})
+        return
+    group.append({"call": call, "args": expected["args"], "kwargs": expected["kwargs"], "where": where, "how": how})

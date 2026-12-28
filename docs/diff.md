@@ -170,6 +170,48 @@ user accepted. Each line needs a `reason`:
   does not do what the original does.
 - A line that accepts nothing is reported, so the file keeps no stale entries.
 
+## C units (#19)
+
+```sh
+pixi run python -m mojo_anything.diff REC_DIR PORT_DIR --target path/to/unit.c
+```
+
+For a recording of a C unit ([record.md](record.md#c-units-19)), the port folder holds a
+`port.mojo` (and any `.mojo` files it imports) with one export per C function, of the same C
+types:
+
+```mojo
+@export("adler32")
+def adler32(data: ImmPointer[UInt8, ImmUntrackedOrigin], n: UInt) abi("C") -> UInt32:
+    ...
+```
+
+A byte buffer is an `ImmPointer[UInt8, ImmUntrackedOrigin]` (`MutPointer[..., MutUntrackedOrigin]`
+when not `const`) and its `size_t` a `UInt`; a `const char *` an `ImmPointer[c_char, ...]`; an
+out-pointer a `MutPointer` to its scalar; a struct a `TrivialRegisterPassable` struct of the same
+fields. An example: `tests/fixtures/c_port/port.mojo`, a port of `tests/fixtures/c/checks.c`.
+Generating these exports and a header is #18.
+
+- **The recording is checked first**: the same source (by name), every file the recording
+  fingerprinted (the source and the headers of its own it includes) with the same hash and no new
+  one included, and the same compiler, `CFLAGS` and platform; else it is stale. No `bridge build`
+  is checked: diff builds `port.mojo` itself, every run, into a scratch folder (`mojo build
+  --emit shared-lib`), so the verdict is always of the port as it is. Its warnings are listed.
+- **The port runs where the original was recorded**: the same worker, a forked child per call,
+  the locale C, with the recording's per-call timeout. The worker is isolated as a Python port's
+  process is (Landlock, before the library loads): it cannot read the unit's source and headers,
+  libraries and object files next to the source (`*.so`, `*.a`, `*.o`: a build of the original),
+  the version-control folders above it, or the recording, nor start a program.
+- **What matches**: a return matches when its value, `errno` after the call (set to 0 before),
+  what it printed on stdout and the buffers and out-cells after it all match; a crash matches only
+  the same signal and a timeout only a timeout. The port's buffers end at an inaccessible page as
+  the original's did: writing past one is a `SIGSEGV`, which never matches a return. `errno` is
+  compared on every call that returned, set or not: a port that calls a libc function that fails
+  (an `open` refused) leaves its `errno` as the original would not. A function `port.mojo` does
+  not export differs on each of its cases ("not in the port"). Recorded crashes of the original
+  are undefined behaviour, counted apart from N/N as for Python units.
+- `fuzz`, `bench` and `gate` refuse a C unit for now: the next steps of #19.
+
 ## Limits
 
 - Without Landlock the port is guarded only inside its own interpreter; see
