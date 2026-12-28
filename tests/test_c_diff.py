@@ -101,11 +101,14 @@ def test_a_port_without_port_mojo_or_that_does_not_build_is_refused(recording, t
         diff.diff(recording, broken, str(SOURCE), isolation=isolate.available())
 
 
-def test_bench_refuses_a_c_unit_for_now(recording):
+def test_bench_times_a_c_port_but_not_a_function_that_differs(recording, tmp_path):
     from mojo_anything import bench
 
-    with pytest.raises(Exception, match="bench does not time one yet"):
-        bench.bench(recording, PORT, str(SOURCE), isolation=isolate.available())
+    port = _port(tmp_path, ("return a + b", "return a - b"))
+    result = bench.bench(recording, port, str(SOURCE), min_time=0.002, samples=3, isolation=isolate.available())
+    assert result.not_benched["add"].startswith("differs from the recording")
+    busy = {fn for fn, why in result.not_benched.items() if why.startswith("the machine was too busy")}
+    assert result.timings and {t.fn for t in result.timings} | busy == set(FUNCTIONS) - {"add"}
 
 
 def test_a_write_just_before_a_buffer_is_caught(recording, tmp_path):

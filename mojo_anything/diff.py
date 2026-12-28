@@ -559,8 +559,7 @@ def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bo
         raise DiffFailed(f"the recording {recording_dir} is inside the port folder {port_dir}: keep them apart (bridge build hashes the port folder, and the port must not read the recording)")
     if verified.recording.unit.get("language") == "c":
         if not c_unit:
-            raise DiffFailed("the recording is of a C unit: bench does not time one yet (#21: both libraries linked into one C program); "
-                             "diff, fuzz and gate check its port")
+            raise DiffFailed("the recording is of a C unit, which this command does not take")
         return verified, None, None
     why = bridge.check(port_dir, target, load_timeout=load_timeout)
     if why:
