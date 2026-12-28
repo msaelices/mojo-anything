@@ -67,3 +67,51 @@ def test_the_c_library_is_not_a_dependency_and_the_risks_are_named():
     assert set(report["left_out"]) == {"bad"}
     risks = _where(report, "risk")
     assert ("%", 13, ("adler32",)) in risks and ("libc", 31, ("half",)) in risks
+
+
+def test_state_is_found_however_it_is_written_and_constants_are_not_state():
+    report = _run(C / "feasibility" / "state.c")
+    left = report["left_out"]
+    assert left["via_pointer"].startswith("state.c:15: state: writes `pc`")
+    assert left["via_memset"].startswith("state.c:17: state: writes `arr`")  # handed to a call that writes it
+    assert left["via_function_pointer"].startswith("state.c:19: state:")
+    assert "`hidden`" in left["via_header"] and "through `bump`" in left["via_header"]  # a helper in the unit's header
+    assert left["last_errno"].startswith("state.c:23: state: reads `errno` before setting it")
+    assert set(report["ported"]) == {"sets_errno", "constant_tables", "spelled_on_two_lines"}
+
+
+def test_a_weak_symbol_nothing_defines_is_a_dependency(tmp_path):
+    src = tmp_path / "unit.c"
+    src.write_text("extern int hook(int);\n#pragma weak hook\nint weak_call(int x) { return hook ? hook(x) : x; }\n")
+    report = _run(src)
+    assert report["verdict"] == analyze.BLOCKED and ("dependency", 3, ("weak_call",)) in _where(report, "blocks")
+
+
+def test_a_helper_macro_the_unit_uses_is_a_risk_and_one_left_to_callers_blocks(tmp_path):
+    (tmp_path / "util.h").write_text("#ifndef UTIL_H\n#define UTIL_H\n#define UNUSED(x) (void)(x)\n#if 0\n#define OLD(x) (x)\n#endif\n"
+                                     "/* #define COMMENTED(x) x */\nint api(int x, int y);\n#endif\n")
+    src = tmp_path / "unit.c"
+    src.write_text('#include "util.h"\nint api(int x, int y) { UNUSED(y); return x; }\n')
+    report = _run(src)
+    assert report["verdict"] == analyze.PORTABLE and ("macro", 3, ()) in _where(report, "risk")
+    (tmp_path / "util.h").write_text("#define TWICE(x) api((x), (x))\nint api(int x, int y);\n")
+    src.write_text('#include "util.h"\nint api(int x, int y) { (void)y; return x; }\n')
+    report = _run(src)
+    assert report["verdict"] == analyze.BLOCKED and report["ported"] == [] and ("macro", 1, ()) in _where(report, "blocks")
+
+
+def test_a_header_outside_the_unit_s_folder_is_named_relative_to_it(tmp_path):
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "unit").mkdir()
+    (tmp_path / "shared" / "x.h").write_text("#define HELPER(x) ((x) + 1)\nint api(int x);\n")
+    src = tmp_path / "unit" / "u.c"
+    src.write_text('#include "../shared/x.h"\nint api(int x) { return x; }\n')
+    assert _run(src)["findings"][0]["path"] == "../shared/x.h"
+
+
+def test_line_directives_and_comments_do_not_mislead_it(tmp_path):
+    src = tmp_path / "gen.c"
+    src.write_text('/* the fast path used asm (x86) once */\n#line 10 "scanner.re"\nint scan(int x) { return x * 2; }\n'
+                   '#line 3 "gen.c"\nint other(int x) { return x; }\n')
+    report = _run(src)
+    assert report["verdict"] == analyze.PORTABLE and report["ported"] == ["other", "scan"]

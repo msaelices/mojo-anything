@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import platform
 import re
 import subprocess
 import sys
@@ -35,8 +34,7 @@ def test_every_trap_shows_c_and_mojo_with_their_output():
     assert text.count("```c\n") + text.count("```mojo\n") == len(_examples())
 
 
-@pytest.mark.skipif(sys.platform != "linux" or platform.machine() != "x86_64",
-                    reason="the guide's C outputs are those of x86-64 Linux (a plain char is signed there)")
+@pytest.mark.skipif(sys.platform != "linux", reason="the guide's C outputs are those of Linux (glibc, LP64)")
 @pytest.mark.parametrize(("title", "code", "out"), [(t, c, o) for t, lang, c, o in _examples() if lang == "c"])
 def test_the_c_side_prints_what_the_guide_says(title, code, out, tmp_path):
     (tmp_path / "example.c").write_text(code)

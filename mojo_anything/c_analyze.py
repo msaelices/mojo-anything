@@ -23,6 +23,7 @@ skills/mojo-anything/languages/c.md.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -47,12 +48,39 @@ LIBC_EDGES = {
 }
 
 
-def _defined_here(coord, source: Path) -> bool:
-    return coord is not None and Path(coord.file).resolve() == source
+def _file(coord, source: Path) -> Path | None:
+    """The file a declaration comes from, as the preprocessor's line markers name it (relative
+    names, `#line` ones included, against the unit's folder)."""
+    if coord is None or not coord.file:
+        return None
+    return (source.parent / coord.file).resolve()
 
 
-def _libc_header(coord) -> bool:
-    return coord is not None and Path(coord.file).resolve().is_relative_to(c_unit.HEADERS.resolve())
+def _libc_header(coord, source: Path) -> bool:
+    f = _file(coord, source)
+    return f is not None and f.is_relative_to(c_unit.HEADERS.resolve())
+
+
+def _strip_comments(text: str) -> str:
+    """The source with comments and string and character literals blanked, newlines kept."""
+    def blank(m: re.Match) -> str:
+        return re.sub(r"[^\n]", " ", m.group(0))
+
+    return re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', blank, text, flags=re.S)
+
+
+def _function_macros(header: Path, source: Path) -> list[tuple[str, int]]:
+    """The function-like macros a header defines, as the preprocessor sees it (`#if 0`, comments
+    and include guards respected), each with its line."""
+    run = c_unit._run([*c_unit.compiler(), "-E", "-dM", "-nostdinc", "-I", str(c_unit.HEADERS), "-iquote", str(source.parent),
+                       *c_unit._preprocessor_flags(c_unit.cflags()), str(header)], "the C preprocessor")
+    live = set(re.findall(r"^#define (\w+)\(", run.stdout, re.M)) if run.returncode == 0 else None
+    out = []
+    for i, line in enumerate(_strip_comments(header.read_text(errors="replace")).splitlines(), 1):
+        m = re.match(r"\s*#\s*define\s+(\w+)\(", line)
+        if m and (live is None or m.group(1) in live):
+            out.append((m.group(1), i))
+    return out
 
 
 def _own_headers(source: Path) -> list[Path]:
@@ -61,13 +89,30 @@ def _own_headers(source: Path) -> list[Path]:
     return [(source.parent / name).resolve() for name in files if (source.parent / name).resolve() != source]
 
 
-def _target(node):
-    """The variable an assignment, `++`/`--` or `&` reaches: `x`, `x[i]`, `x.f`, `x->f`'s `x`."""
+def _names(node) -> list[str]:
+    """Every name in an expression: what an assignment through it (`*p`, `x[i]`, `p->f`,
+    `*(p + 1)`) may reach. Indexes count too: a write is assumed wherever a name is."""
     from pycparser import c_ast
 
-    while isinstance(node, (c_ast.ArrayRef, c_ast.StructRef)):
-        node = node.name
-    return node.name if isinstance(node, c_ast.ID) else None
+    found = []
+
+    def walk(n) -> None:
+        if isinstance(n, c_ast.ID):
+            found.append(n.name)
+        for _, child in n.children():
+            walk(child)
+
+    walk(node)
+    return found
+
+
+def _const(t) -> bool:
+    """Whether a declared object is const: an array's elements, not a pointer's target."""
+    from pycparser import c_ast
+
+    while isinstance(t, c_ast.ArrayDecl):
+        t = t.type
+    return "const" in (getattr(t, "quals", None) or []) and not isinstance(t, c_ast.PtrDecl)
 
 
 class _Body:
@@ -77,6 +122,7 @@ class _Body:
         from pycparser import c_ast
 
         self.calls: list[tuple[str, int]] = []
+        self.passed: list[tuple[str, int]] = []  # names in a call's arguments: the callee may write through them
         self.writes: list[tuple[str, int]] = []
         self.reads: list[tuple[str, int]] = []
         self.statics: list[tuple[str, int]] = []
@@ -89,22 +135,19 @@ class _Body:
 
         def visit(n) -> None:
             if isinstance(n, c_ast.Decl) and n.name:
-                if "static" in (n.storage or []) and not isinstance(n.type, c_ast.FuncDecl):
+                if "static" in (n.storage or []) and not isinstance(n.type, c_ast.FuncDecl) and not _const(n.type):
                     self.statics.append((n.name, line(n)))
                 locals_.add(n.name)
             elif isinstance(n, c_ast.FuncCall) and isinstance(n.name, c_ast.ID):
                 self.calls.append((n.name.name, line(n)))
                 for a in (n.args.exprs if n.args else []):
+                    self.passed += [(x, line(n)) for x in _names(a)]
                     visit(a)
                 return
             elif isinstance(n, c_ast.Assignment):
-                target = _target(n.lvalue)
-                if target:
-                    self.writes.append((target, line(n)))
+                self.writes += [(x, line(n)) for x in _names(n.lvalue)]
             elif isinstance(n, c_ast.UnaryOp) and n.op in ("++", "--", "p++", "p--", "&"):
-                target = _target(n.expr)
-                if target:
-                    self.writes.append((target, line(n)))
+                self.writes += [(x, line(n)) for x in _names(n.expr)]
             elif isinstance(n, c_ast.BinaryOp) and n.op in ("%", "/", "<<", ">>"):
                 self.ops.append((n.op, line(n)))
             elif isinstance(n, c_ast.ID):
@@ -137,9 +180,10 @@ def analyze_c(path: Path, functions: list[str] | None, report: dict) -> dict:
 
         raise AnalyzeFailed(f"{path} does not exist")
     text = source.read_text(errors="replace")
-    for i, line in enumerate(text.splitlines(), 1):
-        if re.search(r"\b(__asm__|__asm|asm)\b\s*(volatile\b|__volatile__\b)?\s*(\(|\{)", line):
-            return refuse(i, "asm", "inline assembly: code for one target, with no Mojo form a check can verify")
+    code = _strip_comments(text)
+    asm = re.search(r"\b(__asm__|__asm|asm)\b(\s+(volatile|__volatile__|goto|inline)\b)*\s*[({]", code)
+    if asm:
+        return refuse(code.count("\n", 0, asm.start()) + 1, "asm", "inline assembly: code for one target, with no Mojo form a check can verify")
     try:
         unit = c_unit.read_unit(source)
         headers = _own_headers(source)
@@ -148,29 +192,37 @@ def analyze_c(path: Path, functions: list[str] | None, report: dict) -> dict:
     except c_unit.CUnitError as e:
         return refuse(0, "read", str(e))
 
+    header_files = set(headers)
+    globals_: dict[str, tuple[bool, int]] = {}  # file-scope variables: (const, line)
+    defs: dict[str, object] = {}  # every function the unit defines, in its source or its own headers, static ones too
+    in_source: set[str] = set()  # those its source defines (a `#line` name that is no header counts as the source)
+    declared: dict[Path, set[str]] = {}  # the functions each own header declares
+    for node in tree.ext:
+        if _libc_header(getattr(node, "coord", None) or getattr(getattr(node, "decl", None), "coord", None), source):
+            continue
+        if isinstance(node, c_ast.Decl) and node.name and not isinstance(node.type, c_ast.FuncDecl):
+            globals_[node.name] = (_const(node.type), node.coord.line if node.coord else 0)
+        elif isinstance(node, c_ast.Decl) and node.name and isinstance(node.type, c_ast.FuncDecl):
+            declared.setdefault(_file(node.coord, source), set()).add(node.name)
+        elif isinstance(node, c_ast.FuncDef):
+            defs[node.decl.name] = node
+            if _file(node.decl.coord, source) not in header_files:
+                in_source.add(node.decl.name)
+    lines = text.splitlines()
+    renumbered = bool(re.search(r"^\s*#\s*line\b", code, re.M))  # `#line`: coordinates are not the file's own lines
+    bodies = {n: _Body(node) for n, node in defs.items()}
+    taken = {x for b in bodies.values() for x, _ in b.writes + b.passed if x in defs}  # functions whose address is taken
+
     unit_level: list[dict] = []
     for header in headers:
-        for i, line in enumerate(header.read_text(errors="replace").splitlines(), 1):
-            m = re.match(r"\s*#\s*define\s+(\w+)\(", line)
-            if m:
-                unit_level.append(finding("blocks", "macro", f"`{m.group(1)}` is a function-like macro in the unit's header: callers use it as"
-                                          " API, and a port exports functions only (port its callers' use, or make it a function)",
-                                          i, file=str(header.relative_to(source.parent))))
-
-    globals_: dict[str, tuple[bool, int]] = {}  # file-scope variables: (const, line)
-    defs: dict[str, object] = {}  # every function defined in the source, static ones too
-    for node in tree.ext:
-        if isinstance(node, c_ast.Decl) and node.name and not isinstance(node.type, c_ast.FuncDecl):
-            if _defined_here(node.coord, source) or not _libc_header(node.coord):
-                t = node.type
-                while isinstance(t, c_ast.ArrayDecl):  # an array's constness is its elements'
-                    t = t.type
-                const = "const" in (getattr(t, "quals", None) or []) and not isinstance(t, c_ast.PtrDecl)
-                globals_[node.name] = (const, node.coord.line if node.coord else 0)
-        elif isinstance(node, c_ast.FuncDef) and _defined_here(node.decl.coord, source):
-            defs[node.decl.name] = node
-    lines = text.splitlines()
-    bodies = {n: _Body(node) for n, node in defs.items()}
+        api = bool(declared.get(header, set()) & in_source)  # the header the unit's callers include
+        for macro, i in _function_macros(header, source):
+            where = os.path.relpath(header, source.parent)
+            if api and not re.search(rf"\b{macro}\s*\(", code):  # the unit's own helper when its source uses it
+                unit_level.append(finding("blocks", "macro", f"`{macro}` is a function-like macro in the header that declares the unit's"
+                                          " functions: callers use it as API, and a port exports functions only (make it a function)", i, file=where))
+            else:
+                unit_level.append(finding("risk", "macro", f"`{macro}` is a function-like macro: the port spells what it expands to", i, file=where))
 
     def keeps_state(fn: str, seen: set[str]) -> tuple[str, int] | None:
         """The first write to a file-scope variable or static local, in `fn` or what it calls."""
@@ -179,18 +231,29 @@ def analyze_c(path: Path, functions: list[str] | None, report: dict) -> dict:
         seen.add(fn)
         body = bodies[fn]
         if body.statics:
-            return f"`{body.statics[0][0]}`, declared static inside {fn}", body.statics[0][1]
-        for var, line in body.writes:
-            if var in globals_ and var not in body._locals:
-                return f"`{var}`, a file-scope variable", line
+            return f"writes `{body.statics[0][0]}`, declared static inside {fn}", body.statics[0][1]
+        for var, line in body.writes + body.passed:  # written, or handed to a call that may write it
+            if var in globals_ and var not in body._locals and not globals_[var][0]:
+                return f"writes `{var}`, a file-scope variable (or what it points to)", line
+        errno_reads = [at for var, at in body.reads if var == "errno"]
+        errno_writes = [at for var, at in body.writes if var == "errno"]
+        if errno_reads and (not errno_writes or min(errno_reads) < min(errno_writes)):
+            return "reads `errno` before setting it: what an earlier call left there", min(errno_reads)
         for callee, at in body.calls:
+            if callee in globals_ and callee not in body._locals:  # a file-scope function pointer: any function whose address is taken
+                return f"calls through `{callee}`, a file-scope function pointer", at
             got = keeps_state(callee, seen)
             if got:
                 return f"{got[0]} (through `{callee}`)", at
+        if any(callee in globals_ for callee, _ in body.calls):
+            for target in taken:
+                got = keeps_state(target, seen)
+                if got:
+                    return got
         return None
 
     per_function: dict[str, list[dict]] = {}
-    exported = [n for n, node in defs.items() if "static" not in (node.decl.storage or [])
+    exported = [n for n, node in defs.items() if n in in_source and "static" not in (node.decl.storage or [])
                 and not ("inline" in (node.decl.funcspec or []) and "extern" not in (node.decl.storage or []))]
     for fn in exported:
         node = defs[fn]
@@ -199,12 +262,11 @@ def analyze_c(path: Path, functions: list[str] | None, report: dict) -> dict:
         if fn in unit.refused:
             why = re.sub(rf"^{re.escape(fn)}( \(line \d+\))?: ", "", unit.refused[fn])
             out.append(finding("blocks", "signature", f"record cannot call it: {why}", line, fn))
-        if not (0 < line <= len(lines)) or not re.search(rf"\b{re.escape(fn)}\s*\(", lines[line - 1]):
+        end = node.body.coord.line if node.body.coord else line
+        span = "\n".join(lines[line - 1:end]) if 0 < line <= len(lines) else ""
+        if not renumbered and _file(node.decl.coord, source) == source and not re.search(rf"\b{re.escape(fn)}\s*\)?\s*\(", span):  # `f(`, `f\n(`, `(f)(`; a macro's `M(f)` has none
             out.append(finding("blocks", "macro", "defined by a macro: no line of the source spells its definition", line, fn))
         state = keeps_state(fn, set())
-        if state:
-            out.append(finding("blocks", "state", f"writes {state[0]}: it keeps state between calls, which a recording (each call"
-                               " from the state at load) does not show", state[1], fn))
         body = bodies[fn]
         for callee, at in body.calls:
             if callee in SETJMP:
@@ -216,8 +278,11 @@ def analyze_c(path: Path, functions: list[str] | None, report: dict) -> dict:
                                    " to fall back to, so that code is ported too (or the unit grows to hold it)", at, fn))
             elif callee in LIBC_EDGES and callee not in defs:
                 out.append(finding("risk", "libc", f"`{callee}` {LIBC_EDGES[callee]}", at, fn))
+        if state:  # after setjmp's: a jump buffer is a file-scope variable written too, setjmp says more
+            out.append(finding("blocks", "state", f"{state[0]}: it keeps state between calls, which a recording (each call"
+                               " from the state at load) does not show", state[1], fn))
         for var, at in body.reads:
-            if var in globals_ and var not in body._locals and not globals_[var][0] and not state:
+            if var in globals_ and var not in body._locals and not globals_[var][0] and not state and var not in defs:
                 out.append(finding("risk", "global", f"reads `{var}`, a file-scope variable nothing writes: port it as a constant", at, fn))
         for op, at in body.ops:
             why = {"%": "C's `%` truncates toward zero (`-7 % 2` is -1); Mojo's `%` on ints floors (1); its `/` on sized ints truncates, so C's is `a - (a / b) * b`",
@@ -252,5 +317,5 @@ def analyze_c(path: Path, functions: list[str] | None, report: dict) -> dict:
         if not report["findings"]:
             report["findings"] = _merge([finding("blocks", "functions", f"{name} defines no function with external linkage to port", 0)])
     report["verdict"] = _verdict(report["findings"]) if chosen else BLOCKED
-    report["ported"] = sorted(chosen)
+    report["ported"] = sorted(chosen) if report["verdict"] != BLOCKED else []
     return report

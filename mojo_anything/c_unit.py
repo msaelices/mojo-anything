@@ -123,14 +123,20 @@ def compile_library(source: Path, out: Path) -> Path:
 
 def undefined_symbols(source: Path) -> set[str]:
     """The functions the unit calls that neither it nor the C library (libc, libm) defines: the
-    shared library linked with every symbol required (`-z defs`), each one it lacks named."""
+    shared library linked with every symbol required (`-z defs`), each one it lacks named, and
+    its undefined weak symbols (a weak `hook` a caller tests for NULL), which no library defines."""
     source = Path(source).resolve()
     with tempfile.TemporaryDirectory(prefix="mojo-anything-link-") as scratch:
         link = "-Wl,-undefined,error" if sys.platform == "darwin" else "-Wl,-z,defs"
         run = _run([*compiler(), *cflags(), "-shared", "-fPIC", "-iquote", str(source.parent), str(source), "-o",
                     str(Path(scratch) / "lib.so"), "-lm", link], "the C compiler")
+        weak = set()
+        if run.returncode == 0 and shutil.which("nm"):  # `-z defs` lets an undefined weak symbol through: nothing defines it either
+            nm = _run(["nm", "-u", str(Path(scratch) / "lib.so")], "nm")
+            weak = {parts[-1].split("@")[0] for parts in (line.split() for line in nm.stdout.splitlines())
+                    if len(parts) >= 2 and parts[-2] in ("w", "v")}
     if run.returncode == 0:
-        return set()
+        return weak
     text = run.stdout + run.stderr
     # GNU ld: undefined reference to `foo'; lld and Apple's ld: undefined symbol: foo / "_foo"
     found = set(re.findall(r"undefined reference to [`']([\w$]+)'", text)) | set(re.findall(r"undefined symbol: _?([\w$]+)", text))

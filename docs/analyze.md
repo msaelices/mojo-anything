@@ -173,13 +173,17 @@ that blocks is left out, with why, as for Python.
 | Blocks a function | Why |
 | --- | --- |
 | `signature` | record cannot call it: varargs, an array, a union, a callback, a pointer result, a buffer without its length, a bit field, a struct not laid out as its fields in order (`#pragma pack`, `packed`) |
-| `state` | it writes a file-scope variable, or one declared `static` inside it, itself or through a function it calls: a recording calls each function from the state at load, which a port that forgets its state between calls also matches |
+| `state` | it keeps state between calls, which a recording (each call from the state at load) does not show, and so a port that forgets it would match. Found conservatively: it writes a non-const file-scope variable or a non-const `static` local (through `*p`, `p->f`, an index, `++`, `&`), hands one to a call (`memset(table, ...)`), calls through a file-scope function pointer, or reads `errno` before setting it; itself, or a function it calls, in its source or the unit's own headers |
 | `setjmp` | it calls `setjmp`/`longjmp` (or `sigsetjmp`) |
-| `dependency` | it calls a function neither the unit nor the C library (libc, libm) defines: the shared library is linked with every symbol required (`-z defs`), and each one missing is named |
-| `macro` | no line of the source spells its definition: a macro generates it |
+| `dependency` | it calls a function neither the unit nor the C library (libc, libm) defines: the shared library is linked with every symbol required (`-z defs`), and each one missing is named, undefined weak symbols too |
+| `macro` | no line of the source spells its definition: a macro generates it (not checked in a source with `#line`) |
 
-A function-like macro in a header of the unit's own (one it includes from its folder) is API a
-port cannot export: it blocks the unit. Inline assembly anywhere in the source blocks it too.
+A function-like macro in the header that declares the unit's functions, which the unit's own
+source does not use, is left to callers: API a port cannot export, so it blocks the unit. One the
+source uses is a helper: a risk. Macros are read as the preprocessor sees the header (`#if 0` and
+comments respected); "the unit's own headers" are those `cc -MM` lists outside the C library,
+wherever they are. Inline assembly anywhere in the source (comments and strings aside) blocks it
+too.
 The risks, each at its line: `%` (C truncates, Mojo floors), `/` (division by zero, `INT_MIN /
 -1`), `<<` and `>>` (shift counts, negative values), reading a file-scope variable nothing writes
 (port it as a constant), and C library calls whose edge cases a port must copy (`strtol`,

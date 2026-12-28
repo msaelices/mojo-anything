@@ -1,7 +1,7 @@
 # C to Mojo: the traps that make recorded cases fail
 
 What behaves differently between a C original and its Mojo port, once each. Each `c` block
-prints the `output` under it compiled with the system's `cc` (x86-64 or arm64 Linux), and each
+prints the `output` under it compiled with the system's `cc` on Linux, and each
 `mojo` block prints the `output` under it on Mojo 1.3 (`tests/test_c_traps_guide.py` checks them
 all). The exported function's shape (`@export`, `abi("C")`, pointers with an untracked origin) is
 in [docs/diff.md](../../../docs/diff.md#c-units-19); `analyze` on the `.c` file names the risks
@@ -141,7 +141,8 @@ False True
 
 A right shift of a negative value is arithmetic with gcc and clang, and so is Mojo's on a signed
 int. A shift by the type's width or more is undefined in C, and in Mojo too: a 32-bit
-`one << width` with `width` 32 printed an arbitrary number on Mojo 1.3, not 0. A port guards
+`one << width` with `width` 32 printed 64, 136 and 72 in three runs on Mojo 1.3, not 0 (a count
+known at compile time; at run time x86 masks it, giving 1). A port guards
 the count where the original's inputs can reach the width, and compares what the recording
 holds there.
 
@@ -170,12 +171,12 @@ def main():
 -4 2147483648
 ```
 
-## `char` is signed (on x86-64)
+## `char` may be signed
 
 A plain `char` is signed on x86-64 Linux and unsigned on arm64 Linux; the recording says which
-(`char` in recording.json). `c_char` in Mojo is `Int8`, signed everywhere: a byte above 127 read
-through it is negative where C's `char` may not be. Read bytes as `UInt8` and compare against
-byte values.
+(`char` in recording.json). Mojo's `c_char` follows the target's `char`: `Int8` on x86-64, `UInt8`
+on arm64 Linux. A byte above 127 read as a signed `char` is negative, so a comparison with `200`
+is false there. Read bytes as `UInt8` and compare against byte values, whatever `char` is.
 
 ```c
 #include <stdio.h>
@@ -192,11 +193,8 @@ int main(void) {
 ```
 
 ```mojo
-from std.ffi import c_char
-
-
 def main():
-    var c = c_char(UInt8(200))
+    var c = Int8(UInt8(200))  # what `c_char` holds on x86-64
     var u: UInt8 = 200
     print(c, u)
 ```
@@ -238,8 +236,8 @@ def length(s: ImmPointer[c_char, _]) -> Int:
 
 def main():
     var bytes: List[c_char] = [97, 98, 0, 99, 100, 0]
-    var high: List[c_char] = [-1, 0]
-    print(length(bytes.unsafe_ptr()), UInt8(high[0]))
+    var high: List[UInt8] = [255, 0]
+    print(length(bytes.unsafe_ptr()), high[0])
 ```
 
 ```output
