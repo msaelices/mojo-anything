@@ -9,6 +9,11 @@ process), `{"timeout": true, "stdout": text}`, or `{"invalid": why}` for argumen
 cannot hold, or `{"internal": why}` when this tool failed in the child. The locale is C; the
 library is loaded once, before the forks, so each call starts from its state at load.
 
+The description may also hold `"isolate": {"denied": [...], "writable": [...]}`: the process is
+then restricted (`isolate.restrict`) before the library loads, so a port's library cannot read
+the original (diff, #19); and `"allow_missing": true`: a function the library does not export is
+listed in the first line (`{"ready": true, "missing": [...]}`) instead of failing the load.
+
 The protocol has its own descriptor: fd 1 is /dev/null while the library loads (a constructor
 that prints cannot corrupt it) and each child's stdout pipe during a call. A child reads
 /dev/null on stdin, writes C's stdout line-buffered (output before a crash is kept to its last newline), and only the
@@ -26,7 +31,7 @@ import signal
 import sys
 import time
 
-from mojo_anything import c_unit
+from mojo_anything import c_unit, isolate
 from mojo_anything.cases import decode_value, encode_value
 
 
@@ -74,6 +79,8 @@ def run_one(library, libc, fn: c_unit.Function, args: list, timeout: float, cach
                 payload = {"ok": encode_value(value), "args_after": [encode_value(a) for a in after], "errno": errno}
             except c_unit.CUnitError as e:
                 payload = {"invalid": str(e)}
+            except c_unit.WroteOutside:
+                payload = {"crash": c_unit.WROTE_OUTSIDE}
             except Exception as e:  # this tool's failure, not the original's
                 payload = {"internal": f"{type(e).__name__}: {e}"}
             libc.fflush(None)
@@ -121,6 +128,25 @@ def run_one(library, libc, fn: c_unit.Function, args: list, timeout: float, cach
     return payload
 
 
+class _DlInfo(ctypes.Structure):
+    _fields_ = [("dli_fname", ctypes.c_char_p), ("dli_fbase", ctypes.c_void_p), ("dli_sname", ctypes.c_char_p), ("dli_saddr", ctypes.c_void_p)]
+
+
+def _defined_in(library, name: str, path: str) -> bool:
+    """Whether `library` itself defines `name`: a lookup on its handle also finds its
+    dependencies' symbols (libc's `abs` for a port that exports no `abs`)."""
+    try:
+        address = ctypes.cast(getattr(library, name), ctypes.c_void_p).value
+    except AttributeError:
+        return False
+    info = _DlInfo()
+    dladdr = ctypes.CDLL(None).dladdr
+    dladdr.argtypes = [ctypes.c_void_p, ctypes.POINTER(_DlInfo)]
+    if not dladdr(address, ctypes.byref(info)) or not info.dli_fname:
+        return False
+    return os.path.realpath(os.fsdecode(info.dli_fname)) == os.path.realpath(path)
+
+
 def main(argv: list[str]) -> int:
     os.environ["LC_ALL"] = "C"
     protocol = os.fdopen(os.dup(1), "w", buffering=1)
@@ -129,16 +155,27 @@ def main(argv: list[str]) -> int:
     description = json.loads(sys.stdin.readline())
     c_unit.configure_char(description.get("char", "signed") == "signed")
     locale.setlocale(locale.LC_ALL, "C")  # the C library's own setlocale
+    rules = description.get("isolate")
+    if rules is not None:  # before the library's code runs: its constructors too
+        try:
+            if len(os.listdir("/proc/self/task")) != 1:
+                raise RuntimeError("its process already runs other threads")
+            isolate.restrict(rules["denied"], rules["writable"])
+        except (RuntimeError, OSError) as e:
+            print(json.dumps({"refused": f"cannot isolate the library: {e}"}), flush=True)
+            return 1
     library = ctypes.CDLL(os.path.abspath(argv[0]), use_errno=True)
     libc = ctypes.CDLL(None)
     libc.fflush.argtypes = [ctypes.c_void_p]
     libc.fflush(None)  # what a constructor printed goes to /dev/null now, not into a call's stdout
     functions = {name: c_unit.Function(name, d["params"], d["returns"]) for name, d in description["functions"].items()}
-    missing = [name for name in functions if not hasattr(library, name)]
-    if missing:
+    missing = [name for name in functions if not _defined_in(library, name, os.path.abspath(argv[0]))]
+    if missing and not description.get("allow_missing"):
         print(json.dumps({"missing": missing}), flush=True)
         return 1
-    print(json.dumps({"ready": True}), flush=True)
+    for name in missing:
+        del functions[name]
+    print(json.dumps({"ready": True, "missing": missing}), flush=True)
     cache: dict = {}
     for line in sys.stdin:
         call = json.loads(line)

@@ -178,6 +178,8 @@ def compare(expected: dict, got: dict, *, compare_messages: bool, tolerance: flo
         where = first_difference(expected["ok"], got["ok"], "ok", tolerance)
         if where:
             return "ok", where[0], where[1]
+    if ("errno" in expected or "errno" in got) and expected.get("errno") != got.get("errno"):  # a C unit's call (#19)
+        return "errno", "errno", f"{expected.get('errno')} expected, got {got.get('errno')}"
     if got.get("stdout_not_utf8"):
         return "stdout", "stdout", "the port wrote bytes that are not UTF-8"
     if expected["stdout"] != got["stdout"]:
@@ -443,6 +445,7 @@ class Result:
     run: dict = field(default_factory=dict)  # what this verdict is of: a nonce and hashes
     isolated: bool = True
     notes: list[str] = field(default_factory=list)  # from verify: not loosenings, said on the first line
+    c_unit: bool = False  # a C unit's port (#19): no exceptions, so no messages to compare
 
     @property
     def passed(self) -> bool:
@@ -458,7 +461,7 @@ class Result:
             loosened.append(f"{self.accepted} known difference{'s' if self.accepted != 1 else ''} accepted")
         if self.settings.get("float_tolerance") is not None:
             loosened.append(f"float tolerance {self.settings['float_tolerance']} (relative, set when recording)")
-        if not self.settings.get("compare_messages"):
+        if not self.settings.get("compare_messages") and not self.c_unit:
             loosened.append("exception messages not compared")
         if self.timeout is not None:
             loosened.append(f"per-call timeout {self.timeout}s instead of the recording's")
@@ -533,10 +536,11 @@ def _call_text(case: Case) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
-def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bool, load_timeout: float):
+def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bool, load_timeout: float, c_unit: bool = False):
     """The checks before any case runs, shared with `fuzz`: isolation is available, the recording
     verifies against the original, and the port folder is what bridge built, of the same unit.
-    Returns (verified, bridge.json's spec, the shim's path)."""
+    Returns (verified, bridge.json's spec, the shim's path); for a C unit's recording (only when
+    the caller takes one, `c_unit`), (verified, None, None): its port is built by the caller."""
     if isolation and not isolate.available():
         raise DiffFailed("OS isolation of the port from the original (Linux Landlock) is not available here. "
                          "--no-isolation runs it with only the in-process guard, which a port can work around; the verdict then says so")
@@ -552,6 +556,10 @@ def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bo
         raise DiffFailed(f"{verified.file} is inside the port folder {port_dir}: the port could read it; keep the port in its own folder")
     if recording_dir.resolve().is_relative_to(port_dir.resolve()):
         raise DiffFailed(f"the recording {recording_dir} is inside the port folder {port_dir}: keep them apart (bridge build hashes the port folder, and the port must not read the recording)")
+    if verified.recording.unit.get("language") == "c":
+        if not c_unit:
+            raise DiffFailed("the recording is of a C unit: only diff checks a C unit's port for now (fuzz, bench and gate on one are the next steps of #19)")
+        return verified, None, None
     why = bridge.check(port_dir, target, load_timeout=load_timeout)
     if why:
         raise DiffFailed(f"the port folder cannot be trusted: {why}")
@@ -579,8 +587,13 @@ def diff(
     `isolation=False` runs the port without OS isolation from the original (only the in-process
     guard), and says so on the first line. `nonce` is echoed in the result, so a caller can tell
     the result of its own run from any other."""
-    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout)
+    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
+    if spec is None:  # a C unit (#19): its port.mojo built as a shared library
+        from mojo_anything import c_port
+
+        return c_port.diff_c(verified, recording_dir, port_dir, known_diffs=known_diffs, timeout=timeout, load_timeout=load_timeout,
+                             isolation=isolation, nonce=nonce)
     rec = verified.recording
     notes = list(verified.notes)
 

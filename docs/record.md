@@ -209,7 +209,8 @@ compiler with `_Static_assert`), and a K&R definition are refused. `char`'s sign
 compiler's, with its flags (`-funsigned-char`). Each buffer, string and out-cell ends where an
 inaccessible page starts: the original reading or writing past it is a recorded `SIGSEGV`, not
 a value read from whatever was there; a `const` one is read-only, so writing to it crashes too.
-Reading before a buffer is not caught.
+An inaccessible page precedes it as well, and the rest of its pages holds random bytes: writing just
+before it is the crash `wrote outside a buffer`. Reading just before a buffer is not caught.
 
 Other pointers, arrays, unions, enums, function pointers, varargs and structs holding anything but
 scalars are refused. Each call runs in a child forked from a worker process that loaded the
@@ -225,7 +226,8 @@ out (the clock, `rand`). More than a fifth of a function's calls crashing is war
 [cases-schema.md](cases-schema.md), each recorded once; one that does not fit its C type fails the
 record. A function the stand-in headers compile in and libc's headers compile out fails the
 record; one the other way round (exported, not read) is warned about. The
-recording is `recording-c@1`. `diff`, `fuzz` and `gate` on a C unit are the next steps of #19.
+recording is `recording-c@1`. `diff` checks a port of it ([diff.md](diff.md#c-units-19)); `fuzz` and
+`gate` on a C unit are the next steps of #19.
 
 ## Limits for now
 

@@ -2,7 +2,8 @@
 
 `verify(recording_dir, target)` reads the recording (schema, hashes, settings: see
 `cases.read_recording`) and checks that it still describes the original: the same unit, every
-recorded file with the same hash, no new module imported, and the same Python and platform. A
+recorded file with the same hash, no new module imported, and the same Python and platform (for a
+C unit, `_verify_c`: its source and headers, the compiler, CFLAGS and platform). A
 check that cannot run (a recorded file that cannot be found) fails.
 
 A different time zone or locale alone does not make a recording stale: the original is run again
@@ -98,6 +99,35 @@ def _rerun(rec: Recording, target: str, load_timeout: float) -> tuple[list[str],
     return mismatched, compared
 
 
+def _verify_c(rec: Recording, target: str) -> Verified:
+    """A C unit's recording (#19): the same source, every recorded file (the source and the
+    headers of its own it includes) with the same hash and no other included, and the same
+    compiler, CFLAGS and platform. The locale is pinned to C when recording and calling."""
+    from mojo_anything import c_unit
+
+    source = Path(target).resolve()
+    if source.name != rec.unit.get("source"):
+        raise Stale(f"the recording is of {rec.unit.get('source')!r}, not {Path(target).name!r}")
+    if not source.is_file():
+        raise Stale(f"{target} does not exist")
+    try:
+        fresh = c_unit.fingerprint(source)
+    except c_unit.CUnitError as e:
+        raise Stale(f"could not check {target} against the recording: {e}") from None
+    problems = [f"{fact} was {rec.fingerprint.get(fact)!r}, is {fresh[fact]!r}"
+                for fact in ("compiler", "cflags", "platform", "locale") if rec.fingerprint.get(fact) != fresh[fact]]
+    for key, recorded in sorted(rec.fingerprint["files"].items()):
+        now = fresh["files"].get(key)
+        if now is None:
+            problems.append(f"{key} cannot be found to check it")
+        elif now != recorded:  # selftest removes the Python unit's own line: this one stays apart
+            problems.append(key + " changed")
+    problems += [f"{key} is included now and was not when recorded" for key in sorted(set(fresh["files"]) - set(rec.fingerprint["files"]))]
+    if problems:
+        raise Stale(f"the recording no longer describes {target}: " + "; ".join(problems) + f": {RECORD_AGAIN}")
+    return Verified(recording=rec, module=source.stem, file=str(source))
+
+
 def verify(recording_dir: Path, target: str, *, load_timeout: float = 60.0) -> Verified:
     from mojo_anything.record import Original, RecordFailed  # the worker that runs the original
 
@@ -105,8 +135,8 @@ def verify(recording_dir: Path, target: str, *, load_timeout: float = 60.0) -> V
         rec = read_recording(Path(recording_dir))
     except RecordingError as e:
         raise Stale(str(e)) from None
-    if rec.unit.get("language") == "c":  # #19: diff, fuzz and gate on a C unit are its next steps
-        raise Stale(f"the recording is of a C unit ({rec.unit.get('source')}): checking a port of one is not supported yet (#19)")
+    if rec.unit.get("language") == "c":
+        return _verify_c(rec, target)
     recorded_target = rec.unit.get("target")
     given = Path(target).name if Path(target).suffix == ".py" else target
     if recorded_target != given:

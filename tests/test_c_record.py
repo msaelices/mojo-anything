@@ -190,11 +190,11 @@ def test_char_signedness_comes_from_the_compiler(monkeypatch):
     assert c_unit.char_is_signed() is True
 
 
-def test_checking_a_port_against_a_c_recording_is_refused_for_now(recorded):
+def test_a_c_recording_verifies_against_its_source(recorded):
     from mojo_anything import verify
 
-    with pytest.raises(verify.Stale, match="a C unit .checks.c.: checking a port of one is not supported yet"):
-        verify.verify(recorded[0], str(C / "checks.c"))
+    verified = verify.verify(recorded[0], str(C / "checks.c"))  # diff on its port: tests/test_c_diff.py
+    assert verified.module == "checks" and verified.file == str((C / "checks.c").resolve())
 
 
 def test_a_length_before_the_array_a_bound_and_c99_flags(monkeypatch, tmp_path):
