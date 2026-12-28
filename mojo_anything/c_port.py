@@ -78,12 +78,14 @@ def build(port_dir: Path, scratch: Path, *, mojo: str | None = None, timeout: fl
     return library, [line.strip() for line in (run.stdout + run.stderr).splitlines() if "warning:" in line]
 
 
-def denied_paths(source: Path, fingerprint: dict, recording_dir: Path, port_dir: Path) -> list[str]:
+def denied_paths(source: Path, fingerprint: dict, recording_dir: Path, port_dir: Path, scratch: Path) -> list[str]:
     """What the port's library may not read: the unit's files (its source and the headers of its
     own the recording fingerprinted), built libraries and objects anywhere under the source's
     folder, by name or by their first bytes (a build of the original; the Python and Mojo installs
     excepted: the port runs on them), the version-control folders above it, the recording, and the
-    port folder (its library is built elsewhere: a file there is loaded, whatever its name)."""
+    port folder (its library is built elsewhere: a file there is loaded, whatever its name), and
+    other runs' scratch folders (record's, fuzz's: a build of the original left by a run that was
+    killed), all but this run's `scratch`."""
     root = source.parent
     paths = {source, Path(recording_dir).resolve(), Path(port_dir).resolve()}
     paths.update((root / key).resolve() for key in fingerprint["files"])
@@ -93,6 +95,7 @@ def denied_paths(source: Path, fingerprint: dict, recording_dir: Path, port_dir:
         paths.update(Path(folder, f).resolve() for f in files
                      if any(fnmatch.fnmatch(f, p) for p in BUILT) or _binary(os.path.join(folder, f)))
     paths.update(Path(v) for v in isolate.version_control(str(root)))
+    paths.update(p.resolve() for p in Path(tempfile.gettempdir()).glob("mojo-anything-c*") if p.resolve() != Path(scratch).resolve())
     return sorted(str(p) for p in paths if p.exists())
 
 
@@ -121,7 +124,7 @@ def diff_c(verified: Verified, recording_dir: Path, port_dir: Path, *, known_dif
         result.warnings += [f"mojo build: {w}" for w in warnings]
         description = {**rec.unit, "allow_missing": True}
         if isolation:
-            description["isolate"] = {"denied": denied_paths(source, rec.fingerprint, recording_dir, port_dir), "writable": [scratch]}
+            description["isolate"] = {"denied": denied_paths(source, rec.fingerprint, recording_dir, port_dir, Path(scratch)), "writable": [scratch]}
         try:
             with CLibrary(library, description, load_timeout, what="the port") as port:
                 for case in rec.cases:

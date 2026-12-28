@@ -4,7 +4,7 @@ not cover.
     python -m mojo_anything.fuzz <recording dir> <port dir> --target <unit.py> [--seed N] [--examples N] [--append] [--json]
 
 Runs the same checks as `diff` first (the recording verifies, the port folder is what bridge
-built). Then, for each recorded function the port has, Hypothesis draws arguments the original's
+built; a C unit's is `c_fuzz`, docs/fuzz.md). Then, for each recorded function the port has, Hypothesis draws arguments the original's
 signature allows (from its type hints, or what `record` infers without them), calls the original
 and the port on each, and compares them exactly as `diff` does. A difference is shrunk to a
 minimal input, run on the original again in a fresh process to confirm it, and printed as a line
@@ -233,6 +233,7 @@ class Result:
     shared: int = 0  # inputs where it does
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # from verify: not loosenings, said on the first line
+    c_unit: bool = False  # a C unit's port (#19): no exceptions, so no messages to compare
 
     @property
     def not_compared(self) -> list[str]:
@@ -260,7 +261,7 @@ class Result:
             loosened.append(f"{sum(self.undefined.values())} inputs not compared: the original crashed, timed out or gave a value record cannot hold")
         if self.settings.get("float_tolerance") is not None:
             loosened.append(f"floats within a relative {self.settings['float_tolerance']:g}")
-        if self.settings and not self.settings.get("compare_messages"):
+        if self.settings and not self.settings.get("compare_messages") and not self.c_unit:
             loosened.append("exception messages not compared")
         if self.timeout is not None:
             loosened.append(f"--timeout {self.timeout:g}s per call instead of the recording's")
@@ -537,11 +538,16 @@ def fuzz(
     if undone:
         result.warnings.append(undone)
     try:
-        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout)
+        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
     except DiffFailed as e:
         raise FuzzFailed(str(e)) from None
-    rec = verified.recording
     result.notes += verified.notes
+    if spec is None:  # a C unit (#19): the original's library and the port's, called alike
+        from mojo_anything import c_fuzz
+
+        return c_fuzz.fuzz_c(verified, recording_dir, port_dir, result, examples=examples, append=append, known_diffs=known_diffs,
+                             timeout=timeout, load_timeout=load_timeout, isolation=isolation)
+    rec = verified.recording
     known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
     if known_diffs is not None and not known_diffs.is_file():
         raise FuzzFailed(f"{known_diffs} does not exist")
@@ -633,8 +639,8 @@ def fuzz(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=command("fuzz"), description=__doc__.split("\n\n")[0])
     parser.add_argument("recording", type=Path, help="the recording's folder")
-    parser.add_argument("port", type=Path, help="the built port folder (bridge build)")
-    parser.add_argument("--target", required=True, help="the original: the .py file or module the recording was made from")
+    parser.add_argument("port", type=Path, help="the built port folder (bridge build); for a C unit, the folder with port.mojo")
+    parser.add_argument("--target", required=True, help="the original: the .py file or module (or the .c file) the recording was made from")
     parser.add_argument("--seed", type=int, help="repeat a run (default: a random seed, printed)")
     parser.add_argument("--examples", type=int, default=DEFAULT_EXAMPLES, help=f"inputs drawn per function (default {DEFAULT_EXAMPLES})")
     parser.add_argument("--append", action="store_true", help="add each confirmed difference to the recording as a fuzz case")
@@ -660,4 +666,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
-    sys.exit(main())
+    # The module's own main: c_fuzz raises mojo_anything.fuzz.FuzzFailed, not __main__'s.
+    from mojo_anything.fuzz import main as _main
+
+    sys.exit(_main())

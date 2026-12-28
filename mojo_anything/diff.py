@@ -558,7 +558,7 @@ def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bo
         raise DiffFailed(f"the recording {recording_dir} is inside the port folder {port_dir}: keep them apart (bridge build hashes the port folder, and the port must not read the recording)")
     if verified.recording.unit.get("language") == "c":
         if not c_unit:
-            raise DiffFailed("the recording is of a C unit: only diff checks a C unit's port for now (fuzz, bench and gate on one are the next steps of #19)")
+            raise DiffFailed("the recording is of a C unit: bench and gate on one are the next steps of #19 (diff and fuzz check its port)")
         return verified, None, None
     why = bridge.check(port_dir, target, load_timeout=load_timeout)
     if why:
@@ -702,4 +702,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
-    sys.exit(main())
+    # The module's own main: c_port raises mojo_anything.diff.DiffFailed, not __main__'s.
+    from mojo_anything.diff import main as _main
+
+    sys.exit(_main())
