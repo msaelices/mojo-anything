@@ -81,6 +81,10 @@ one pinned CPU):
 | 65,536 | 134 µs | 1.01x | 31.9 µs, **4.2x** |
 | 1,048,576 | 2.15 ms (0.49 GB/s) | 1.01x | 510 µs (2.06 GB/s), **4.2x** |
 
+The 16-byte row is mostly the call itself, and moves with the machine's load (from 2x to 4x
+here, both sides slower when the machine is busy); from 256 bytes up the speedup held at 4.2x to
+4.4x.
+
 The original built with `cc -O3 -march=native` is no faster (the same 0.49 GB/s): its loop is one
 chain of dependent loads, which no flag breaks. The speedup is the algorithm's, not Mojo's over C.
 The port made it a small change, checked against the
@@ -95,6 +99,7 @@ pixi run mojo build demo/crc32/port/port.mojo --emit shared-lib -o "$s/port.so"
 pixi run mojo build demo/crc32/straight.mojo --emit shared-lib -o "$s/straight.so"  # step 1
 cc -O2 demo/crc32/time_sizes.c -o "$s/time_sizes" -ldl
 taskset -c 2 "$s/time_sizes" "$s/original.so" "$s/port.so"
+taskset -c 2 "$s/time_sizes" "$s/original.so" "$s/straight.so"  # step 1
 ```
 
 ## What the tooling did
