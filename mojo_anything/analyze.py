@@ -720,8 +720,14 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
     path = resolve_target(target)
     report["unit"] = str(path)
     suffix = path.suffix.lower()
-    if suffix in C_SUFFIXES:
-        return refuse(path, 0, "language", "a C unit: its feasibility check is not written yet (issue #20); analyze judges Python units")
+    if suffix == ".h":
+        return refuse(path, 0, "language", "a C header: the unit is the .c file that defines the functions (analyze that)")
+    if suffix in C_SUFFIXES:  # #20: no fallback to C inside a port, so portable or not, never "with calls"
+        from mojo_anything.c_analyze import analyze_c
+
+        if inputs:
+            raise AnalyzeFailed("--inputs with --speed times a Python unit's calls; a C unit is not timed")
+        return analyze_c(path, functions, report)
     if suffix != ".py":
         language = OTHER_LANGUAGES.get(suffix)
         if language:
@@ -1069,7 +1075,7 @@ def _names_packages(report: dict) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=command("analyze"), description=__doc__.split("\n\n")[0])
-    parser.add_argument("targets", nargs="+", help="units: .py files, importable module names, or folders of them")
+    parser.add_argument("targets", nargs="+", help="units: .py or .c files, importable module names, or folders of them")
     parser.add_argument("--fn", action="append", dest="functions", help="judge only this function (repeatable; one unit)")
     parser.add_argument("--json", action="store_true", help="the reports as JSON, best first")
     parser.add_argument("--version", help="judge for this Mojo version (default: the installed one)")
