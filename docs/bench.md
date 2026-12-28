@@ -120,3 +120,38 @@ hashes of the cases and the extension), `rounds`, `unpinned`, `disturbed`, `func
 speedup, both median times, margin, raw paired samples, Python share, threads, note) and
 `not_benched`. `--out FILE` also writes it: the file is removed when bench starts and written
 only when it finishes, so an old result is never read as a new one.
+
+## C units (#21)
+
+```sh
+pixi run python -m mojo_anything.bench REC_DIR PORT_DIR --target path/to/unit.c
+```
+
+For a C unit's recording, bench links both libraries into one C program rather than calling them
+through `ctypes`, whose cost per call (microseconds) would hide calls of a few nanoseconds:
+
+- **What it times**, as for a Python unit: diff runs first, and only the functions that pass it,
+  over their recorded calls that returned (not crashes or timeouts), in the recording's mix.
+- **The two sides.** The original is compiled as `record` compiled it (`CC` and `CFLAGS`, `-O2`
+  by default; the first line names them), the port as `diff` builds it (`mojo build --emit
+  shared-lib`). A generated C program (`c_bench.py`, compiled with `-O2`) opens both with
+  `dlopen`, each `RTLD_LOCAL` (the same names, kept apart), and calls each function through a
+  function pointer from each: neither side can be inlined into the loop, and both pay the same
+  indirect call.
+- **The arguments** are in static tables built before the clock starts (floats from their exact
+  bits). A buffer the function may change gets its recorded content copied back before each call,
+  and an out-cell its recorded value, on both sides alike; the result is stored to a `volatile`.
+- **The numbers.** Each sample pair is a fresh process, pinned to the CPU chosen as for a Python
+  unit before it loads either library, so a thread the port's runtime starts is pinned too (the
+  program checks every thread's mask). It times one sample per side, one after the other,
+  alternating which goes first; five rounds of `--samples` pairs, the passes per sample calibrated
+  first, and the same summary, margin and verdicts as above. A pair is left out when either side
+  waited for its CPU or the core's other hyper-threads were busy, as above.
+- **Isolated** as diff isolates the port (unless `--no-isolation`): the program runs the port's
+  code, so each run may read nothing diff denies the port, write only its scratch folder, and
+  execute nothing but itself and its loader. Both libraries are in the one process, so the port
+  could reach the original's functions there; that would only make it as fast as the original:
+  what it returns is checked by diff, isolated, not here.
+
+There is no bridge to cross: the note about cheap functions dominated by the bridge does not
+apply, and `python_share` is empty.

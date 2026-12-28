@@ -276,9 +276,11 @@ def bench(
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
     try:
         verdict = diff.diff(recording_dir, port_dir, target, known_diffs=known_diffs, load_timeout=load_timeout, isolation=isolation)
-        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout)
+        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
     except DiffFailed as e:
         raise BenchFailed(str(e)) from None
+    if spec is None:  # a C unit (#21): both libraries in one C program
+        return _bench_c(verified, verdict, recording_dir, port_dir, min_time=min_time, samples=samples, isolation=isolation, nonce=nonce)
     rec = read_recording(recording_dir)
     build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))
     result = Result(cpu=_cpu(), samples=samples, min_time=min_time, isolated=isolation,
@@ -379,6 +381,79 @@ def bench(
     if not result.timings:
         raise BenchFailed("no function could be timed: " + "; ".join(f"{fn} {why}" for fn, why in result.not_benched.items()))
     return result
+
+
+def _bench_c(verified, verdict, recording_dir: Path, port_dir: Path, *, min_time: float, samples: int, isolation: bool, nonce: str | None) -> Result:
+    """bench for a C unit (#21): the original's library (compiled as record compiles it) and the
+    port's in one C program (`c_bench`), each sample pair a fresh process pinned to one CPU."""
+    from mojo_anything import c_bench, c_port
+
+    rec = verified.recording
+    result = Result(cpu=_cpu(), samples=samples, min_time=min_time, isolated=isolation, notes=list(verified.notes),
+                    run={"nonce": nonce if nonce is not None else uuid.uuid4().hex, "cases_sha256": verdict.run["cases_sha256"]})
+    differing = {fn for fn, _ in verdict.groups}
+    cases: dict[str, list] = {}
+    for case in rec.cases:
+        if case.fn in differing:
+            result.not_benched[case.fn] = "differs from the recording: bench times only what passes diff"
+        elif case.fn in verdict.accepted_fns:
+            result.not_benched[case.fn] = "a known difference was accepted for it: bench times only what matches the recording"
+        elif case.has_ok:
+            cases.setdefault(case.fn, []).append(list(case.args))
+    for fn in sorted({c.fn for c in rec.cases} - set(cases) - set(result.not_benched)):
+        result.not_benched[fn] = "no recorded call returned (only timeouts or crashes)"
+    if not cases:
+        raise BenchFailed("no function could be timed: " + "; ".join(f"{fn} {why}" for fn, why in result.not_benched.items()))
+    sibling_cpus = siblings(result.cpu) if result.cpu is not None else set()
+    with c_bench.scratch_dir() as scratch:
+        scratch = Path(scratch)
+        denied = c_port.denied_paths(Path(verified.file), rec.fingerprint, recording_dir, port_dir, scratch) if isolation else None
+        try:
+            harness, port_sha = c_bench.prepare(scratch, Path(verified.file), port_dir, rec.unit, cases, result.cpu, denied)
+            result.run["extension_sha256"] = port_sha
+            for fn, calls in sorted(cases.items()):
+                first = c_bench.calibrate(harness, fn, min_time)
+                pairs: list[list[float]] = []
+                medians = {"original": [], "port": []}
+                threads = first["threads"]
+                for round_ in range(ROUNDS):
+                    ratios = []
+                    for i in range(samples):  # alternating which side goes first
+                        before = _ticks()
+                        got = c_bench.pair(harness, fn, first["passes"], (round_ * samples + i) % 2)
+                        shared = _busy(before, _ticks(), sibling_cpus) if sibling_cpus else 0.0
+                        threads = max(threads, got["threads"])
+                        if result.cpu is not None and not (got["pinned"] and first["pinned"]):
+                            result.unpinned = True
+                        if None in got["queued"]:
+                            result.wait_unmeasured = True
+                        if any(q is not None and q > QUEUED for q in got["queued"]) or shared > SIBLING_BUSY:
+                            result.disturbed += 1
+                            continue
+                        ratios.append(got["ns"][0] / got["ns"][1])
+                        medians["original"].append(got["ns"][0])
+                        medians["port"].append(got["ns"][1])
+                    pairs.append(ratios)
+                if sum(len(r) for r in pairs) < 3:
+                    result.not_benched[fn] = "the machine was too busy: fewer than 3 undisturbed sample pairs"
+                    continue
+                speedup, margin = _summary(pairs)
+                result.timings.append(Timing(fn, len(calls), statistics.median(medians["original"]), statistics.median(medians["port"]),
+                                             speedup, margin, original_samples=medians["original"], port_samples=medians["port"],
+                                             port_threads=threads))
+        except c_bench.CBenchFailed as e:
+            raise BenchFailed(str(e)) from None
+    if not result.timings:
+        raise BenchFailed("no function could be timed: " + "; ".join(f"{fn} {why}" for fn, why in result.not_benched.items()))
+    result.notes.append("both libraries in one C program, called through function pointers; the original built with "
+                        f"{' '.join(c_unit_flags())}")
+    return result
+
+
+def c_unit_flags() -> list[str]:
+    from mojo_anything import c_unit
+
+    return [*c_unit.compiler(), *c_unit.cflags()]
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -84,9 +84,9 @@ def version_control(path: str) -> list[str]:
     return found
 
 
-def plan(denied: list[str], writable: list[str], handled: int) -> list[tuple[str, int]]:
-    """The (path, rights) rules that grant reading everything but `denied`, and writing under
-    `writable` and /dev."""
+def plan(denied: list[str], writable: list[str], handled: int, executable: tuple[str, ...] = ()) -> list[tuple[str, int]]:
+    """The (path, rights) rules that grant reading everything but `denied`, writing under
+    `writable` and /dev, and running the `executable` files (nothing else may be executed)."""
     denied_ids, expand_ids = set(), set()
     for d in denied:
         p = Path(os.path.realpath(d))
@@ -124,6 +124,7 @@ def plan(denied: list[str], writable: list[str], handled: int) -> list[tuple[str
         rules.append(("/", READ))
     rules.append(("/dev/null", READ_FILE | WRITE_FILE | (TRUNCATE & handled)))
     rules.extend((w, READ | (WRITE & handled) | (TRUNCATE & handled)) for w in writable)
+    rules.extend((e, READ_FILE | EXECUTE) for e in executable)
     return rules
 
 
@@ -158,9 +159,10 @@ def no_core_dumps() -> None:
         _libc().prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0)
 
 
-def restrict(denied: list[str], writable: list[str]) -> int:
+def restrict(denied: list[str], writable: list[str], executable: tuple[str, ...] = ()) -> int:
     """Apply the rules to the calling thread and what it starts from now on; return how many
-    rules. Make the `writable` folders before: the process cannot create them afterwards."""
+    rules. Make the `writable` folders before: the process cannot create them afterwards.
+    `executable`: the files it may still execute (a program and its ELF interpreter)."""
     version = abi()
     if version < 1:
         raise IsolationError("Landlock is not available on this system")
@@ -177,7 +179,7 @@ def restrict(denied: list[str], writable: list[str]) -> int:
     ruleset = libc.syscall(_CREATE_RULESET, ctypes.c_char_p(attr), ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
     if ruleset < 0:
         raise IsolationError(ctypes.get_errno(), f"landlock_create_ruleset: {os.strerror(ctypes.get_errno())}")
-    rules = plan(denied, writable, handled)
+    rules = plan(denied, writable, handled, executable)
     try:
         for path, rights in rules:
             try:
@@ -238,3 +240,25 @@ def _deny_sockets(libc) -> None:
     prog = _SockFprog(len(program), filters)
     if libc.prctl(_PR_SET_SECCOMP, _SECCOMP_MODE_FILTER, ctypes.byref(prog), 0, 0) < 0:
         raise IsolationError(ctypes.get_errno(), f"seccomp: {os.strerror(ctypes.get_errno())}")
+
+
+def interpreter(program: str) -> str | None:
+    """An ELF program's interpreter (the dynamic loader the kernel runs it with), or None."""
+    try:
+        with open(program, "rb") as f:
+            data = f.read(1 << 16)
+        if data[:4] != b"\x7fELF" or data[4] != 2:  # 64-bit only
+            return None
+        end = "<" if data[5] == 1 else ">"
+        phoff, = struct.unpack_from(end + "Q", data, 0x20)
+        phentsize, phnum = struct.unpack_from(end + "HH", data, 0x36)
+        for i in range(phnum):
+            at = phoff + i * phentsize
+            p_type, = struct.unpack_from(end + "I", data, at)
+            if p_type == 3:  # PT_INTERP
+                offset, = struct.unpack_from(end + "Q", data, at + 8)
+                size, = struct.unpack_from(end + "Q", data, at + 32)
+                return data[offset:offset + size].rstrip(b"\0").decode()
+    except (OSError, struct.error, UnicodeDecodeError, IndexError):
+        return None
+    return None

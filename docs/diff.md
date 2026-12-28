@@ -220,7 +220,7 @@ fields. An example: `tests/fixtures/c_port/port.mojo`, a port of `tests/fixtures
   the port's library defines it: one of its dependencies' (libc's `abs`) does not.
   `python_calls` is empty: a C port calls native code through `external_call` as a matter of course.
 - `fuzz` and `gate` check a C unit's port too ([fuzz.md](fuzz.md#c-units-19),
-  [gate.md](gate.md#c-units-19)); `bench` refuses one for now (#21 benches a C port).
+  [gate.md](gate.md#c-units-19)), and `bench` times one ([bench.md](bench.md#c-units-21)).
 
 ## Limits
 
