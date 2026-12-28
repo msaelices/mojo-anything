@@ -27,6 +27,11 @@ import ctypes
 import os
 import struct
 import sys
+
+try:
+    import resource  # here, not in no_core_files: a preexec_fn must not import
+except ImportError:  # not a Unix
+    resource = None
 from pathlib import Path
 
 _CREATE_RULESET, _ADD_RULE, _RESTRICT_SELF = 444, 445, 446  # the same on x86_64 and arm64
@@ -125,9 +130,10 @@ def plan(denied: list[str], writable: list[str], handled: int) -> list[tuple[str
 def no_core_files() -> None:
     """The core size limit 0: a crash leaves no core file. Kept across exec, so it is also the
     `preexec_fn` of the programs gate and the capability probes run, which may crash on purpose;
-    systemd-coredump still logs such a crash, with no file."""
-    import resource
-
+    systemd-coredump still logs such a crash, with no file. As a `preexec_fn` it runs in a child
+    forked from a process that may have threads: only two system calls, nothing imported there."""
+    if resource is None:
+        return
     try:
         _, hard = resource.getrlimit(resource.RLIMIT_CORE)
         resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
