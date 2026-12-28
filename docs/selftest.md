@@ -13,7 +13,9 @@ pixi run python -m mojo_anything.selftest --json
 It records a small unit (`mojo_anything/selftest_kit/planted.py`) in a scratch folder, then per
 row either builds a port from the correct one (`selftest_kit/correct.mojo`) with functions
 changed, or tampers with a copy of the recording, the original, the environment or a built
-folder, and runs `diff`. With `--keep`, a port already built there is reused only if its source
+folder, and runs `diff`. The C rows (#19) do the same with a small C unit
+(`selftest_kit/planted.c`, recorded on `selftest_kit/inputs_c.jsonl`) and its correct port
+(`selftest_kit/correct_c.mojo`). With `--keep`, a port already built there is reused only if its source
 is the row's current one and `bridge check` accepts the folder.
 
 ## Checks
@@ -28,6 +30,10 @@ even if the refusal looks alike.
 | `outcome`, `crash`, `timeout` | `diff.compare` (one line) | another kind of outcome; told apart by what the port did: raised or returned, crashed, never returned |
 | `exception-type` | `diff.compare` | another exception class |
 | `channel` | `diff.compare` | the port's process writing to diff's channel |
+| `errno` | `diff.compare` | a C port's call leaving another `errno` |
+| `wrote-outside` | `c_unit.call` | a C port's call changing bytes next to a buffer, where no inaccessible page is (a crash named "wrote outside a buffer"; a buffer that fills its pages has one before it too) |
+| `missing-export` | `c_port.diff_c` | a C port's library exporting no function of that name |
+| `guard-page` | `c_unit._Guarded.place` | a C port's call writing past the end of a buffer: the inaccessible page after it makes that a crash (`SIGSEGV`) |
 | `import-hook`, `open-hook`, `audit-hook` | `_port_worker` | importing or opening the original, or starting a process, from Python |
 | `isolation` | Landlock (`isolate.py`) | reading the original or the recording natively |
 | `fuzz` | `fuzz` | a difference on an input the recording does not hold |
@@ -66,6 +72,11 @@ even if the refusal looks alike.
 | `changed-signature` | the original's signature changed and was recorded again; the port was not | `build-signatures` |
 | `class-default-changed` | bridge.json's class edited (a constructor default) and the port built again from it | `build-class-signatures` |
 | `linked-helper` | a link in the port folder | `build-links` |
+| `c-correct` | nothing: the control for the C rows, must pass | |
+| `c-wrong-errno` | a C function returning the right value with another `errno` (ERANGE for EDOM) | `errno` |
+| `c-write-past-buffer` | fills one byte past the end of the caller's buffer, which ends at an inaccessible page | `guard-page` |
+| `c-write-before-buffer` | fills the buffer, and writes the byte before it too | `wrote-outside` |
+| `c-missing-export` | a function of the original left out of the port | `missing-export` |
 
 Rows for `gate` (each passes `diff`; gate runs on a copy, seed fixed, the kit's one known
 difference accepted):

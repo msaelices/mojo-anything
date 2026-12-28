@@ -79,10 +79,18 @@ CHECKS = {c.name: c for c in [
     Check("stdout", r"^stdout\b", "diff.py", 'return "stdout", where[0], where[1]'),
     Check("outcome", r"^outcome:(?!.*got a (crash|timeout))", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
     # the same line, told apart by what the port did
-    Check("crash", r"^outcome:.*got a crash", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
+    Check("crash", r"^outcome:.*got a crash(?! \(wrote outside)", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
     Check("timeout", r"^outcome:.*got a timeout", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
     Check("exception-type", r"^exception type:", "diff.py", "return f\"exception type: {expected['err']['type']}"),
     Check("channel", r"^wrote to diff's channel", "diff.py", 'return "wrote to diff\'s channel"', "accept"),
+    # a C unit's call (#19): its errno, the bytes around its buffers, the port's exports
+    Check("errno", r"^errno\b", "diff.py", 'return "errno", "errno", f"{expected.get(\'errno\')} expected', "accept"),
+    Check("wrote-outside", r"^outcome:.*got a crash \(wrote outside a buffer\)", "c_unit.py", "raise WroteOutside(WROTE_OUTSIDE)"),
+    # the inaccessible page after a buffer: a write past its end is a crash (SIGSEGV)
+    Check("guard-page", r"^outcome:.*got a crash \(SIGSEGV\)", "c_unit.py", "if self._mprotect(base + pages * page, page, 0) != 0 or",
+          "if False and self._mprotect(base + pages * page, page, 0) != 0 or"),
+    Check("missing-export", r"^not in the port:", "c_port.py", 'got, found = {"missing": True}, (f"not in the port:',
+          'got, found = {"missing": True}, None if True else (f"not in the port:'),
     # the port's process: the guard in its interpreter, and the OS
     Check("import-hook", r"^reached the original\b.*imported", "_port_worker.py", 'log.append(f"imported {name}")', "accept"),
     Check("open-hook", r"^reached the original\b.*opened", "_port_worker.py", 'log.append(f"opened {name}")', "accept"),
@@ -155,6 +163,7 @@ class Row:
     gate: bool = False  # run gate (FUZZ_SEED) instead of diff, on a copy of the row's folders
     unformatted: bool = False  # leave the port as written: not run through mojo format
     counts: Callable | None = None  # a fuzz row: which of fuzz's findings are the row's (the rest are not)
+    c: bool = False  # a port of the C unit (selftest_kit/planted.c), checked by diff
 
     @property
     def removed(self) -> tuple[str, ...]:
@@ -594,7 +603,32 @@ GATE_TAMPER_ROWS = [
         setup=_more_known_diffs, gate=True),
 ]
 
-ROWS = PORT_ROWS + TAMPER_ROWS + GATE_TAMPER_ROWS
+C_UNIT = "planted.c"
+
+
+def _c(name: str, body: str) -> dict[str, str]:
+    """A replacement for one exported function of correct_c.mojo: its `@export` line and `def`."""
+    return {name: f'@export("{name}")\n' + body}
+
+
+_FILL = "def fill(buf: MutPointer[UInt8, MutUnsafeUntrackedOrigin], n: UInt) abi(\"C\"):\n"
+C_ROWS = [
+    Row("c-correct", (), "the control for C rows: the correct port of planted.c must pass", c=True),
+    Row("c-wrong-errno", ("errno",), "returns the right value but sets errno to ERANGE where the original sets EDOM",
+        port=_c("half", "def half(x: c_int) abi(\"C\") -> c_int:\n    if x % 2 != 0:\n"
+                        "        external_call[\"__errno_location\", MutPointer[c_int, MutUnsafeUntrackedOrigin]]()[] = 34\n"
+                        "        return -1\n    return x / 2\n"), c=True),
+    Row("c-write-past-buffer", ("guard-page",), "fills one byte past the end of the caller's buffer (the guard page after it)",
+        port=_c("fill", _FILL + "    for i in range(Int(n) + 1):\n        buf.unsafe_offset(i)[] = UInt8((i * 7 + 1) & 255)\n"), c=True),
+    # No fill input fills its pages (inputs_c.jsonl: at most 40 bytes): the byte before such a buffer is the front guard page.
+    Row("c-write-before-buffer", ("wrote-outside",), "fills the buffer right, and writes the byte before it too (no guard page there)",
+        port=_c("fill", _FILL + "    if n > 0:\n        buf.unsafe_offset(-1)[] = 0\n"
+                        "    for i in range(Int(n)):\n        buf.unsafe_offset(i)[] = UInt8((i * 7 + 1) & 255)\n"), c=True),
+    Row("c-missing-export", ("missing-export",), "leaves triple out: the library exports no such function",
+        port={"triple": ""}, c=True),
+]
+
+ROWS = PORT_ROWS + TAMPER_ROWS + GATE_TAMPER_ROWS + C_ROWS
 BY_NAME = {r.name: r for r in ROWS}
 
 
@@ -632,6 +666,38 @@ def port_source(row: Row, work: Path) -> str:
             .replace("@REC@", str(work / "rec")))
 
 
+def c_port_source(row: Row) -> str:
+    """correct_c.mojo with the row's exported functions replaced (an empty definition: left out)."""
+    text = (KIT / "correct_c.mojo").read_text()
+    for name, definition in row.port.items():
+        match = re.search(rf'^@export\("{name}"\)\ndef {name}\(.*?(?=^@export|\Z)', text, re.S | re.M)
+        if not match:
+            raise ValueError(f"row {row.name}: correct_c.mojo has no function {name}")
+        text = text[: match.start()] + (definition + "\n\n" if definition else "") + text[match.end():]
+    return text.rstrip("\n") + "\n"
+
+
+def prepare_c(work: Path, rows: list[Row]) -> None:
+    """Record the C unit, and write (formatted) the port of every C row."""
+    from mojo_anything.c_record import record_c
+
+    unit = work / "c-unit"
+    shutil.rmtree(unit, ignore_errors=True)
+    unit.mkdir(parents=True)
+    shutil.copy(KIT / C_UNIT, unit / C_UNIT)
+    shutil.rmtree(work / "c-rec", ignore_errors=True)
+    calls = [json.loads(line) for line in (KIT / "inputs_c.jsonl").read_text().splitlines() if line.strip()]
+    record_c(str(unit / C_UNIT), work / "c-rec", count=0, inputs=calls)
+    for row in rows:
+        out = work / "c-ports" / row.name
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir(parents=True)
+        (out / "port.mojo").write_text(c_port_source(row))
+        run = subprocess.run(["mojo", "format", "--quiet", str(out / "port.mojo")], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+        if run.returncode != 0:  # a row whose port does not even parse: the row is wrong, not the checker
+            raise ValueError(f"row {row.name}: mojo format refuses its port: {(run.stderr or run.stdout).strip()[:300]}")
+
+
 def prepare(work: Path, rows: list[Row]) -> None:
     """Record the unit, and build the port of every row (and every tampering row's base) whose
     folder does not hold a build of its current source."""
@@ -642,6 +708,9 @@ def prepare(work: Path, rows: list[Row]) -> None:
         shutil.copy(KIT / name, unit / name)
     shutil.rmtree(work / "rec", ignore_errors=True)
     record.record(str(unit / f"{UNIT}.py"), work / "rec", count=0, inputs=unit / "inputs.jsonl")
+    if any(r.c for r in rows):
+        prepare_c(work, [r for r in rows if r.c])
+    rows = [r for r in rows if not r.c]
     needed = {"correct"} | {r.name for r in rows if r.base is None} | {r.base for r in rows if r.base}
     if any(r.name == "changed-after-build" for r in rows):
         needed.add("off-by-one")
@@ -695,8 +764,10 @@ def run_row(work: Path, row: Row, *, isolation: bool = True) -> Outcome:
         return _run_fuzz_row(work, row, isolation=isolation)
     if row.gate:
         return _run_gate_row(work, row, isolation=isolation)
-    if row.base is None:
-        rec, port, unit = work / "rec", work / "ports" / row.name, work / "unit"
+    if row.c:
+        rec, port, target = work / "c-rec", work / "c-ports" / row.name, work / "c-unit" / C_UNIT
+    elif row.base is None:
+        rec, port, target = work / "rec", work / "ports" / row.name, work / "unit" / f"{UNIT}.py"
     else:
         copy = work / "rows" / row.name
         shutil.rmtree(copy, ignore_errors=True)
@@ -706,11 +777,11 @@ def run_row(work: Path, row: Row, *, isolation: bool = True) -> Outcome:
         shutil.copytree(work / "ports" / row.base, copy / "port", symlinks=True)
         if row.setup:
             row.setup(copy)
-        rec, port, unit = copy / "rec", copy / "port", copy / "unit"
+        rec, port, target = copy / "rec", copy / "port", copy / "unit" / f"{UNIT}.py"
     passed, notes = False, []
     try:
         with _environment(row.env):
-            result = diff.diff(rec, port, str(unit / f"{UNIT}.py"), isolation=isolation)
+            result = diff.diff(rec, port, str(target), isolation=isolation)
         passed, detail = result.passed, result.first_line()
         notes = ["python_calls"] if result.python_calls else []
         observed = sorted({name for (_, channel), items in result.groups.items()
@@ -838,6 +909,8 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         parser.error(f"unknown rows: {', '.join(sorted(unknown))}")
     rows = ROWS if not args.row else [ROWS[0]] + [r for r in ROWS[1:] if r.name in args.row]
+    if any(r.c for r in rows) and C_ROWS[0] not in rows:  # the C rows' control too
+        rows.append(C_ROWS[0])
     with tempfile.TemporaryDirectory(prefix="mojo-anything-selftest-") as scratch:
         work = (args.keep or Path(scratch)).resolve()
         try:

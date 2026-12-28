@@ -1,0 +1,20 @@
+{"fn": "half", "args": [0]}
+{"fn": "half", "args": [1]}
+{"fn": "half", "args": [2]}
+{"fn": "half", "args": [3]}
+{"fn": "half", "args": [-3]}
+{"fn": "half", "args": [-4]}
+{"fn": "half", "args": [7]}
+{"fn": "half", "args": [100]}
+{"fn": "half", "args": [2147483647]}
+{"fn": "half", "args": [-2147483648]}
+{"fn": "fill", "args": [{"$bytearray": ""}]}
+{"fn": "fill", "args": [{"$bytearray": "00"}]}
+{"fn": "fill", "args": [{"$bytearray": "000000"}]}
+{"fn": "fill", "args": [{"$bytearray": "0000000000000000"}]}
+{"fn": "fill", "args": [{"$bytearray": "00000000000000000000000000000000000000000000000000000000000000000000000000000000"}]}
+{"fn": "triple", "args": [0]}
+{"fn": "triple", "args": [1]}
+{"fn": "triple", "args": [5]}
+{"fn": "triple", "args": [1431655765]}
+{"fn": "triple", "args": [4294967295]}

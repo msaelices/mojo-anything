@@ -227,3 +227,58 @@ def test_a_bound_is_not_a_length_but_a_name_that_merely_starts_like_one_is():
         assert c_unit.is_length_name(name), name
     for name in ("maxlen", "maxsize", "max_len", "maximum_len", "capacity", "limit", "cap", "buf_max", "seed", "flags"):
         assert not c_unit.is_length_name(name), name
+
+
+def _misbehaving(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("MISBEHAVE", mode)
+    unit = c_unit.read_unit(C / "misbehaves.c")
+    library = c_unit.compile_library(C / "misbehaves.c", tmp_path / "libmisbehaves.so")
+    return library, unit.describe()
+
+
+def test_a_worker_that_never_answers_is_an_error_and_is_killed(tmp_path, monkeypatch):
+    library, description = _misbehaving(tmp_path, monkeypatch, "hang")
+    monkeypatch.setattr(c_record, "ANSWER_GRACE", 1.0)
+    with c_record.CLibrary(library, description) as lib:
+        with pytest.raises(c_record.CRecordFailed, match="did not answer a call to twice"):
+            lib.call("twice", [3], 1.0)
+        assert lib.proc.wait(timeout=10) is not None  # killed, not left behind
+
+
+def test_an_answer_the_worker_does_not_write_is_an_error_never_a_value(tmp_path, monkeypatch):
+    library, description = _misbehaving(tmp_path, monkeypatch, "garbage")
+    with c_record.CLibrary(library, description) as lib:
+        with pytest.raises(c_record.CRecordFailed, match="wrote an answer it does not write"):
+            lib.call("twice", [3], 1.0)
+
+
+def test_the_library_behaves_without_the_variable(tmp_path, monkeypatch):
+    library, description = _misbehaving(tmp_path, monkeypatch, "")
+    with c_record.CLibrary(library, description) as lib:
+        assert lib.call("twice", [3], 1.0)["ok"] == 6
+
+
+def test_isolation_that_cannot_be_applied_refuses_to_load(tmp_path, monkeypatch):
+    library, description = _misbehaving(tmp_path, monkeypatch, "")
+    # The worker already runs a thread when it starts (a sitecustomize starts one): Landlock
+    # would restrict only the calling thread, so the worker refuses rather than half-isolate.
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text("import threading, time\nthreading.Thread(target=time.sleep, args=(60,), daemon=True).start()\n")
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    description["isolate"] = {"denied": [], "writable": [str(tmp_path)]}
+    with pytest.raises(c_record.CRecordFailed, match="cannot isolate the library: its process already runs other threads"):
+        c_record.CLibrary(library, description)
+
+
+def test_bytes_that_are_not_utf8_leave_the_call_out_with_a_reason(tmp_path):
+    src = tmp_path / "bad.c"
+    src.write_text('#include <stdio.h>\nint shout(int x) { if (x > 0) printf("\\xff%d\\n", x); else printf("%d\\n", x); return x; }\n'
+                   'int quiet(int x) { printf("\\xfe\\n"); return x; }\nint fine(int x) { return x; }\n')
+    report = c_record.record_c(str(src), tmp_path / "rec", count=10)
+    assert any(w.startswith("shout:") and "not UTF-8" in w for w in report.warnings)
+    assert "not UTF-8" in report.skipped["quiet"]  # every call: the function is not recorded
+    cases = read_recording(tmp_path / "rec").cases
+    assert {c.fn for c in cases} == {"shout", "fine"} and all(c.args[0] <= 0 for c in cases if c.fn == "shout")
+    with pytest.raises(c_record.CRecordFailed, match="--inputs: shout\\(5\\) printed bytes that are not UTF-8"):
+        c_record.record_c(str(src), tmp_path / "rec2", functions=["shout"], count=0, inputs=[{"fn": "shout", "args": [5]}])
