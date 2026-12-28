@@ -27,12 +27,12 @@ import ctypes
 import os
 import struct
 import sys
+from pathlib import Path
 
 try:
     import resource  # here, not in no_core_files: a preexec_fn must not import
 except ImportError:  # not a Unix
     resource = None
-from pathlib import Path
 
 _CREATE_RULESET, _ADD_RULE, _RESTRICT_SELF = 444, 445, 446  # the same on x86_64 and arm64
 _CREATE_RULESET_VERSION = 1
