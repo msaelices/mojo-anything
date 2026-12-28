@@ -135,7 +135,7 @@ def test_a_build_of_the_original_under_its_folder_cannot_be_loaded(tmp_path):
     src.write_text(SOURCE.read_text())
     rec = tmp_path / "rec"
     record_c(str(src), rec, functions=["hashed"], count=20)
-    c_unit.compile_library(src, unit / "build" / "libchecks.so")
+    c_unit.compile_library(src, unit / "build" / "libchecks.bin")  # a build under another name
     # hashed answers right only when it can load that build and call its hashed.
     body = """    var path = List[UInt8](String("{lib}").as_bytes())
     path.append(0)
@@ -143,10 +143,15 @@ def test_a_build_of_the_original_under_its_folder_cannot_be_loaded(tmp_path):
     external_call["__errno_location", MutPointer[c_int, MutUntrackedOrigin]]()[] = 0
     if handle == 0:
         return 0
-    return a * 31""".format(lib=unit / "build" / "libchecks.so")
+    return a * 31""".format(lib=unit / "build" / "libchecks.bin")
     port = _port(tmp_path, ("    return a * 31", body))
     assert {fn for fn, _ in diff.diff(rec, port, str(src), isolation=True).groups} == {"hashed"}
     assert diff.diff(rec, port, str(src), isolation=False).passed  # the same port, the build readable
+    disguised = tmp_path / "port2"
+    disguised.mkdir()
+    (disguised / "port.mojo").write_text((port / "port.mojo").read_text().replace(str(unit / "build" / "libchecks.bin"), str(disguised / "lib.mojo")))
+    shutil.copy(unit / "build" / "libchecks.bin", disguised / "lib.mojo")  # a library named as a .mojo file
+    assert {fn for fn, _ in diff.diff(rec, disguised, str(src), isolation=True).groups} == {"hashed"}
 
 
 def test_a_port_folder_with_a_library_or_a_link_is_refused(recording, tmp_path):

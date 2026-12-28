@@ -536,7 +536,6 @@ def _from_scalar(raw, type_name: str):
     return int(raw)
 
 
-CANARY = 0xA5
 WROTE_OUTSIDE = "wrote outside a buffer"  # a crash's name: bytes next to a buffer changed
 
 
@@ -553,7 +552,7 @@ class _Guarded:
 
     def __init__(self) -> None:
         self._maps: list = []
-        self._spans: list[tuple[int, int, int, int]] = []  # (pages' start, their size, buffer's start, its length)
+        self._spans: list[tuple[int, int, int, int, bytes]] = []  # (pages' start, their size, buffer's start, its length, the canary)
         libc = ctypes.CDLL(None, use_errno=True)
         self._mprotect = libc.mprotect
         self._mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
@@ -567,9 +566,10 @@ class _Guarded:
         if self._mprotect(base + pages * page, page, 0) != 0 or self._mprotect(front, page, 0) != 0:
             raise OSError(ctypes.get_errno(), "mprotect failed")
         start = (base + pages * page - len(data)) & ~(align - 1)
-        ctypes.memset(base, CANARY, pages * page)
+        canary = os.urandom(pages * page)  # random: a call cannot write back what it does not know
+        ctypes.memmove(base, canary, pages * page)
         ctypes.memmove(start, data, len(data))
-        self._spans.append((base, pages * page, start, len(data)))
+        self._spans.append((base, pages * page, start, len(data), canary))
         if read_only and self._mprotect(base, pages * page, 1) != 0:  # PROT_READ: a const buffer written is a crash
             raise OSError(ctypes.get_errno(), "mprotect failed")
         self._maps.append(m)
@@ -577,9 +577,9 @@ class _Guarded:
 
     def intact(self) -> bool:
         """Whether every byte around the buffers, in their pages, still holds the canary."""
-        for base, size, start, n in self._spans:
-            around = ctypes.string_at(base, start - base) + ctypes.string_at(start + n, base + size - start - n)
-            if around.strip(bytes([CANARY])):
+        for base, size, start, n, canary in self._spans:
+            before, after = start - base, start + n - base
+            if ctypes.string_at(base, before) != canary[:before] or ctypes.string_at(start + n, size - after) != canary[after:]:
                 return False
         return True
 

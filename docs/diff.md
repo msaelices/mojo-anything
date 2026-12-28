@@ -177,8 +177,9 @@ pixi run python -m mojo_anything.diff REC_DIR PORT_DIR --target path/to/unit.c
 ```
 
 For a recording of a C unit ([record.md](record.md#c-units-19)), the port folder holds a
-`port.mojo` (and any `.mojo` files it imports, nothing else: a link or another file is refused, so
-no library there can be loaded in place of porting) with one export per C function, of the same C
+`port.mojo` (and any `.mojo` files it imports, nothing else: a link or another file is refused;
+the port cannot read the folder while it runs either, so nothing there is loaded in place of
+porting) with one export per C function, of the same C
 types:
 
 ```mojo
@@ -201,15 +202,16 @@ Generating these exports and a header is #18.
 - **The port runs where the original was recorded**: the same worker, a forked child per call,
   the locale C, with the recording's per-call timeout. The worker is isolated as a Python port's
   process is (Landlock, before the library loads): it cannot read the unit's source and headers,
-  libraries and object files anywhere under the source's folder (`*.so`, `*.a`, `*.o`: a build of
-  the original; the Python and Mojo installs excepted), the version-control folders above it, or
+  libraries and object files anywhere under the source's folder (`*.so`, `*.a`, `*.o`, or any file
+  starting as an ELF, archive or Mach-O one does, whatever its name: a build of the original; the
+  Python and Mojo installs excepted), the port folder, the version-control folders above it, or
   the recording, nor start a program. As for a Python unit, these follow `--target`: a build of
   the original kept elsewhere, or a copy of the source given as `--target`, is not denied.
 - **What matches**: a return matches when its value, `errno` after the call (set to 0 before),
   what it printed on stdout and the buffers and out-cells after it all match; a timeout matches
   only a timeout. The port's buffers sit between inaccessible pages as the original's did: writing
-  past one is a `SIGSEGV`, and writing just before one (or in an out-cell's alignment gap) changes a
-  canary, the crash `wrote outside a buffer`; neither matches a return. `errno` is
+  past one is a `SIGSEGV`, and writing just before one (or in an out-cell's alignment gap) changes the
+  random bytes around it, the crash `wrote outside a buffer`; neither matches a return. `errno` is
   compared on every call that returned, set or not: a port that calls a libc function that fails
   (an `open` refused) leaves its `errno` as the original would not. A function `port.mojo` does
   not export differs on each of its cases ("not in the port"). Recorded crashes of the original
