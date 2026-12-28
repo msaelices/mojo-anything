@@ -285,3 +285,20 @@ def run_near(verified: Verified, recording_dir: Path, port_dir: Path, calls: lis
                 f = Found(fn, args_enc, {}, *found, expected=line)
                 out["found" if _confirmed(original_lib, rec.unit, f, per_call, load_timeout, CONFIRMATIONS) else "unstable"].append(f)
     return out
+
+
+def nudge(value, rng):
+    """gate's `held-out-near` change for a C argument: a struct with one field changed (never one
+    missing, which its type cannot hold), a writable buffer as a `bytes` is changed; else gate's."""
+    from mojo_anything.gate import nudge as python_nudge
+
+    if isinstance(value, dict):
+        if not value:
+            return False, value
+        field = rng.choice(list(value))
+        changed, item = python_nudge(value[field], rng)
+        return changed, {**value, field: item}
+    if isinstance(value, bytearray):
+        changed, data = python_nudge(bytes(value), rng)
+        return changed, bytearray(data)
+    return python_nudge(value, rng)

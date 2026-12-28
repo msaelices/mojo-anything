@@ -13,6 +13,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import re
 import os
 import shutil
 import sys
@@ -200,3 +201,32 @@ def rerun(rec, source: Path, load_timeout: float) -> tuple[list[str], int]:
                 if again is None or case_line(again) != case_line(case):
                     mismatched.append(_call_text(case))
     return mismatched, len(rec.cases)
+
+
+C_NUMBER = re.compile(r"""(?<![\w.])(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[0-7]+|\d+\.\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?|\d+(?:[eE][+-]?\d+)?)[uUlLfF]*(?![\w.])""")
+C_CHAR = re.compile(r"'(\\.|[^'\\])'")
+ESCAPES = {"n": 10, "t": 9, "r": 13, "0": 0, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
+
+
+def c_numbers(text: str) -> set:
+    """The magnitudes of the numbers a C source spells: hex, octal, binary and decimal integers
+    with their suffixes (`0xFFFFu`, `0777`, `10UL`), floats (`1.5f`), and character constants
+    (`'x'`, `'\\n'`)."""
+    out: set = set()
+    for m in C_NUMBER.finditer(text):
+        spelled = m.group(0).rstrip("uUlLfF") if not m.group(0).lower().startswith("0x") else m.group(0).rstrip("uUlL")
+        try:
+            if spelled.lower().startswith(("0x", "0b")):
+                out.add(int(spelled, 0))
+            elif len(spelled) > 1 and spelled.startswith("0") and spelled.isdigit():
+                out.add(int(spelled, 8))
+            elif any(c in spelled for c in ".eE"):
+                out.add(abs(float(spelled)))
+            else:
+                out.add(int(spelled))
+        except ValueError:
+            continue
+    for m in C_CHAR.finditer(text):
+        ch = m.group(1)
+        out.add(ord(ch) if len(ch) == 1 else ESCAPES.get(ch[1], ord(ch[1])))
+    return out

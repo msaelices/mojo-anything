@@ -75,3 +75,52 @@ def test_no_tests_an_unformatted_port_and_a_mention_of_the_original_fail(recordi
     assert not checks["tests"].ok and checks["tests"].detail == "no tests"
     assert not checks["format"].ok and "port.mojo" in checks["format"].detail
     assert not checks["original-mention"].ok and "checks.c" in checks["original-mention"].detail
+
+
+@pytest.mark.parametrize("fn", ["flip", "upper"])
+def test_a_unit_of_only_structs_or_writable_buffers_gets_near_calls(tmp_path, fn):
+    rec = tmp_path / "rec"
+    record_c(str(SOURCE), rec, functions=[fn], count=20)
+    result = gate.gate(rec, PORT, str(SOURCE), seed=1, held_out=20, isolation=isolate.available())
+    near = _checks(result)["held-out-near"]
+    assert result.passed and int(near.detail.split()[0]) > 0, result.text()  # near calls compared, not none
+
+
+def test_held_out_near_alone_catches_a_port_wrong_next_to_the_recording(recording, tmp_path):
+    from mojo_anything.cases import read_recording
+
+    # hashed is wrong on each recorded argument ±1, and right everywhere else (fresh inputs rarely land there).
+    near = sorted({c.args[0] + d for c in read_recording(recording).cases if c.fn == "hashed" for d in (-1, 1)} - {c.args[0] for c in read_recording(recording).cases if c.fn == "hashed"})
+    table = "".join(f"    if a == {v}:  # gate: literal: the planted wrong answers\n        return 0\n" for v in near if 0 <= v < 2**32)
+    port = _port(tmp_path, ("    return a * 31", table + "    return a * 31"))
+    checks = _checks(gate.gate(recording, port, str(SOURCE), seed=1, held_out=20, isolation=isolate.available()))
+    assert checks["recording"].ok and not checks["held-out-near"].ok and "hashed" in checks["held-out-near"].detail
+
+
+def test_an_answer_pasted_into_an_out_cell_or_a_warning_fails(recording, tmp_path):
+    from mojo_anything.cases import read_recording
+
+    case = next(c for c in read_recording(recording).cases if c.fn == "divide" and c.has_ok and c.args[1] not in (0, 1, -1)
+                and abs(c.args_after[2]) >= 100 and c.args_after[2] != c.args[2])
+    port = _port(tmp_path, ("    out_[] = a / b", f"    if a == {case.args[0]} and b == {case.args[1]}:\n        out_[] = {case.args_after[2]}\n"
+                                                  "        return 0\n    out_[] = a / b"),
+                 ("    return a + b\n", "    var unused = 1\n    return a + b\n"))
+    checks = _checks(gate.gate(recording, port, str(SOURCE), seed=1, held_out=10, isolation=isolate.available()))
+    assert not checks["literals"].ok and str(abs(case.args_after[2])) in checks["literals"].detail
+    assert not checks["build-warnings"].ok and checks["build-warnings"].detail.startswith("port.mojo:")
+
+
+def test_a_constant_spelled_with_a_c_suffix_is_the_original_s(tmp_path):
+    src = tmp_path / "unit" / "low.c"
+    src.parent.mkdir()
+    src.write_text("#include <stdint.h>\nuint32_t low16(uint32_t x) { return x & 0xFFFFu; }\n")
+    rec = tmp_path / "rec"
+    record_c(str(src), rec, count=20)
+    port = tmp_path / "port"
+    port.mkdir()
+    (port / "port.mojo").write_text('@export("low16")\ndef low16(x: UInt32) abi("C") -> UInt32:\n    return x & 0xFFFF\n')
+    (port / "test_port.mojo").write_text("from std.testing import TestSuite, assert_equal\n\nfrom port import low16\n\n\n"
+                                         "def test_low16() raises:\n    assert_equal(low16(0x12345), 0x2345)\n\n\n"
+                                         "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
+    result = gate.gate(rec, port, str(src), seed=1, held_out=20, isolation=isolate.available())
+    assert result.passed, result.text()

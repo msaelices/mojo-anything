@@ -248,21 +248,29 @@ IMPORT = re.compile(r"\b(?:from|import)\s+([.\w]+)")
 IMPORT_STATEMENT = re.compile(r"^[ \t]*(?:from|import)\b(?:[^\n(]*\([^)]*\)|(?:[^\n]*\\\n)*[^\n]*)", re.M)
 
 
-def pasted_literals(port_dir: Path, cases: list[Case], original_text: str) -> tuple[list[str], int]:
+def pasted_literals(port_dir: Path, cases: list[Case], original_text: str, *, after: bool = False,
+                    spelled: set | frozenset = frozenset()) -> tuple[list[str], int]:
     """Literals in the port's own Mojo code equal to a recorded result (a return value or a line
     of output; numbers by magnitude) that the original's source never spells; and how many
     escapes were used. A line may opt out with `# gate: literal: <reason>`, which is counted.
     Test files are not read, so the port's code may not import one. A heuristic: the held-out
-    checks are what catches a port built on recorded answers."""
+    checks are what catches a port built on recorded answers. `after`: arguments a call changed
+    count as results too (a C unit's out-cells and buffers); `spelled`: numbers the original spells
+    that its text, read as Mojo, does not show (a C constant's suffix: `0xFFFFu`)."""
     recorded: set = set()
     for case in cases:
         if case.has_ok:
             _recorded_values(case.ok, recorded)
+        if after and case.has_ok:
+            for before, now in zip(case.args, case.args_after):
+                if now != before:
+                    _recorded_values(now, recorded)
         for line in case.stdout.splitlines():
             _recorded_values(line, recorded)
     strings = {v for v in recorded if isinstance(v, str)}
     numbers = {v for v in recorded if not isinstance(v, str)}
     original_numbers = {v for _, _, v in numeric_literals(original_text)} | {abs(v) for v in map(_number, re.findall(r"\d[\d_.eE+-]*", original_text)) if v is not None}
+    original_numbers |= set(spelled)
     found, escapes = [], 0
     for path in own_mojo_files(port_dir):
         text = _read(path)
@@ -566,7 +574,7 @@ def nudge(value: Any, rng: random.Random) -> tuple[bool, Any]:
     return False, value
 
 
-def near_calls(cases: list[Case], seed: int) -> list[tuple]:
+def near_calls(cases: list[Case], seed: int, nudger=None) -> list[tuple]:
     """Each recorded call with one argument changed (fn, encoded args, encoded kwargs, and the
     encoded state of the instance for a method, else None), new calls only. A method's state
     stays the recorded one: a state the original reached, never an invented one."""
@@ -579,7 +587,7 @@ def near_calls(cases: list[Case], seed: int) -> list[tuple]:
         for kind, key in slots:
             args, kwargs = copy_value(case.args), copy_value(case.kwargs)
             target = args if kind == "a" else kwargs
-            changed, target[key] = nudge(target[key], rng)
+            changed, target[key] = (nudger or nudge)(target[key], rng)
             if not changed:
                 continue
             probe = Case(case.fn, args, kwargs, [], {}, self_=case.self_, self_after=case.self_after if case.self_ is not None else None)
@@ -1004,7 +1012,12 @@ def gate(
 
     # held-out-near: recorded calls with one argument changed.
     def near():
-        calls = near_calls(rec.cases, seed)
+        if c_unit:
+            from mojo_anything import c_fuzz
+
+            calls = near_calls(rec.cases, seed, c_fuzz.nudge)
+        else:
+            calls = near_calls(rec.cases, seed)
         if not calls:
             return Check("held-out-near", False, "no recorded call has an argument that can be changed",
                          "record calls with arguments (record --inputs) so held-out inputs can be made from them")
@@ -1036,14 +1049,15 @@ def gate(
     def fmt():
         changed = unformatted(port_dir, mojo)
         if changed:
-            return Check("format", False, f"mojo format changes {', '.join(changed)}", f"run `mojo format` on them, then `bridge build {port_dir}`")
+            return Check("format", False, f"mojo format changes {', '.join(changed)}", f"run `mojo format` on them" + ("" if c_unit else f", then `bridge build {port_dir}`"))
         return Check("format", True)
     _add(result, _checked(result, "format", "check that mojo is on the PATH", fmt))
 
     # build-warnings: from a fresh build, not from build.json.
     def warnings_check():
-        if c_unit:  # diff built it: its warnings, from that fresh build
-            return Check("build-warnings", not verdict.build_warnings, "; ".join(w.splitlines()[0] for w in verdict.build_warnings[:5]),
+        if c_unit:  # diff built it: its warnings, from that fresh build, named relative to the port folder
+            shown = [w.splitlines()[0].replace(str(port_dir.resolve()) + os.sep, "") for w in verdict.build_warnings[:5]]
+            return Check("build-warnings", not verdict.build_warnings, "; ".join(shown),
                          "fix each warning in port.mojo")
         build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))
         warnings = [w for w in build_info.get("warnings", []) if not w.startswith("the port reaches Python or native code directly")]
@@ -1056,7 +1070,7 @@ def gate(
         got = run_tests(port_dir, mojo)
         detail = f"{got['passed']}/{got['tests']} passed in {got['files']} files, {got['assertions']} assertions"
         if got["files"] == 0 or got["tests"] == 0:
-            return Check("tests", False, "no tests", f"write the port's tests in {port_dir}/test_*.mojo (a TestSuite), then bridge build"), got
+            return Check("tests", False, "no tests", f"write the port's tests in {port_dir}/test_*.mojo (a TestSuite)" + ("" if c_unit else ", then bridge build")), got
         if got["failures"]:
             return Check("tests", False, f"{detail}: " + "; ".join(got["failures"][:3]), "fix the port or the failing tests"), got
         return Check("tests", True, detail), got
@@ -1146,8 +1160,8 @@ def gate(
 
 def _gate_c_rest(result: Result, rec, verdict, port_dir: Path, recording_dir: Path, target: str, entries: list, counts: dict | None,
                  baseline: dict, pins: dict, update_baseline: bool) -> Result:
-    """The checks on a C unit's port folder (#19). python-calls and self-contained-run do not
-    apply: a C port calls native code through `external_call` as a matter of course, and it ships
+    """The checks on a C unit's port folder (#19). python-calls, class-fields and
+    self-contained-run do not apply: a C port has no classes, calls native code through `external_call` as a matter of course, and it ships
     as the library port.mojo builds, which diff ran with nothing of mojo-anything in it."""
     from mojo_anything import c_port
 
@@ -1160,7 +1174,8 @@ def _gate_c_rest(result: Result, rec, verdict, port_dir: Path, recording_dir: Pa
     result.checks.append(Check("port-files", not stray, "; ".join(stray), "keep only the port's Mojo code in its folder"))
     sources = [source] + [source.parent / k for k in rec.fingerprint.get("files", {})]
     original_text = "\n".join(_read(p) for p in dict.fromkeys(sources) if p.is_file())
-    literals, escaped = pasted_literals(port_dir, rec.cases, original_text)  # selftest finds the Python unit's line: this one differs
+    # selftest finds the Python unit's line by its text: this one differs. Out-cells and buffers are results.
+    literals, escaped = pasted_literals(port_dir, rec.cases, original_text, after=True, spelled=c_port.c_numbers(original_text))
     if escaped:
         result.loosened.append(f"{escaped} literal{'s' if escaped != 1 else ''} let through by `# gate: literal`")
     result.checks.append(Check("literals", not literals, "; ".join(literals[:5]),
