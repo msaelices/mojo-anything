@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 import tempfile
+import warnings
 from pathlib import Path
 
 from mojo_anything import c_port, c_unit
@@ -25,7 +27,23 @@ from mojo_anything.diff import KNOWN_DIFFS_FILE, DiffFailed, _accepted_by, compa
 from mojo_anything.verify import Verified
 
 MAX_BYTES = 300  # a drawn string or buffer: past the 16-, 32- and 64-byte steps of a vectorized loop
-FLOAT_EDGES = (0.0, -0.0, 1.0, -1.0, 0.5, 2.0, 0.1, 1.5, math.inf, -math.inf, math.nan)
+FLOAT_EDGES = (0.0, -0.0, 1.0, -1.0, 0.5, 2.0, 3.0, 0.1, 1.5, 1e-300, 1e300, 3e38, 1e-38, math.inf, -math.inf, math.nan)
+
+
+def _float_edges(bits: int) -> list[float]:
+    """The edges a float of `bits` holds exactly: rounded to 32 bits (1e300 to inf) for a `float`."""
+    if bits == 64:
+        return list(FLOAT_EDGES)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return list(dict.fromkeys(_f32(v) for v in FLOAT_EDGES))
+
+
+def _f32(value: float) -> float:
+    try:
+        return struct.unpack("f", struct.pack("f", value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
 
 
 def _scalar(type_name: str):
@@ -37,7 +55,7 @@ def _scalar(type_name: str):
     if kind == "int":
         lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
         return st.one_of(st.sampled_from(_ints(type_name, None)), st.integers(-1000, 1000).filter(lambda v: lo <= v <= hi), st.integers(lo, hi))
-    return st.one_of(st.sampled_from(FLOAT_EDGES), st.floats(width=bits))
+    return st.one_of(st.sampled_from(_float_edges(bits)), st.floats(width=bits))
 
 
 def _sized(item):

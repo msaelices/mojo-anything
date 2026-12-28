@@ -666,4 +666,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
-    sys.exit(main())
+    # The module's own main: c_fuzz raises mojo_anything.fuzz.FuzzFailed, not __main__'s.
+    from mojo_anything.fuzz import main as _main
+
+    sys.exit(_main())

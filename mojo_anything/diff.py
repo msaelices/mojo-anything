@@ -702,4 +702,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
-    sys.exit(main())
+    # The module's own main: c_port raises mojo_anything.diff.DiffFailed, not __main__'s.
+    from mojo_anything.diff import main as _main
+
+    sys.exit(_main())

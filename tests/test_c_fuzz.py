@@ -123,3 +123,35 @@ def test_output_that_is_not_utf8_is_shown_and_not_appended(tmp_path):
     assert not result.found[0].appended
     assert result.found[0].not_appended == "the original printed bytes that are not UTF-8, which a recording cannot hold"
     assert "not appended: the original printed bytes" in result.text()
+
+
+def test_a_float_parameter_is_drawn_at_edges_it_holds(tmp_path):
+    src = tmp_path / "unit" / "fl.c"
+    src.parent.mkdir()
+    src.write_text("float fneg(float x) { return -x; }\n")
+    rec = tmp_path / "rec"
+    record_c(str(src), rec, count=10)
+    port = tmp_path / "port"
+    port.mkdir()
+    (port / "port.mojo").write_text('@export("fneg")\ndef fneg(x: Float32) abi("C") -> Float32:\n    return -x\n')
+    import math
+    import struct
+
+    from mojo_anything import c_fuzz
+
+    edges = c_fuzz._float_edges(32)
+    assert all(math.isnan(v) or struct.unpack("f", struct.pack("f", v))[0] == v for v in edges) and 0.1 not in edges
+    result = fuzz.fuzz(rec, port, str(src), seed=1, examples=200, isolation=isolate.available())
+    assert result.passed and result.compared["fneg"] > 0, result.text()
+
+
+def test_the_cli_names_a_c_unit_s_refusal_not_a_bug(recording, tmp_path):
+    import subprocess
+    import sys
+
+    port = _port(tmp_path)
+    (port / "x.so").write_bytes(b"")
+    for tool in ("diff", "fuzz"):
+        run = subprocess.run([sys.executable, "-m", f"mojo_anything.{tool}", str(recording), str(port), "--target", str(SOURCE)],
+                             capture_output=True, text=True)
+        assert run.returncode == 2 and "holds x.so" in run.stderr and "a bug in mojo-anything" not in run.stderr, run.stderr
