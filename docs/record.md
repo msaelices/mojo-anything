@@ -221,7 +221,7 @@ the arguments after it; a signal is `crash` (`SIGSEGV`), a call that ends the pr
 `crash: "exit N"`, one that does not finish is `timeout` (what it printed is not kept: it depends
 on how far it got). A process the call forks does not report. Every call runs twice, in two
 worker processes: a function whose two runs differ in any way, a timeout in one included, is left
-out (the clock, `rand`). A call that prints (or returns as a string) bytes that are not UTF-8 is
+out (the clock, `rand`). A call that prints bytes that are not UTF-8 is
 left out with a warning, since a recording is text; a function every call of which does so is
 left out, and an `--inputs` call that does fails the recording. More than a fifth of a function's calls crashing is warned about: undefined behaviour, which
 `diff` counts apart. `--inputs` takes `{"fn": name, "args": [...]}` lines, values encoded as in

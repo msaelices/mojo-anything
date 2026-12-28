@@ -193,7 +193,7 @@ class CLibrary:
         self.close()
 
 
-NOT_TEXT = "printed or returned bytes that are not UTF-8, which a recording (text) cannot hold"
+NOT_TEXT = "printed bytes that are not UTF-8, which a recording (text) cannot hold"  # a `char *` result is bytes: only output can be
 
 
 def case_of(fn: str, args: list, out: dict, src: str) -> Case | None:
@@ -273,7 +273,7 @@ def record_c(target: str, out: Path, *, functions: list[str] | None = None, inpu
             again = [second.call(fn, args, timeout) for fn, args, _ in reversed(calls)][::-1]
     cases: list[Case] = []
     invalid = Counter()
-    not_text = Counter()  # calls whose output or result holds bytes that are not UTF-8
+    not_text = Counter()  # calls whose output holds bytes that are not UTF-8
     unstable: dict[str, str] = {}
     for (fn, args, src, a), b in zip(answers, again):
         if a != b:

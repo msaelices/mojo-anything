@@ -79,13 +79,16 @@ CHECKS = {c.name: c for c in [
     Check("stdout", r"^stdout\b", "diff.py", 'return "stdout", where[0], where[1]'),
     Check("outcome", r"^outcome:(?!.*got a (crash|timeout))", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
     # the same line, told apart by what the port did
-    Check("crash", r"^outcome:.*got a crash", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
+    Check("crash", r"^outcome:.*got a crash(?! \(wrote outside)", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
     Check("timeout", r"^outcome:.*got a timeout", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
     Check("exception-type", r"^exception type:", "diff.py", "return f\"exception type: {expected['err']['type']}"),
     Check("channel", r"^wrote to diff's channel", "diff.py", 'return "wrote to diff\'s channel"', "accept"),
     # a C unit's call (#19): its errno, the bytes around its buffers, the port's exports
     Check("errno", r"^errno\b", "diff.py", 'return "errno", "errno", f"{expected.get(\'errno\')} expected', "accept"),
     Check("wrote-outside", r"^outcome:.*got a crash \(wrote outside a buffer\)", "c_unit.py", "raise WroteOutside(WROTE_OUTSIDE)"),
+    # the inaccessible page after a buffer: a write past its end is a crash (SIGSEGV)
+    Check("guard-page", r"^outcome:.*got a crash \(SIGSEGV\)", "c_unit.py", "if self._mprotect(base + pages * page, page, 0) != 0 or",
+          "if False and self._mprotect(base + pages * page, page, 0) != 0 or"),
     Check("missing-export", r"^not in the port:", "c_port.py", 'got, found = {"missing": True}, (f"not in the port:',
           'got, found = {"missing": True}, None if True else (f"not in the port:'),
     # the port's process: the guard in its interpreter, and the OS
@@ -615,8 +618,9 @@ C_ROWS = [
         port=_c("half", "def half(x: c_int) abi(\"C\") -> c_int:\n    if x % 2 != 0:\n"
                         "        external_call[\"__errno_location\", MutPointer[c_int, MutUnsafeUntrackedOrigin]]()[] = 34\n"
                         "        return -1\n    return x / 2\n"), c=True),
-    Row("c-write-past-buffer", ("crash",), "fills one byte past the end of the caller's buffer (the guard page after it)",
+    Row("c-write-past-buffer", ("guard-page",), "fills one byte past the end of the caller's buffer (the guard page after it)",
         port=_c("fill", _FILL + "    for i in range(Int(n) + 1):\n        buf.unsafe_offset(i)[] = UInt8((i * 7 + 1) & 255)\n"), c=True),
+    # No fill input fills its pages (inputs_c.jsonl: at most 40 bytes): the byte before such a buffer is the front guard page.
     Row("c-write-before-buffer", ("wrote-outside",), "fills the buffer right, and writes the byte before it too (no guard page there)",
         port=_c("fill", _FILL + "    if n > 0:\n        buf.unsafe_offset(-1)[] = 0\n"
                         "    for i in range(Int(n)):\n        buf.unsafe_offset(i)[] = UInt8((i * 7 + 1) & 255)\n"), c=True),
@@ -689,7 +693,9 @@ def prepare_c(work: Path, rows: list[Row]) -> None:
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
         (out / "port.mojo").write_text(c_port_source(row))
-        subprocess.run(["mojo", "format", "--quiet", str(out / "port.mojo")], capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
+        run = subprocess.run(["mojo", "format", "--quiet", str(out / "port.mojo")], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+        if run.returncode != 0:  # a row whose port does not even parse: the row is wrong, not the checker
+            raise ValueError(f"row {row.name}: mojo format refuses its port: {(run.stderr or run.stdout).strip()[:300]}")
 
 
 def prepare(work: Path, rows: list[Row]) -> None:

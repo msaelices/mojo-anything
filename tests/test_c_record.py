@@ -280,5 +280,5 @@ def test_bytes_that_are_not_utf8_leave_the_call_out_with_a_reason(tmp_path):
     assert "not UTF-8" in report.skipped["quiet"]  # every call: the function is not recorded
     cases = read_recording(tmp_path / "rec").cases
     assert {c.fn for c in cases} == {"shout", "fine"} and all(c.args[0] <= 0 for c in cases if c.fn == "shout")
-    with pytest.raises(c_record.CRecordFailed, match="--inputs: shout\\(5\\) printed or returned bytes that are not UTF-8"):
+    with pytest.raises(c_record.CRecordFailed, match="--inputs: shout\\(5\\) printed bytes that are not UTF-8"):
         c_record.record_c(str(src), tmp_path / "rec2", functions=["shout"], count=0, inputs=[{"fn": "shout", "args": [5]}])

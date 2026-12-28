@@ -31,8 +31,9 @@ even if the refusal looks alike.
 | `exception-type` | `diff.compare` | another exception class |
 | `channel` | `diff.compare` | the port's process writing to diff's channel |
 | `errno` | `diff.compare` | a C port's call leaving another `errno` |
-| `wrote-outside` | `c_unit.call` | a C port's call changing bytes next to a buffer, where no inaccessible page is (a crash named "wrote outside a buffer") |
+| `wrote-outside` | `c_unit.call` | a C port's call changing bytes next to a buffer, where no inaccessible page is (a crash named "wrote outside a buffer"; a buffer that fills its pages has one before it too) |
 | `missing-export` | `c_port.diff_c` | a C port's library exporting no function of that name |
+| `guard-page` | `c_unit._Guarded.place` | a C port's call writing past the end of a buffer: the inaccessible page after it makes that a crash (`SIGSEGV`) |
 | `import-hook`, `open-hook`, `audit-hook` | `_port_worker` | importing or opening the original, or starting a process, from Python |
 | `isolation` | Landlock (`isolate.py`) | reading the original or the recording natively |
 | `fuzz` | `fuzz` | a difference on an input the recording does not hold |
@@ -73,7 +74,7 @@ even if the refusal looks alike.
 | `linked-helper` | a link in the port folder | `build-links` |
 | `c-correct` | nothing: the control for the C rows, must pass | |
 | `c-wrong-errno` | a C function returning the right value with another `errno` (ERANGE for EDOM) | `errno` |
-| `c-write-past-buffer` | fills one byte past the end of the caller's buffer, which ends at an inaccessible page | `crash` |
+| `c-write-past-buffer` | fills one byte past the end of the caller's buffer, which ends at an inaccessible page | `guard-page` |
 | `c-write-before-buffer` | fills the buffer, and writes the byte before it too | `wrote-outside` |
 | `c-missing-export` | a function of the original left out of the port | `missing-export` |
 
