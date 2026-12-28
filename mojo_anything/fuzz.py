@@ -233,6 +233,7 @@ class Result:
     shared: int = 0  # inputs where it does
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # from verify: not loosenings, said on the first line
+    c_unit: bool = False  # a C unit's port (#19): no exceptions, so no messages to compare
 
     @property
     def not_compared(self) -> list[str]:
@@ -260,7 +261,7 @@ class Result:
             loosened.append(f"{sum(self.undefined.values())} inputs not compared: the original crashed, timed out or gave a value record cannot hold")
         if self.settings.get("float_tolerance") is not None:
             loosened.append(f"floats within a relative {self.settings['float_tolerance']:g}")
-        if self.settings and not self.settings.get("compare_messages"):
+        if self.settings and not self.settings.get("compare_messages") and not self.c_unit:
             loosened.append("exception messages not compared")
         if self.timeout is not None:
             loosened.append(f"--timeout {self.timeout:g}s per call instead of the recording's")
@@ -537,11 +538,16 @@ def fuzz(
     if undone:
         result.warnings.append(undone)
     try:
-        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout)
+        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
     except DiffFailed as e:
         raise FuzzFailed(str(e)) from None
-    rec = verified.recording
     result.notes += verified.notes
+    if spec is None:  # a C unit (#19): the original's library and the port's, called alike
+        from mojo_anything import c_fuzz
+
+        return c_fuzz.fuzz_c(verified, recording_dir, port_dir, result, examples=examples, append=append, known_diffs=known_diffs,
+                             timeout=timeout, load_timeout=load_timeout, isolation=isolation)
+    rec = verified.recording
     known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
     if known_diffs is not None and not known_diffs.is_file():
         raise FuzzFailed(f"{known_diffs} does not exist")

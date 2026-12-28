@@ -102,6 +102,24 @@ The append keeps `cases.jsonl.bak` and `recording.json.bak` while it replaces th
 interrupted, fuzz restores them; if killed, the next fuzz run finishes or undoes the append first
 (and says so).
 
+## C units (#19)
+
+```sh
+pixi run python -m mojo_anything.fuzz REC_DIR PORT_DIR --target path/to/unit.c
+```
+
+For a C unit's recording, the port folder is as for [diff](diff.md#c-units-19): `port.mojo`,
+built every run and run isolated in the C worker. The original is compiled again as record
+compiles it, in a scratch folder the port cannot read, and called in its own worker. Each recorded
+function the port exports gets arguments drawn from its C types: an integer anywhere in its
+type's range or at its edges, a float of its width (NaN and infinities too), a `const char *` as
+bytes without NUL, a buffer as up to 64 bytes (a bytearray when not `const`), an out-cell's value,
+a struct's fields. Each input is compared as diff compares a case (value, `errno`, stdout, buffers
+and out-cells after the call); inputs the original crashes or times out on are not compared
+(undefined behaviour). A difference is shrunk, confirmed in two fresh workers of the original,
+and `--append` adds it as a `"src": "fuzz"` case. A function the port does not export is listed
+as missing, and fails the run.
+
 ## Limits
 
 - One process runs the original for all inputs; functions `record` found to depend on state

@@ -102,7 +102,7 @@ def test_a_port_without_port_mojo_or_that_does_not_build_is_refused(recording, t
 
 
 def test_fuzz_bench_and_gate_refuse_a_c_unit_for_now(recording):
-    with pytest.raises(diff.DiffFailed, match="only diff checks a C unit's port for now"):
+    with pytest.raises(diff.DiffFailed, match="bench and gate on one are the next steps of #19"):
         diff.preflight(recording, PORT, str(SOURCE), isolation=isolate.available(), load_timeout=60)
 
 
