@@ -99,6 +99,12 @@ It writes `port.mojo` (one stub per function and a struct stub per class, typed 
 yours to edit, never overwritten), the bindings and a Python shim (generated: never edit them). It
 runs analyze itself and refuses what analyze refuses.
 
+For a C unit (`bridge new path/to/unit.c`), `port.mojo` is all it writes: one
+`@export("name") def name(...) abi("C")` stub per function, typed from the C declarations. When
+the port is done, `$MA bridge build ports/<unit> --target path/to/unit.c --into build/<unit>`
+makes the library and the header a C program links in place of the original
+([docs/bridge.md](../../docs/bridge.md#c-units-18)).
+
 ## 3. record: what the original does
 
 ```sh
