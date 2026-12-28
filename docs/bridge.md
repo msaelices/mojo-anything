@@ -388,7 +388,8 @@ by `--fn`), and so is `main`: a library exports none.
 | a struct by value | a `TrivialRegisterPassable` struct of the same name and fields, in C's order: one per struct, whatever its spellings (`struct point` and `point_t` are one struct) |
 
 A function, struct, field or parameter named like a Mojo keyword (`out`, `ref`, `match`, `class`),
-or like a name `port.mojo` already uses (`abort`, a function's name for a struct), gets a trailing
+or like a name `port.mojo` already uses (`abort`, a function's name for a struct, a type the
+signature spells for a parameter: `struct box box`), gets a trailing
 `_` in Mojo. That name is not part of the C ABI: the symbol is `@export`'s, a field's place its
 order. A stub aborts with `NotImplementedError: <name> is not ported yet`, which gate refuses to
 call done.

@@ -19,4 +19,10 @@ int match(tok t, int class) { return t.class + class + t.in + t.in_; }
 
 B rewrap(A a) { return a; }
 
+/* A parameter named like a type the signature spells, or like the stubs' `abort`. */
+struct point scale(struct point point, int32_t k, int abort) {
+    struct point r = { point.x * k, point.y * k + abort };
+    return r;
+}
+
 int main(void) { return 0; }

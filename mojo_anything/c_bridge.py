@@ -135,8 +135,12 @@ def mojo_result(r: dict, structs: Structs) -> str | None:
     raise CBridgeFailed(f"no Mojo type for a result of kind {kind}")
 
 
+# The types a stub's signature may spell: a parameter so named would hide one from the rest of it.
+SIGNATURE_TYPES = {"Optional", "ImmPointer", "MutPointer", "c_char", "UInt8"} | set(MOJO_SCALARS.values())
+
+
 def stub(fn: c_unit.Function, structs: Structs, name: str) -> str:
-    seen: set[str] = set()
+    seen: set[str] = TAKEN | FFI_NAMES | SIGNATURE_TYPES | set(structs.mojo.values())
     params = []
     for p in fn.params:
         arg = _mojo_name(p["name"], seen)

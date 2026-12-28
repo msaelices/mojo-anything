@@ -136,7 +136,7 @@ NAMES = FIXTURES / "c" / "exports" / "names.c"
 
 def test_one_struct_under_several_spellings_is_one_struct_and_mojo_keywords_are_renamed(tmp_path):
     result = c_bridge.new(str(NAMES), tmp_path / "port")
-    assert result["functions"] == ["norm1", "shift", "match", "rewrap"]
+    assert result["functions"] == ["norm1", "shift", "match", "rewrap", "scale"]
     assert result["skipped"]["main"] == "the program's entry point: a library exports no main"
     text = (tmp_path / "port" / "port.mojo").read_text()
     assert text.count("struct point(TrivialRegisterPassable)") == 1 and "struct point_t(" not in text and "struct B(" not in text
@@ -144,6 +144,7 @@ def test_one_struct_under_several_spellings_is_one_struct_and_mojo_keywords_are_
     assert '@export("match")\ndef match_(t: tok, class_: c_int)' in text  # exported under the C name
     assert "    var class_: c_int\n    var in_: c_int\n    var in__: c_int\n" in text  # `in_` taken by the renamed `in`
     assert "def rewrap(a: A) abi(\"C\") -> A:" in text
+    assert "def scale(point_: point, k: Int32, abort_: c_int) abi(\"C\") -> point:" in text
     info = c_bridge.build(tmp_path / "port", str(NAMES), tmp_path / "out")  # the stubs compile
     assert info["not_ported"] == [] and "main" not in info["functions"]
     header = (tmp_path / "out" / "names.h").read_text()
