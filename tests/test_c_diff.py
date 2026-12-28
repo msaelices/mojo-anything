@@ -101,9 +101,13 @@ def test_a_port_without_port_mojo_or_that_does_not_build_is_refused(recording, t
         diff.diff(recording, broken, str(SOURCE), isolation=isolate.available())
 
 
-def test_fuzz_bench_and_gate_refuse_a_c_unit_for_now(recording):
-    with pytest.raises(diff.DiffFailed, match="bench and gate on one are the next steps of #19"):
-        diff.preflight(recording, PORT, str(SOURCE), isolation=isolate.available(), load_timeout=60)
+def test_bench_and_gate_refuse_a_c_unit_for_now(recording):
+    from mojo_anything import bench, gate
+
+    with pytest.raises(Exception, match="bench and gate on one are the next steps of #19"):
+        bench.bench(recording, PORT, str(SOURCE), isolation=isolate.available())
+    with pytest.raises(Exception, match="bench and gate on one are the next steps of #19"):
+        gate.gate(recording, PORT, str(SOURCE), isolation=isolate.available())
 
 
 def test_a_write_just_before_a_buffer_is_caught(recording, tmp_path):

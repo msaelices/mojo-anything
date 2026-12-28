@@ -14,16 +14,18 @@ recording as a `"src": "fuzz"` case.
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 from pathlib import Path
 
 from mojo_anything import c_port, c_unit
-from mojo_anything.c_record import CLibrary, CRecordFailed, case_of
+from mojo_anything.c_record import BUFFERS, STRINGS, CLibrary, CRecordFailed, _ints, case_of
 from mojo_anything.cases import Case, _call_key, append_fuzz_cases, decode_value, encode_value, finish_interrupted_append
 from mojo_anything.diff import KNOWN_DIFFS_FILE, DiffFailed, _accepted_by, compare, read_known_diffs
 from mojo_anything.verify import Verified
 
-MAX_BYTES = 64  # a drawn string or buffer
+MAX_BYTES = 300  # a drawn string or buffer: past the 16-, 32- and 64-byte steps of a vectorized loop
+FLOAT_EDGES = (0.0, -0.0, 1.0, -1.0, 0.5, 2.0, 0.1, 1.5, math.inf, -math.inf, math.nan)
 
 
 def _scalar(type_name: str):
@@ -34,9 +36,15 @@ def _scalar(type_name: str):
         return st.booleans()
     if kind == "int":
         lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
-        edges = sorted(v for v in {lo, hi, lo + 1, hi - 1, 0, 1, -1, 2, 255, 256, 65535, 65536} if lo <= v <= hi)
-        return st.one_of(st.sampled_from(edges), st.integers(-1000, 1000).filter(lambda v: lo <= v <= hi), st.integers(lo, hi))
-    return st.floats(width=bits)
+        return st.one_of(st.sampled_from(_ints(type_name, None)), st.integers(-1000, 1000).filter(lambda v: lo <= v <= hi), st.integers(lo, hi))
+    return st.one_of(st.sampled_from(FLOAT_EDGES), st.floats(width=bits))
+
+
+def _sized(item):
+    """Up to MAX_BYTES items, the length drawn first: lengths past a few dozen come up too."""
+    from hypothesis import strategies as st
+
+    return st.integers(0, MAX_BYTES).flatmap(lambda n: st.lists(item, min_size=n, max_size=n))
 
 
 def strategy(p: dict):
@@ -47,9 +55,9 @@ def strategy(p: dict):
     if kind in ("scalar", "out"):
         return _scalar(p["type"])
     if kind == "string":
-        return st.lists(st.integers(1, 255), max_size=MAX_BYTES).map(bytes)
+        return st.one_of(st.sampled_from(STRINGS), _sized(st.integers(1, 255)).map(bytes))
     if kind == "buffer":
-        return st.binary(max_size=MAX_BYTES).map(bytes if p["const"] else bytearray)
+        return st.one_of(st.sampled_from(BUFFERS), _sized(st.integers(0, 255)).map(bytes)).map(bytes if p["const"] else bytearray)
     if kind == "struct":
         names = [f for f, _ in p["fields"]]
         return st.tuples(*(_scalar(t) for _, t in p["fields"])).map(lambda values: dict(zip(names, values)))
@@ -150,7 +158,7 @@ def fuzz_c(verified: Verified, recording_dir: Path, port_dir: Path, result, *, e
         result.warnings += [f"mojo build: {w}" for w in warnings]
         description = {**rec.unit, "allow_missing": True}
         if isolation:  # the original's build in the scratch folder is denied too
-            description["isolate"] = {"denied": [*c_port.denied_paths(source, rec.fingerprint, recording_dir, port_dir), str(scratch / "original")],
+            description["isolate"] = {"denied": [*c_port.denied_paths(source, rec.fingerprint, recording_dir, port_dir, scratch), str(scratch / "original")],
                                       "writable": [str(scratch / "port")]}
         try:
             with CLibrary(original_lib, rec.unit, load_timeout) as original, CLibrary(port_lib, description, load_timeout, what="the port") as port:
@@ -187,6 +195,11 @@ def fuzz_c(verified: Verified, recording_dir: Path, port_dir: Path, result, *, e
         cases = []
         for f in result.found:
             case = case_of(f.fn, [decode_value(a) for a in f.args], f.expected, "fuzz")
+            try:
+                f.expected.get("stdout", "").encode("utf-8")
+            except UnicodeEncodeError:  # bytes that are not UTF-8: a recording holds text
+                f.not_appended = "the original printed bytes that are not UTF-8, which a recording cannot hold"
+                continue
             if case is not None and _call_key(case) not in recorded:
                 cases.append(case)
                 recorded.add(_call_key(case))

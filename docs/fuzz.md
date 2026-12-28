@@ -113,12 +113,17 @@ built every run and run isolated in the C worker. The original is compiled again
 compiles it, in a scratch folder the port cannot read, and called in its own worker. Each recorded
 function the port exports gets arguments drawn from its C types: an integer anywhere in its
 type's range or at its edges, a float of its width (NaN and infinities too), a `const char *` as
-bytes without NUL, a buffer as up to 64 bytes (a bytearray when not `const`), an out-cell's value,
-a struct's fields. Each input is compared as diff compares a case (value, `errno`, stdout, buffers
+bytes without NUL, a buffer as up to 300 bytes (a bytearray when not `const`), an out-cell's value,
+a struct's fields; integers, floats, strings and buffers come at record's edge values too
+(`-0.0`, NaN, the type's limits, `bytes(range(256))`). Each input is compared as diff compares a case (value, `errno`, stdout, buffers
 and out-cells after the call); inputs the original crashes or times out on are not compared
 (undefined behaviour). A difference is shrunk, confirmed in two fresh workers of the original,
-and `--append` adds it as a `"src": "fuzz"` case. A function the port does not export is listed
-as missing, and fails the run.
+and `--append` adds it as a `"src": "fuzz"` case (not one whose output is not UTF-8: a recording
+holds text; it is printed). A function the port does not export is listed as missing, and fails
+the run. The port cannot read the original's build here, nor those other runs left in the
+temporary folder (`mojo-anything-c*`). Every NaN reaches the C code as the positive quiet NaN:
+the case format does not keep a NaN's sign or payload, so a port that differs only there is not
+found.
 
 ## Limits
 

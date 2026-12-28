@@ -38,7 +38,12 @@ class CRecordFailed(Exception):
 # ---------------------------------------------------------------------------------------------
 
 
-def _ints(type_name: str, rng: random.Random) -> list[int]:
+# Edge values of a `const char *` and of a byte buffer (fuzz draws them too).
+STRINGS = (b"", b"a", b"hello", b"Hello, World!", b" ", b"\t\n", b"0", b"-1", b"\x7f", b"\xff\xfe", b"aeiou" * 10)
+BUFFERS = (b"", b"\x00", b"a", b"\xff" * 4, bytes(range(256)), b"Wikipedia", b"\x00" * 16)
+
+
+def _ints(type_name: str, rng: random.Random | None) -> list[int]:
     _, _, bits, signed = c_unit.SCALARS[type_name]
     lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if signed else (0, (1 << bits) - 1)
     edges = {lo, hi, lo + 1, hi - 1, 0, 1, 2, 7, 10, 100, 255, 256, 65535, 65536}
@@ -53,13 +58,13 @@ def _value(p: dict, rng: random.Random, edge: int | None):
     if kind in ("scalar", "out"):
         return _scalar(p["type"], rng, edge)
     if kind == "string":
-        pool = [b"", b"a", b"hello", b"Hello, World!", b" ", b"\t\n", b"0", b"-1", b"\x7f", b"\xff\xfe", b"aeiou" * 10]
+        pool = STRINGS
         if edge is not None and edge < len(pool):
             return pool[edge]
         n = rng.choice([0, 1, 2, 3, 5, 8, 16, 33, 64])
         return bytes(rng.choice(range(1, 256)) if rng.random() < 0.2 else rng.choice(range(32, 127)) for _ in range(n))
     if kind == "buffer":
-        pool = [b"", b"\x00", b"a", b"\xff" * 4, bytes(range(256)), b"Wikipedia", b"\x00" * 16]
+        pool = BUFFERS
         data = pool[edge] if edge is not None and edge < len(pool) else bytes(rng.randrange(256) for _ in range(rng.choice([0, 1, 2, 3, 7, 8, 15, 16, 31, 64, 100])))
         return bytes(data) if p["const"] else bytearray(data)
     if kind == "struct":

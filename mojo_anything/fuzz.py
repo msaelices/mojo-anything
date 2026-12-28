@@ -4,7 +4,7 @@ not cover.
     python -m mojo_anything.fuzz <recording dir> <port dir> --target <unit.py> [--seed N] [--examples N] [--append] [--json]
 
 Runs the same checks as `diff` first (the recording verifies, the port folder is what bridge
-built). Then, for each recorded function the port has, Hypothesis draws arguments the original's
+built; a C unit's is `c_fuzz`, docs/fuzz.md). Then, for each recorded function the port has, Hypothesis draws arguments the original's
 signature allows (from its type hints, or what `record` infers without them), calls the original
 and the port on each, and compares them exactly as `diff` does. A difference is shrunk to a
 minimal input, run on the original again in a fresh process to confirm it, and printed as a line
@@ -639,8 +639,8 @@ def fuzz(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=command("fuzz"), description=__doc__.split("\n\n")[0])
     parser.add_argument("recording", type=Path, help="the recording's folder")
-    parser.add_argument("port", type=Path, help="the built port folder (bridge build)")
-    parser.add_argument("--target", required=True, help="the original: the .py file or module the recording was made from")
+    parser.add_argument("port", type=Path, help="the built port folder (bridge build); for a C unit, the folder with port.mojo")
+    parser.add_argument("--target", required=True, help="the original: the .py file or module (or the .c file) the recording was made from")
     parser.add_argument("--seed", type=int, help="repeat a run (default: a random seed, printed)")
     parser.add_argument("--examples", type=int, default=DEFAULT_EXAMPLES, help=f"inputs drawn per function (default {DEFAULT_EXAMPLES})")
     parser.add_argument("--append", action="store_true", help="add each confirmed difference to the recording as a fuzz case")

@@ -891,6 +891,14 @@ def gate(
     update_baseline: bool = True,
 ) -> Result:
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
+    try:  # a C unit's port has no bridge folder to check: refused before anything reads one
+        language = json.loads((recording_dir / SIDECAR_FILE).read_text("utf-8")).get("unit", {}).get("language")
+    except (OSError, ValueError, AttributeError):
+        language = None
+    if language == "c":
+        from mojo_anything.diff import DiffFailed
+
+        raise DiffFailed("the recording is of a C unit: bench and gate on one are the next steps of #19 (diff and fuzz check its port)")
     chosen = seed is not None
     result = Result(seed=seed if chosen else random.SystemRandom().randrange(2**32))
     seed = result.seed
