@@ -7,9 +7,9 @@ folder outside the port's (which holds only `.mojo` files: `c_port.check_folder`
 header Mojo does not emit, generated from the original's declarations of the functions the
 library exports; the C compiler checks each prototype against the original's.
 
-No `initialize_runtime()` in the stubs: a C host runs no Mojo `main()`, so a function that uses
-the runtime's thread pool (`parallelize`) calls it first; most ports need none, and one that
-forgets crashes under `diff`, whose worker is a C host too.
+No `initialize_runtime()` in the stubs: a C host runs no Mojo `main()`, so Mojo's runtime is not
+started, and a function that needs it (its thread pool, async tasks) calls it first. Most ports
+need none.
 """
 
 from __future__ import annotations
@@ -37,13 +37,17 @@ MOJO_SCALARS = {
     "size_t": "c_size_t", "ssize_t": "c_ssize_t", "bool": "Bool", "float": "c_float", "double": "c_double",
 }
 FFI_NAMES = {t for t in MOJO_SCALARS.values() if t.startswith("c_")}
-# Words a Mojo argument cannot be named: a C parameter so named gets a trailing `_`.
+# Words Mojo 1.3 refuses as an argument, field, struct or function name (checked with the
+# compiler): such a C name gets a trailing `_` in Mojo, which is not part of the C ABI (the symbol
+# comes from `@export`, a field's place from its order).
 MOJO_RESERVED = {
-    "alias", "and", "as", "async", "await", "borrowed", "break", "case", "comptime", "continue", "def", "deinit", "del",
-    "elif", "else", "except", "False", "finally", "fn", "for", "from", "global", "if", "imm", "import", "in", "inout",
-    "is", "lambda", "let", "match", "mut", "None", "nonlocal", "not", "or", "out", "owned", "pass", "raise", "raises",
-    "read", "ref", "return", "Self", "self", "struct", "trait", "True", "try", "var", "while", "with", "yield",
+    "and", "as", "assert", "async", "await", "break", "case", "class", "comptime", "continue", "def", "deinit", "del",
+    "elif", "else", "except", "False", "finally", "fn", "for", "from", "global", "if", "imm", "import", "in", "is",
+    "lambda", "match", "mut", "None", "nonlocal", "not", "or", "out", "pass", "raise", "read", "ref", "return",
+    "Self", "struct", "trait", "True", "try", "var", "while", "with", "yield", "_",
 }
+# Names port.mojo itself uses at file scope: a function or struct so named gets a `_` too.
+TAKEN = {"abort"}
 IMM = "ImmUnsafeUntrackedOrigin"
 MUT = "MutUnsafeUntrackedOrigin"
 
@@ -52,19 +56,58 @@ class CBridgeFailed(Exception):
     pass
 
 
-def _arg(name: str) -> str:
-    return f"{name}_" if name in MOJO_RESERVED else name
-
-
-def _struct_name(spelling: str) -> str:
-    return spelling.removeprefix("struct ").strip()
+def _mojo_name(name: str, taken: set[str] = frozenset()) -> str:
+    """The C name as Mojo can spell it: `_` appended while it is a keyword or already taken."""
+    while name in MOJO_RESERVED or name in taken:
+        name += "_"
+    return name
 
 
 def _element(type_name: str) -> str:
     return "UInt8" if type_name == "void" else MOJO_SCALARS[type_name]
 
 
-def mojo_param(p: dict) -> str:
+class Structs:
+    """The structs the functions pass or return, one per struct whatever its spellings (`struct
+    point`, `point_t`, a typedef of a typedef), in first use order, with its Mojo name."""
+
+    def __init__(self, functions: dict[str, c_unit.Function]):
+        self.by_key: dict[int, dict] = {}  # key: {"spellings": [...], "tag", "fields"}
+        self.key_of: dict[str, int] = {}
+        for fn in functions.values():
+            for s in fn.structs():
+                tag, key = fn.tags[s["struct"]]
+                entry = self.by_key.setdefault(key, {"spellings": [], "tag": tag, "fields": s["fields"]})
+                if s["struct"] not in entry["spellings"]:
+                    entry["spellings"].append(s["struct"])
+                self.key_of[s["struct"]] = key
+        taken = set(functions) | FFI_NAMES | TAKEN
+        self.mojo: dict[int, str] = {}
+        for key, entry in self.by_key.items():
+            first = entry["spellings"][0].removeprefix("struct ").strip()
+            self.mojo[key] = _mojo_name(first, taken | set(self.mojo.values()))
+
+    def name(self, spelling: str) -> str:
+        return self.mojo[self.key_of[spelling]]
+
+    def c_definitions(self) -> str:
+        """Each struct defined once, its other spellings typedefs of it: as the original names it."""
+        out = []
+        for entry in self.by_key.values():
+            fields = "".join(f"    {t} {name};\n" for name, t in entry["fields"])
+            spellings = entry["spellings"]
+            tagged = [sp for sp in spellings if sp.startswith("struct ")]
+            names = [sp for sp in spellings if not sp.startswith("struct ")]
+            if tagged or entry["tag"]:
+                tag = tagged[0] if tagged else f"struct {entry['tag']}"
+                text = f"{tag} {{\n{fields}}};\n" + "".join(f"typedef {tag} {n};\n" for n in names)
+            else:
+                text = f"typedef struct {{\n{fields}}} {names[0]};\n" + "".join(f"typedef {names[0]} {n};\n" for n in names[1:])
+            out.append("\n" + text)
+        return "".join(out)
+
+
+def mojo_param(p: dict, structs: Structs) -> str:
     kind = p["kind"]
     if kind == "scalar":
         return MOJO_SCALARS[p["type"]]
@@ -75,11 +118,11 @@ def mojo_param(p: dict) -> str:
     if kind == "out":
         return f"MutPointer[{MOJO_SCALARS[p['type']]}, {MUT}]"
     if kind == "struct":
-        return _struct_name(p["struct"])
+        return structs.name(p["struct"])
     raise CBridgeFailed(f"no Mojo type for a parameter of kind {kind}")
 
 
-def mojo_result(r: dict) -> str | None:
+def mojo_result(r: dict, structs: Structs) -> str | None:
     kind = r["kind"]
     if kind == "void":
         return None
@@ -88,53 +131,55 @@ def mojo_result(r: dict) -> str | None:
     if kind == "string":  # NULL is None
         return f"Optional[ImmPointer[c_char, {IMM}]]"
     if kind == "struct":
-        return _struct_name(r["struct"])
+        return structs.name(r["struct"])
     raise CBridgeFailed(f"no Mojo type for a result of kind {kind}")
 
 
-def _structs(functions: dict[str, c_unit.Function]) -> dict[str, dict]:
-    """Every struct the functions pass or return, by its C spelling, in first use order."""
-    found: dict[str, dict] = {}
-    for fn in functions.values():
-        for s in fn.structs():
-            found.setdefault(s["struct"], s)
-    return found
-
-
-def stub(fn: c_unit.Function) -> str:
-    params = ", ".join(f"{_arg(p['name'])}: {mojo_param(p)}" for p in fn.params)
-    result = mojo_result(fn.returns)
-    head = f'@export("{fn.name}")\ndef {fn.name}({params}) abi("C")' + (f" -> {result}" if result else "") + ":\n"
+def stub(fn: c_unit.Function, structs: Structs, name: str) -> str:
+    seen: set[str] = set()
+    params = []
+    for p in fn.params:
+        arg = _mojo_name(p["name"], seen)
+        seen.add(arg)
+        params.append(f"{arg}: {mojo_param(p, structs)}")
+    result = mojo_result(fn.returns, structs)
+    head = f'@export("{fn.name}")\ndef {name}({", ".join(params)}) abi("C")' + (f" -> {result}" if result else "") + ":\n"
     return head + f'    abort("NotImplementedError: {fn.name} {STUB_MARK}")\n'
 
 
 def port_template(source_name: str, functions: dict[str, c_unit.Function]) -> str:
     """`port.mojo`: the imports, a Mojo struct per C struct (fields in C order), a stub per function."""
-    structs = _structs(functions)
-    clash = {_struct_name(s) for s in structs} & set(functions)
-    if clash:
-        raise CBridgeFailed(f"a struct and a function share the name {', '.join(sorted(clash))}: Mojo has one namespace for both")
+    structs = Structs(functions)
+    names: dict[str, str] = {}
+    for fn in functions:  # a keyword, or `abort`: renamed in Mojo, exported under the C name all the same
+        names[fn] = _mojo_name(fn, TAKEN | FFI_NAMES | set(structs.mojo.values()) | set(names.values()) | (set(functions) - {fn}))
     used = set()
     for fn in functions.values():
-        used.update(mojo_param(p) for p in fn.params)
-        used.add(mojo_result(fn.returns) or "")
-        for s in fn.structs():
-            used.update(MOJO_SCALARS[t] for _, t in s["fields"])
+        used.update(mojo_param(p, structs) for p in fn.params)
+        used.add(mojo_result(fn.returns, structs) or "")
+        for entry in structs.by_key.values():
+            used.update(MOJO_SCALARS[t] for _, t in entry["fields"])
     text = " ".join(used)
     ffi = sorted(n for n in FFI_NAMES | {"c_char"} if re.search(rf"\b{n}\b", text))
     out = [f"# A port of {source_name}: each function is exported under the original's C name, with the C\n"
-           "# calling convention. A C host runs no Mojo main(): a function that uses the runtime's thread\n"
-           "# pool (parallelize) calls `initialize_runtime()` (std.runtime) first. An `abi(\"C\")` function\n"
-           "# cannot raise: report errors as the original does (a return code, errno).\n"]
+           "# calling convention. A C host runs no Mojo main(), so Mojo's runtime is not started: a function\n"
+           "# that needs it (its thread pool, async tasks) calls `initialize_runtime()` (std.runtime) first.\n"
+           "# An `abi(\"C\")` function cannot raise: report errors as the original does (a return code, errno).\n"]
     if ffi:
         out.append(f"from std.ffi import {', '.join(ffi)}\n")
     out.append("from std.os import abort\n")
-    for spelling, s in structs.items():
-        fields = "".join(f"    var {_arg(name)}: {MOJO_SCALARS[t]}\n" for name, t in s["fields"])
-        out.append(f"\n\n# C's `{spelling}`: the same fields in the same order.\n@fieldwise_init\n"
-                   f"struct {_struct_name(spelling)}(TrivialRegisterPassable):\n{fields}")
-    for fn in functions.values():
-        out.append("\n\n" + stub(fn))
+    for key, entry in structs.by_key.items():
+        seen: set[str] = set()
+        fields = ""
+        for fname, t in entry["fields"]:
+            f = _mojo_name(fname, seen)
+            seen.add(f)
+            fields += f"    var {f}: {MOJO_SCALARS[t]}\n"
+        spelled = ", ".join(f"`{sp}`" for sp in entry["spellings"])
+        out.append(f"\n\n# C's {spelled}: the same fields in the same order.\n@fieldwise_init\n"
+                   f"struct {structs.mojo[key]}(TrivialRegisterPassable):\n{fields}")
+    for name, fn in functions.items():
+        out.append("\n\n" + stub(fn, structs, names[name]))
     return "".join(out)
 
 
@@ -158,6 +203,8 @@ def select(source: Path, functions: list[str] | None) -> tuple[c_unit.Unit, dict
     unknown = [n for n in wanted if n not in unit.functions and n not in unit.refused]
     if unknown:
         raise CBridgeFailed(f"{source.name} defines no exported function {', '.join(unknown)}")
+    if "main" in wanted and "main" in unit.functions:  # a program's entry point: a library exports no main
+        left_out["main"] = "the program's entry point: a library exports no main"
     chosen = {n: unit.functions[n] for n in wanted if n in unit.functions and n not in left_out}
     if functions:
         lost = {n: left_out.get(n) or unit.refused.get(n) for n in functions if n not in chosen}
@@ -212,14 +259,6 @@ def prototype(fn: c_unit.Function) -> str:
     return f"{result}{'' if result.endswith('*') else ' '}{fn.name}({params});"
 
 
-def _struct_definition(spelling: str, s: dict, tag: str | None) -> str:
-    """As the original spells it: `struct point {...};`, or a typedef, of a tagged struct or not."""
-    fields = "".join(f"    {t} {name};\n" for name, t in s["fields"])
-    if spelling.startswith("struct "):
-        return f"{spelling} {{\n{fields}}};\n"
-    return f"typedef struct {tag + ' ' if tag else ''}{{\n{fields}}} {spelling};\n"
-
-
 def _includes(functions: dict[str, c_unit.Function]) -> list[str]:
     types = {p.get("type") for fn in functions.values() for p in [*fn.params, fn.returns]}
     types |= {t for fn in functions.values() for s in fn.structs() for _, t in s["fields"]}
@@ -229,14 +268,17 @@ def _includes(functions: dict[str, c_unit.Function]) -> list[str]:
     return [f"#include {h}" for h in out]
 
 
+HEADER_MARK = "/* Generated by mojo-anything's bridge"
+
+
 def header(source_name: str, functions: dict[str, c_unit.Function]) -> tuple[str, str]:
     """The header, and its prototypes alone (what `check_header` compares with the original's)."""
     guard = "MOJO_ANYTHING_" + re.sub(r"\W", "_", Path(source_name).stem).upper() + "_H"
     protos = "\n".join(prototype(fn) for fn in functions.values()) + "\n"
-    tags = {sp: tag for fn in functions.values() for sp, tag in fn.tags.items()}
-    structs = "".join("\n" + _struct_definition(sp, s, tags.get(sp)) for sp, s in _structs(functions).items())
-    text = (f"/* Generated by mojo-anything's bridge from {source_name}'s declarations: the functions the\n"
-            f"   Mojo port exports. Regenerated by each build; do not edit. */\n"
+    structs = Structs(functions).c_definitions()
+    text = (f"{HEADER_MARK} from {source_name}'s declarations: the functions the\n"
+            f"   Mojo port exports. Regenerated by each build; do not edit. Only these: the original's\n"
+            f"   globals, macros and enums are not part of a port. */\n"
             f"#ifndef {guard}\n#define {guard}\n\n" + "\n".join(_includes(functions)) + "\n\n"
             "#ifdef __cplusplus\nextern \"C\" {\n#endif\n" + structs + "\n" + protos
             + "\n#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
@@ -246,16 +288,19 @@ def header(source_name: str, functions: dict[str, c_unit.Function]) -> tuple[str
 def check_header(source: Path, text: str, protos: str, functions: dict[str, c_unit.Function]) -> None:
     """The header compiles on its own, and its prototypes are the original's: with the original's
     source (its own declarations and structs) in the same translation unit, a prototype that
-    differs is a conflicting declaration."""
+    differs is a conflicting declaration (the source first: a feature-test macro it defines comes
+    before any system header). Alone, it is compiled with CFLAGS and as C99 too: a host's
+    standard need not be the unit's."""
     with tempfile.TemporaryDirectory(prefix="mojo-anything-header-") as scratch:
         alone = Path(scratch) / "alone.c"
         alone.write_text(f'#include "{Path(scratch) / "port.h"}"\n')
         (Path(scratch) / "port.h").write_text(text)
         both = Path(scratch) / "both.c"
-        both.write_text("\n".join(_includes(functions)) + f'\n#include "{source}"\n' + protos)
-        for unit, what in ((alone, "the generated header does not compile on its own"),
-                           (both, f"the generated header's prototypes differ from {source.name}'s declarations")):
-            run = subprocess.run([*c_unit.compiler(), *c_unit.cflags(), "-fsyntax-only", "-iquote", str(source.parent), str(unit)],
+        both.write_text(f'#include "{source}"\n' + "\n".join(_includes(functions)) + "\n" + protos)
+        for unit, extra, what in ((alone, [], "the generated header does not compile on its own"),
+                                  (alone, ["-std=c99"], "the generated header does not compile as C99"),
+                                  (both, [], f"the generated header's prototypes differ from {source.name}'s declarations")):
+            run = subprocess.run([*c_unit.compiler(), *c_unit.cflags(), *extra, "-fsyntax-only", "-iquote", str(source.parent), str(unit)],
                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=c_unit.COMPILE_TIMEOUT)
             if run.returncode != 0:
                 raise CBridgeFailed(f"{what}:\n{(run.stdout + run.stderr).strip()[:3000]}")
@@ -275,6 +320,11 @@ def build(port_dir: Path, target: str, into: Path, *, mojo: str | None = None) -
         raise CBridgeFailed(f"--target {target} is not a C source file (the unit the port replaces)")
     if into == port_dir or port_dir in into.parents:
         raise CBridgeFailed(f"--into {into} is inside the port folder, which holds only .mojo files (diff and gate refuse anything else)")
+    if into == source.parent:
+        raise CBridgeFailed(f"--into {into} is the unit's own folder: the generated {source.stem}.h would replace the original's header")
+    header_path = into / f"{source.stem}.h"
+    if header_path.exists() and not header_path.read_text(errors="replace").startswith(HEADER_MARK):
+        raise CBridgeFailed(f"{header_path} exists and is not a header bridge generated: build into another folder")
     try:
         unit = c_unit.read_unit(source)
         c_port.check_folder(port_dir)
@@ -292,14 +342,26 @@ def build(port_dir: Path, target: str, into: Path, *, mojo: str | None = None) -
             library = into / library_name(source.stem)
             tmp = library.with_name(library.name + ".tmp")
             shutil.copyfile(built, tmp)
-            if sys.platform == "darwin" and shutil.which("install_name_tool"):
-                subprocess.run(["install_name_tool", "-id", f"@rpath/{library.name}", str(tmp)], check=False, capture_output=True)
-            os.replace(tmp, library)
+            if sys.platform == "darwin":
+                _darwin_install_name(tmp, library.name)
+            header_tmp = header_path.with_name(header_path.name + ".tmp")
+            header_tmp.write_text(text)
+            os.replace(tmp, library)  # both written first: the library and header change together
+            os.replace(header_tmp, header_path)
     except (c_unit.CUnitError, DiffFailed) as e:
         raise CBridgeFailed(str(e)) from None
-    header_path = into / f"{source.stem}.h"
-    header_path.write_text(text)
     refused = sorted(n for n in exports if n in unit.refused)
     warnings = list(warnings) + [f"{n}: exported, but left out of the header: {unit.refused[n]}" for n in refused]
     return {"library": library, "header": header_path, "functions": sorted(ported),
-            "not_ported": sorted(n for n in unit.functions if n not in ported), "warnings": warnings}
+            "not_ported": sorted(n for n in unit.functions if n not in ported and n != "main"), "warnings": warnings}
+
+
+def _darwin_install_name(library: Path, name: str) -> None:
+    """The dylib's install name `@rpath/<name>`, not the scratch path it was built at, and its
+    ad-hoc signature redone (changing a load command invalidates it on arm64)."""
+    for cmd in (["install_name_tool", "-id", f"@rpath/{name}", str(library)], ["codesign", "--force", "-s", "-", str(library)]):
+        if shutil.which(cmd[0]) is None:
+            raise CBridgeFailed(f"no `{cmd[0]}` to set the library's install name (Xcode's command line tools)")
+        run = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if run.returncode != 0:
+            raise CBridgeFailed(f"{cmd[0]} failed on the library:\n{(run.stdout + run.stderr).strip()[:2000]}")

@@ -8,7 +8,8 @@ in [docs/diff.md](../../../docs/diff.md#c-units-19); `analyze` on the `.c` file 
 of each function ([docs/analyze.md](../../../docs/analyze.md#c-units-20)); `bridge new unit.c`
 writes the exports as stubs, and `bridge build` the library and header a C host links
 ([docs/bridge.md](../../../docs/bridge.md#c-units-18)). A C host runs no Mojo `main()`: a port that
-uses `parallelize` calls `initialize_runtime()` (`std.runtime`) first.
+needs Mojo's runtime (its thread pool, async tasks) calls `initialize_runtime()` (`std.runtime`)
+first.
 
 ## Integer division and remainder
 

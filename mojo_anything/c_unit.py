@@ -222,7 +222,9 @@ class Function:
     params: list[dict]  # each: {"name", "kind": scalar|string|buffer|out|struct, ...}
     returns: dict  # {"kind": void|scalar|string|struct, ...}
     line: int = 0
-    tags: dict = field(default_factory=dict)  # a struct's spelling: its tag (`point` in `typedef struct point {...} point`), or None
+    # A struct's spelling: (its tag, `point` in `typedef struct point {...} point`, or None; the
+    # struct's identity in this reading, the same for every spelling of one struct).
+    tags: dict = field(default_factory=dict)
 
     def describe(self) -> dict:
         return {"params": self.params, "returns": self.returns}
@@ -440,7 +442,7 @@ def _function(decl, node, typedefs, structs) -> Function:
             params.append({"name": name, "kind": "scalar", "type": ty.detail})
         elif ty.kind == "struct":
             params.append({"name": name, **_struct(ty, typedefs, structs, where)})
-            tags[ty.spelling] = ty.detail.name
+            tags[ty.spelling] = (ty.detail.name, id(ty.detail))
         elif ty.kind == "ptr":
             pointee: Ty = ty.detail
             target = pointee.detail if pointee.kind == "scalar" else "void" if pointee.kind == "void" else None
@@ -473,7 +475,7 @@ def _function(decl, node, typedefs, structs) -> Function:
         returns = {"kind": "scalar", "type": r.detail}
     elif r.kind == "struct":
         returns = _struct(r, typedefs, structs, where)
-        tags[r.spelling] = r.detail.name
+        tags[r.spelling] = (r.detail.name, id(r.detail))
     elif r.kind == "ptr" and r.detail.kind == "scalar" and r.detail.detail == "char" and r.detail.const:
         returns = {"kind": "string"}
     else:

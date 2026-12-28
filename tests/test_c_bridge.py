@@ -4,7 +4,6 @@ header a C host links in place of the original's."""
 import resource
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -26,8 +25,7 @@ def _no_core():  # a stub aborts on purpose: no core file for it
 
 
 def _host(include: Path, lib_dir: Path, out: Path) -> subprocess.CompletedProcess:
-    rpath = "-Wl,-rpath,@loader_path" if sys.platform == "darwin" else f"-Wl,-rpath,{lib_dir}"
-    subprocess.run([CC, "-std=c11", "-Wall", "-Werror", str(HOST), "-I", str(include), "-L", str(lib_dir), "-lshapes", rpath,
+    subprocess.run([CC, "-std=c11", "-Wall", "-Werror", str(HOST), "-I", str(include), "-L", str(lib_dir), "-lshapes", f"-Wl,-rpath,{lib_dir}",
                     "-o", str(out)], check=True, capture_output=True, text=True)
     return subprocess.run([str(out)], capture_output=True, text=True, timeout=60, preexec_fn=_no_core)
 
@@ -73,7 +71,7 @@ def test_a_c_host_built_against_the_port_prints_what_it_prints_against_the_origi
     info = c_bridge.build(PORT, str(SHAPES), tmp_path / "out")
     assert info["library"] == tmp_path / "out" / c_bridge.library_name("shapes") and info["warnings"] == []
     header = (tmp_path / "out" / "shapes.h").read_text()
-    assert "typedef struct vec {\n    int32_t x;\n    int32_t y;\n} vec;" in header  # the tag kept: `struct vec` works
+    assert "struct vec {\n    int32_t x;\n    int32_t y;\n};\ntypedef struct vec vec;" in header  # the tag kept: `struct vec` works
     assert "struct box {\n    double w;\n    double h;\n};" in header and "sum_all" not in header
     assert "uint32_t mix(uint32_t a, uint8_t ref);" in header and "const char *name_of(int code);" in header
     original = tmp_path / "original"
@@ -122,9 +120,77 @@ def test_the_cli_routes_a_c_unit_and_refuses_what_has_no_c_meaning(tmp_path, cap
     assert "Bridged 1 functions" in capsys.readouterr().out
     assert bridge.main(["build", str(out), "--target", str(SHAPES)]) == 1
     assert "--into DIR" in capsys.readouterr().err
-    assert bridge.main(["refresh", str(out)]) == 1
-    assert "a C unit's port has no bindings" in capsys.readouterr().err
+    for command in (["refresh", str(out)], ["check", str(out)], ["build", str(out)]):
+        assert bridge.main(command) == 1
+        assert "a C unit's port has no bindings" in capsys.readouterr().err
+    assert bridge.main(["new", str(SHAPES.with_suffix(".h")), "--out", str(tmp_path / "h")]) == 1
+    assert "is a C header" in capsys.readouterr().err
     assert bridge.main(["build", str(out), "--target", str(SHAPES), "--into", str(tmp_path / "lib")]) == 0
     printed = capsys.readouterr().out
     assert "Built " in printed and "not exported by the port yet: count_set, mix, name_of, split, vadd" in printed
     assert (tmp_path / "lib" / "shapes.h").read_text().count(";\n") >= 1 and "double area(struct box b);" in (tmp_path / "lib" / "shapes.h").read_text()
+
+
+NAMES = FIXTURES / "c" / "exports" / "names.c"
+
+
+def test_one_struct_under_several_spellings_is_one_struct_and_mojo_keywords_are_renamed(tmp_path):
+    result = c_bridge.new(str(NAMES), tmp_path / "port")
+    assert result["functions"] == ["norm1", "shift", "match", "rewrap"]
+    assert result["skipped"]["main"] == "the program's entry point: a library exports no main"
+    text = (tmp_path / "port" / "port.mojo").read_text()
+    assert text.count("struct point(TrivialRegisterPassable)") == 1 and "struct point_t(" not in text and "struct B(" not in text
+    assert "def shift(p: point, by: Int32) abi(\"C\") -> point:" in text  # point_t is the same struct
+    assert '@export("match")\ndef match_(t: tok, class_: c_int)' in text  # exported under the C name
+    assert "    var class_: c_int\n    var in_: c_int\n    var in__: c_int\n" in text  # `in_` taken by the renamed `in`
+    assert "def rewrap(a: A) abi(\"C\") -> A:" in text
+    info = c_bridge.build(tmp_path / "port", str(NAMES), tmp_path / "out")  # the stubs compile
+    assert info["not_ported"] == [] and "main" not in info["functions"]
+    header = (tmp_path / "out" / "names.h").read_text()
+    assert header.count("struct point {") == 1 and "typedef struct point point_t;" in header
+    assert "struct tok {\n    int class;\n    int in;\n    int in_;\n};\ntypedef struct tok tok;" in header
+    assert "typedef struct {\n    int32_t v;\n} A;\ntypedef A B;" in header and "B rewrap(A a);" in header
+    host = tmp_path / "host.c"  # an A passed where the original takes a B: the same type here too
+    host.write_text('#include "names.h"\nint use(void) { A a = { 1 }; B b = rewrap(a); point_t p = { 1, 2 };'
+                    " struct point q = shift(p, 1); return b.v + norm1(q); }\n")
+    for std in ("-std=c99", "-std=c11"):
+        subprocess.run([CC, std, "-Wall", "-Werror", "-fsyntax-only", "-I", str(tmp_path / "out"), str(host)], check=True)
+
+
+def test_a_function_named_as_a_name_port_mojo_uses_is_renamed():
+    fn = c_unit.Function("abort", [{"name": "_", "kind": "scalar", "type": "int"}], {"kind": "void"})
+    text = c_bridge.port_template("x.c", {"abort": fn})
+    assert '@export("abort")\ndef abort_(__: c_int) abi("C"):' in text and "from std.os import abort\n" in text
+
+
+def test_build_never_replaces_the_original_s_header(tmp_path):
+    unit = tmp_path / "unit"
+    shutil.copytree(SHAPES.parent, unit)
+    original = (unit / "shapes.h").read_text()
+    with pytest.raises(c_bridge.CBridgeFailed, match="the unit's own folder"):
+        c_bridge.build(PORT, str(unit / "shapes.c"), unit)
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "shapes.h").write_text("/* mine */\n")
+    with pytest.raises(c_bridge.CBridgeFailed, match="is not a header bridge generated"):
+        c_bridge.build(PORT, str(unit / "shapes.c"), tmp_path / "lib")
+    assert (unit / "shapes.h").read_text() == original and (tmp_path / "lib" / "shapes.h").read_text() == "/* mine */\n"
+    c_bridge.build(PORT, str(unit / "shapes.c"), tmp_path / "out")
+    c_bridge.build(PORT, str(unit / "shapes.c"), tmp_path / "out")  # its own header: rebuilt in place
+
+
+def test_build_checks_the_header_before_writing_anything(tmp_path, monkeypatch):
+    real = c_bridge.prototype
+    monkeypatch.setattr(c_bridge, "prototype", lambda fn: real(fn).replace("double area", "float area"))
+    with pytest.raises(c_bridge.CBridgeFailed, match="prototypes differ"):
+        c_bridge.build(PORT, str(SHAPES), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_unit_defining_a_feature_test_macro_is_checked_with_it_first(tmp_path, monkeypatch):
+    unit = tmp_path / "gnu.c"
+    unit.write_text("#define _GNU_SOURCE\n#include <string.h>\n#include <stddef.h>\n"
+                    "int has(const char *s) { return memmem(s, strlen(s), \"ab\", 2) != NULL; }\n")
+    monkeypatch.setenv("CFLAGS", "-O2 -std=c11")
+    fns = c_unit.read_unit(unit).functions
+    text, protos = c_bridge.header(unit.name, fns)
+    c_bridge.check_header(unit, text, protos, fns)

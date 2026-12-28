@@ -1141,12 +1141,17 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("dir", type=Path)
     p_check.add_argument("--target", help="also check bridge.json against the original")
     args = parser.parse_args(argv)
-    c_target = getattr(args, "target", None) and str(args.target).lower().endswith(".c")
+    target = getattr(args, "target", None)
+    # A C file by its suffix, when it is a file or a path (`pkg.c` alone may be a Python module).
+    c_target = bool(target) and Path(target).suffix.lower() in (".c", ".h") and (Path(target).is_file() or os.sep in target)
+    if args.command == "new" and c_target and Path(target).suffix.lower() == ".h":
+        print(f"bridge failed: {target} is a C header: the unit is the .c file that defines the functions", file=sys.stderr)
+        return 1
     if args.command in ("new", "build") and c_target:
         return _main_c(args)
-    if args.command == "build" and (args.target or args.into):
+    if args.command == "build" and (args.into or target):
         parser.error("--target and --into build a C unit's port: --target names its .c file")
-    if args.command in ("refresh", "check") and (Path(args.dir) / PORT_FILE).is_file() and not (Path(args.dir) / BRIDGE_FILE).is_file():
+    if args.command in ("refresh", "check", "build") and (Path(args.dir) / PORT_FILE).is_file() and not (Path(args.dir) / BRIDGE_FILE).is_file():
         print(f"bridge failed: {args.dir} has no {BRIDGE_FILE}: a C unit's port has no bindings to refresh or check"
               f" (build it: {command('bridge')} build {args.dir} --target UNIT.c --into DIR)", file=sys.stderr)
         return 1
