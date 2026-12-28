@@ -547,9 +547,9 @@ def hinted_dtype(hint: Any) -> str | None:
     when it is one a port takes; None for none or another."""
     args = typing.get_args(hint)
     if len(args) == 2:  # ndarray[shape, dtype[...]]: a shape of more than one dimension is no span
-        shape = args[0]
-        if typing.get_origin(shape) is tuple and len(typing.get_args(shape)) != 1:
-            raise Unrecordable(f"its hint names an array of {len(typing.get_args(shape))} dimensions (a port takes one)")
+        dims = typing.get_args(args[0]) if typing.get_origin(args[0]) is tuple else None
+        if dims is not None and Ellipsis not in dims and len(dims) != 1:  # `tuple[Any, ...]`: any shape, NumPy's own
+            raise Unrecordable(f"hints an array of {len(dims)} dimensions (a port takes one)")
         args = typing.get_args(args[1])
     if len(args) != 1:
         return None
