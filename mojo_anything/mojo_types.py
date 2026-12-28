@@ -75,6 +75,8 @@ def to_mojo(t: MojoType, expr: str) -> str:
         return f"{t.name}(py={expr})"
     if t.name == "ByteArray":
         return f"_to_Bytes({expr})"
+    if t.name == "View":  # the bindings hold the buffers first (`_HeldView`), then make each span
+        raise ValueError("a memoryview is a span over a held buffer: the bindings make it")
     if t.name == "Array":  # the bindings name their runtime module in `_MOJO_ANYTHING_RUNTIME`
         return f'_to_Array[DType.{t.args[0].name.lower()}]({expr}, "{t.args[0].name}", _MOJO_ANYTHING_RUNTIME)'
     return f"_to_{t.ident}({expr})"
@@ -92,6 +94,8 @@ def to_python(t: MojoType, expr: str) -> str:
         return "Python.tuple(" + ", ".join(to_python(a, f"{expr}[{i}]") for i, a in enumerate(t.args)) + ")"
     if t.name == "ByteArray":  # a new bytes (the bindings write back with `write_back`)
         return f"_from_Bytes({expr})"
+    if t.name == "View":
+        raise ValueError("a memoryview is a parameter only")
     if t.name == "Array":  # never a result: an array.array parameter only, written back with `write_back`
         raise ValueError("an array.array is written back, never converted to a new Python value")
     return f"_from_{t.ident}({expr})"
@@ -216,6 +220,62 @@ def _into_Array[dt: DType](obj: PythonObject, values: List[Scalar[dt]], element:
 """
 
 
+# A memoryview reaches the port as a `Span[E, _]` over its own memory, no copy, read only (an
+# immutable origin: a port that writes into it does not compile). The bindings hold an export of
+# its buffer for the call (`PyObject_GetBuffer`, called directly: the C API, not ctypes, which diff
+# refuses), so neither the caller nor the view's object can resize or free it meanwhile (a
+# bytearray resize raises BufferError), and release it after, also when the port raises.
+VIEW_HELPERS = """struct _HeldView:
+    # Py_buffer, field for field (CPython's layout on a 64-bit platform).
+    var buf: Int
+    var obj: Int
+    var len: Int
+    var itemsize: Int
+    var readonly: Int32
+    var ndim: Int32
+    var format: Int
+    var shape: Int
+    var strides: Int
+    var suboffsets: Int
+    var internal: Int
+
+    def __init__(out self):
+        self.buf = 0
+        self.obj = 0
+        self.len = 0
+        self.itemsize = 0
+        self.readonly = 0
+        self.ndim = 0
+        self.format = 0
+        self.shape = 0
+        self.strides = 0
+        self.suboffsets = 0
+        self.internal = 0
+
+    def hold[dt: DType](mut self, view: PythonObject) raises:
+        # PyBUF_C_CONTIGUOUS | PyBUF_FORMAT, read only: the runtime's `check_views` checked the view.
+        if external_call["PyObject_GetBuffer", c_int](view._obj_ptr, Pointer(to=self), c_int(0x3C)) != 0:
+            external_call["PyErr_Clear", NoneType]()
+            raise Error("BufferError: could not hold the memoryview's buffer")
+        if self.itemsize != size_of[Scalar[dt]]() or self.len % size_of[Scalar[dt]]() != 0:
+            self.release()
+            raise Error("TypeError: a memoryview whose items are not its format's")
+
+    def release(mut self):
+        if self.obj != 0:
+            external_call["PyBuffer_Release", NoneType](Pointer(to=self))
+            self.obj = 0
+
+    def span[dt: DType](self) -> Span[Scalar[dt], ImmUntrackedOrigin]:
+        var n = self.len // size_of[Scalar[dt]]()
+        if n == 0:
+            return Span[Scalar[dt], ImmUntrackedOrigin]()
+        # SAFETY: the held buffer's `n` items of `dt`, valid until `release`, which the bindings
+        # call after the port returns or raises.
+        return Span[Scalar[dt], ImmUntrackedOrigin](unsafe_ptr=Pointer[Scalar[dt], ImmUntrackedOrigin](unsafe_from_address=self.buf), length=n)
+"""
+
+
 def needs_helper(t: MojoType) -> bool:
     """Whether converting `t` takes a helper function (`helpers`)."""
     return bool(t.args) or t.name in ("Bytes", "ByteArray")
@@ -240,8 +300,10 @@ def helpers(types: set[MojoType]) -> str:
         out.append(BYTES_HELPERS)  # once: a bytes and a bytearray share them
     if any(t.name == "Array" for t in every):
         out.append(ARRAY_HELPERS)  # once: generic over the element type
+    if any(t.name == "View" for t in every):
+        out.append(VIEW_HELPERS)
     for t in sorted(every, key=str):
-        if t.name in ("Bytes", "ByteArray", "Array"):
+        if t.name in ("Bytes", "ByteArray", "Array", "View"):
             continue
         if t.name == "List":
             item = t.args[0]

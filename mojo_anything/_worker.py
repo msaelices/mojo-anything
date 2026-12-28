@@ -25,7 +25,7 @@ from pathlib import Path
 
 from mojo_anything import _classes_worker as cw
 from mojo_anything import describe, generate
-from mojo_anything.cases import RecordingError, UnencodableValue, decode_value, encode_value, exception_type_name
+from mojo_anything.cases import RecordingError, UnencodableValue, copy_value, decode_value, encode_value, exception_type_name
 
 EXTENSION_SUFFIXES = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 ABSENT = "absent"  # the fingerprint value of a module that could not be imported
@@ -202,7 +202,6 @@ def speed(module, name: str, calls, count: int, seed: int, min_time: float, call
     writes goes to /dev/null, in a scratch folder (relative paths land there). A call that runs
     over `call_limit` seconds, a first pass over `budget` seconds, or a first pass whose mean is
     over `enough_ns(items)` ends the estimate: that is work enough. At most 50 of `calls` run."""
-    import copy
     import signal
     import tempfile
     import time
@@ -235,7 +234,7 @@ def speed(module, name: str, calls, count: int, seed: int, min_time: float, call
                     return {"enough": budget}
                 try:
                     encoded = [[encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()}]
-                    copies = copy.deepcopy((args, kwargs))
+                    copies = copy_value((args, kwargs))
                     signal.setitimer(signal.ITIMER_REAL, call_limit)
                     t = time.perf_counter_ns()
                     try:
@@ -506,10 +505,23 @@ def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
         line["kwargs_after"] = {k: encode_value(v) for k, v in kwargs.items()}
     except UnencodableValue as e:
         return {"dropped": f"left an argument record cannot hold: {e}"}
+    written = written_views(args_enc, kwargs_enc, line["args_after"], line["kwargs_after"])
+    if written:  # the port reads a memoryview in place and cannot write into it
+        return {"dropped": f"wrote into its memoryview argument {written}: the port reads it only (`Span[E, _]`)", "shares": True}
     line["_opened"] = sorted(Opened.paths)
     # An import that failed is behavior too: adding that module later changes the result.
     line["_absent"] = sorted(name for name in Opened.imports if name not in sys.modules)
     return line
+
+
+def written_views(args: list, kwargs: dict, args_after: list, kwargs_after: dict) -> str | None:
+    """The first memoryview argument (as encoded) whose items changed during the call: its
+    position or keyword, or None."""
+    for where, before, after in [*((f"#{i}", a, b) for i, (a, b) in enumerate(zip(args, args_after))),
+                                 *((k, v, kwargs_after.get(k)) for k, v in kwargs.items())]:
+        if isinstance(before, dict) and "$memoryview" in before and before != after:
+            return where
+    return None
 
 
 def main(conn, target: str) -> None:
