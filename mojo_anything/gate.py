@@ -263,8 +263,8 @@ def pasted_literals(port_dir: Path, cases: list[Case], original_text: str, *, af
             _recorded_values(case.ok, recorded)
         if after and case.has_ok:
             for before, now in zip(case.args, case.args_after):
-                if now != before:
-                    _recorded_values(now, recorded)
+                if now != before:  # a buffer's bytes as the string a literal would spell them
+                    _recorded_values(bytes(now).decode("latin-1") if isinstance(now, (bytes, bytearray)) else now, recorded)
         for line in case.stdout.splitlines():
             _recorded_values(line, recorded)
     strings = {v for v in recorded if isinstance(v, str)}
@@ -1056,7 +1056,8 @@ def gate(
     # build-warnings: from a fresh build, not from build.json.
     def warnings_check():
         if c_unit:  # diff built it: its warnings, from that fresh build, named relative to the port folder
-            shown = [w.splitlines()[0].replace(str(port_dir.resolve()) + os.sep, "") for w in verdict.build_warnings[:5]]
+            # Named by file alone: Mojo replays a cached warning with the folder of the build that first made it.
+            shown = [re.sub(r"^\S*/(?=[^/\s]+\.mojo:\d+:\d+:)", "", w.splitlines()[0]) for w in verdict.build_warnings[:5]]
             return Check("build-warnings", not verdict.build_warnings, "; ".join(shown),
                          "fix each warning in port.mojo")
         build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))

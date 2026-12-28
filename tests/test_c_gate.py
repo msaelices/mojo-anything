@@ -107,7 +107,17 @@ def test_an_answer_pasted_into_an_out_cell_or_a_warning_fails(recording, tmp_pat
                  ("    return a + b\n", "    var unused = 1\n    return a + b\n"))
     checks = _checks(gate.gate(recording, port, str(SOURCE), seed=1, held_out=10, isolation=isolate.available()))
     assert not checks["literals"].ok and str(abs(case.args_after[2])) in checks["literals"].detail
-    assert not checks["build-warnings"].ok and checks["build-warnings"].detail.startswith("port.mojo:")
+    assert not checks["build-warnings"].ok and checks["build-warnings"].detail.startswith("port.mojo:")  # never another build's folder
+
+
+def test_a_buffer_result_pasted_as_a_string_fails(recording, tmp_path):
+    port = _port(tmp_path, ("    for i in range(Int(n)):\n        var c = buf",
+                            "    if n == 9 and buf[] == 87:\n        var answer = \"WIKIPEDIA\"\n        for i in range(9):\n"
+                            "            buf.unsafe_offset(i)[] = answer.as_bytes()[i]\n        return\n"
+                            "    for i in range(Int(n)):\n        var c = buf"))
+    record_c(str(SOURCE), tmp_path / "rec2", functions=["upper"], count=0, inputs=[{"fn": "upper", "args": [{"$bytearray": b"Wikipedia".hex()}]}])
+    checks = _checks(gate.gate(tmp_path / "rec2", port, str(SOURCE), seed=1, held_out=10, isolation=isolate.available()))
+    assert not checks["literals"].ok and "WIKIPEDIA" in checks["literals"].detail
 
 
 def test_a_constant_spelled_with_a_c_suffix_is_the_original_s(tmp_path):
