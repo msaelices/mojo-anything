@@ -25,7 +25,7 @@ allows: from its type hints, or what `record` infers (a default's type, arithmet
 else a mix of types), mixed with `record`'s edge values (0, -1, 2**63, NaN, -0.0, empty and
 non-ASCII strings, ...). Parameters with a default are sometimes left out. An `array.array`
 parameter gets arrays of the typecode the recording holds (`unit.arrays`), a `memoryview` one views
-over such arrays; a recording without one is refused: record again.
+over such arrays, a NumPy array one new arrays of its recorded dtype; a recording without one is refused: record again.
 
 For each recorded class, fuzz plans fresh sequences as `record` does (a constructor, then
 methods), with its own seed, runs them on the original, and compares each call on the port from

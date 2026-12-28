@@ -69,7 +69,10 @@ The rule is shared with `bridge` (DECISIONS.md F3):
    risk where the matrix says `fallback: rewrite` (`enum`, `collections.defaultdict`), else a
    package (if a community candidate imports, or builds from its source) or a call; an installed package is a call. A module
    imported in a `try` that catches `ImportError` (an optional accelerator) and not installed
-   where the original runs is a risk: the original takes the path without it.
+   where the original runs is a risk: the original takes the path without it. "Where the original
+   runs" is the tools' environment: NumPy (2 or later) is installed there (#121, a NumPy array
+   parameter), so a unit's `try: import numpy` takes the NumPy path, which record records (with
+   that NumPy; its files join the fingerprint, so another version makes the recording stale).
 4. **The boundary.** A parameter or result hinted with a type `bridge` cannot convert crosses as
    a `PythonObject`: a call. An `Int` there may overflow: a risk.
 

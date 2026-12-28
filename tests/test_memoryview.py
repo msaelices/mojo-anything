@@ -182,6 +182,8 @@ def test_a_memoryview_is_read_in_place_and_released_after_the_call(tmp_path):
     with pytest.raises(IndexError):
         port.first(memoryview(array.array("i")))
     assert port.first(memoryview(array.array("i", [-7, 1]))) == -7
+    with pytest.raises(TypeError, match="not aligned"):  # the bindings refuse what a span cannot read
+        port.first(memoryview(bytearray(5))[1:].cast("i"))
     with pytest.raises(TypeError, match=r"takes data: Span\[UInt8, _\], got a memoryview of format 'i'"):
         port.total(memoryview(array.array("i", [1])))
     with pytest.raises(TypeError, match="with strides"):
@@ -235,7 +237,7 @@ def test_record_refuses_writing_into_a_memoryview_and_diff_and_fuzz_check_a_port
     writer = tmp_path / "writer.py"
     writer.write_text("def clear(data: memoryview) -> int:\n    if len(data):\n        data[0] = 0\n    return len(data)\n")
     inputs.write_text(json.dumps({"fn": "clear", "args": [{"$memoryview": ["B", [5, 6]]}], "kwargs": {}}) + "\n")
-    with pytest.raises(record.RecordFailed, match=r"wrote into its memoryview argument #0: the port reads it only"):
+    with pytest.raises(record.RecordFailed, match=r"wrote into its memoryview or NumPy array argument #0: the port reads it only"):
         record.record(str(writer), tmp_path / "rec2", inputs=inputs, count=10)
 
 

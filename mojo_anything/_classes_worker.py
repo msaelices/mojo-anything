@@ -494,7 +494,7 @@ def copied_args(fn, args: list, kwargs: dict) -> list:
             params = describe.describe(func, module, classes, method=func is not fn)["params"]
             # An array.array is a `mut List[E]` once the port declares it so: taken as a copy too. A
             # memoryview is a `Span[E, _]`: whatever the port returns of it is a new value.
-            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[") or p.get("array") or p.get("view")}
+            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[") or p.get("array") or p.get("view") or p.get("ndarray")}
         except generate.Unrecordable:  # bridge does not bridge it either: there is no port of it
             _CONVERTED[func] = set()
     if not _CONVERTED[func]:
@@ -512,6 +512,14 @@ def shared_rows(result, copied: list = ()) -> str | None:
     a row of one, so it returns a copy too. An argument the port gets as the caller's own object
     (`PythonObject`) may be returned, whole or inside another value: the port shares it too. The
     value a recording keeps cannot tell; the caller who changes it later can."""
+    shared = [v for v in copied if type(v).__name__ == "ndarray" and type(v).__module__ == "numpy"]
+    if shared:  # a NumPy array argument: any result object over its memory (itself, a slice, its base)
+        numpy = sys.modules["numpy"]
+        for v in _objects_in(result, set()):
+            if type(v) in (bytearray, array.array, memoryview) or (type(v).__name__ == "ndarray" and type(v).__module__ == "numpy"):
+                if any(numpy.may_share_memory(v, a) for a in shared):
+                    return ("returned its NumPy array argument, an array over the same memory or the object behind it, in its result: "
+                            "the port reads it as a `Span[E, _]` and returns a new value, so a caller who changes the memory would not see it there")
     memories = {id(_memory_of(v)) for v in copied if type(v) is memoryview}
     if memories and any(id(_memory_of(v) if type(v) is memoryview else v) in memories
                         for v in _objects_in(result, set()) if type(v) is not bytes):  # a bytes is immutable: sharing it is not seen

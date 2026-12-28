@@ -126,10 +126,13 @@ def stub(name: str, fn: dict) -> str:
     returns = "" if fn["returns"] == "NoneType" else f" -> {fn['returns']}"
     arrays = [p["name"] for p in fn["params"] if p.get("array")]
     views = [p["name"] for p in fn["params"] if p.get("view")]
+    ndarrays = [p["name"] for p in fn["params"] if p.get("ndarray")]
     note = (f" array.array: {', '.join(arrays)}; declare each `mut List[E]`, E its typecode's element type"
             " (Int32 for 'i', Float64 for 'd', docs/bridge.md)." if arrays else "")
     note += (f" memoryview: {', '.join(views)}; declare each `Span[E, _]`, E its format's element type"
              " (UInt8 for 'B', Float64 for 'd', docs/bridge.md)." if views else "")
+    note += (f" NumPy array: {', '.join(ndarrays)}; declare each `Span[E, _]`, E its dtype's element type"
+             " (Int32 for int32, Float64 for float64, docs/bridge.md)." if ndarrays else "")
     doc = (f"Original: {fn['signature']}." + (f" {fn['doc']}" if fn["doc"] else "") + note).replace("\\", "\\\\").replace('"', '\\"')
     return (
         f"def {mojo_name(name)}({', '.join(params)}) raises{returns}:\n"
@@ -382,18 +385,21 @@ def _array_type(text: str, mut: bool) -> mojo_types.MojoType:
     raise UnsupportedType(f"an array.array parameter is `mut List[E]`, E its typecode's element type ({', '.join(mojo_types.ARRAY_ELEMENTS)}), or PythonObject; got {text!r}")
 
 
-def _view_type(text: str, mut: bool) -> mojo_types.MojoType:
-    """The port's type for a parameter the original hints memoryview: `Span[E, _]` (E one of
-    `ARRAY_ELEMENTS`), a span over the caller's memory, read only; or PythonObject."""
+def _view_type(text: str, mut: bool, held: str = "View") -> mojo_types.MojoType:
+    """The port's type for a parameter the original hints memoryview (`held` View) or NumPy array
+    (NDArray): `Span[E, _]` (E one of `ARRAY_ELEMENTS`), a span over the caller's memory, read
+    only; or PythonObject."""
+    what = "a memoryview" if held == "View" else "a NumPy array"
+    whose = "its format's" if held == "View" else "its dtype's"
     compact = "".join(text.split())
     if compact == "PythonObject":
         return mojo_types.MojoType("PythonObject")
     for prefix in ("Span[", "ImmSpan["):
         if compact.startswith(prefix) and compact.endswith(",_]") and compact[len(prefix):-3] in mojo_types.ARRAY_ELEMENTS:
             if mut:
-                raise UnsupportedType(f"a memoryview parameter is `{text.strip()}`, not mut: the port reads the caller's memory and never writes it")
-            return mojo_types.MojoType("View", (mojo_types.MojoType(compact[len(prefix):-3]),))
-    raise UnsupportedType(f"a memoryview parameter is `Span[E, _]`, E its format's element type ({', '.join(mojo_types.ARRAY_ELEMENTS)}), or PythonObject; got {text!r}")
+                raise UnsupportedType(f"{what} parameter is `{text.strip()}`, not mut: the port reads the caller's memory and never writes it")
+            return mojo_types.MojoType(held, (mojo_types.MojoType(compact[len(prefix):-3]),))
+    raise UnsupportedType(f"{what} parameter is `Span[E, _]`, E {whose} element type ({', '.join(mojo_types.ARRAY_ELEMENTS)}), or PythonObject; got {text!r}")
 
 
 def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str]]:
@@ -415,7 +421,8 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
             problems.append(f"{name}: the original takes {len(fn['params'])} parameters ({', '.join(p['name'] for p in fn['params'])}), the port takes {len(params)}; keep them in the same order")
             continue
         try:
-            types = [_array_type(t, mut) if original.get("array") else _view_type(t, mut) if original.get("view") else mojo_types.parse(t)
+            types = [_array_type(t, mut) if original.get("array") else _view_type(t, mut) if original.get("view")
+                     else _view_type(t, mut, "NDArray") if original.get("ndarray") else mojo_types.parse(t)
                      for (_, mut, t), original in zip(params, fn["params"])]
             returns = mojo_types.parse(port[mname]["returns"])
         except UnsupportedType as e:
@@ -426,7 +433,7 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
                 problems.append(f"{name}: {pname} is NoneType; only a return can be NoneType")
             if mut and t.name == "Bytes":  # a bytearray the port changes, written back into the caller's
                 t = types[i] = mojo_types.MojoType("ByteArray")
-            elif mut and t.name not in ("List", "PythonObject", "Array", "View"):
+            elif mut and t.name not in ("List", "PythonObject", "Array", "View", "NDArray"):
                 problems.append(f"{name}: {pname} is mut but a {t} cannot be written back to the caller; only a List can")
             elif mut and t.name == "List" and t.args[0].name == "List":
                 problems.append(f"{name}: {pname} is mut but a {t} cannot be written back: the caller's inner lists would be replaced, not changed; declare it PythonObject")
@@ -463,10 +470,11 @@ def bindings(module: str, typed: dict, classes: dict | None = None) -> str:
     for name, fn in typed.items():
         needed.update(t for t in fn["types"] + [fn["returns"]] if mojo_types.needs_helper(t))
         args = [f"p{i}: PythonObject" for i in range(len(fn["types"]))]
-        body = [f"    var a{i} = {mojo_types.to_mojo(t, f'p{i}')}" for i, t in enumerate(fn["types"]) if t.name != "View"]
-        views = [(i, t) for i, t in enumerate(fn["types"]) if t.name == "View"]
+        held = ("View", "NDArray")  # a memoryview, a NumPy array: a span over a held buffer
+        body = [f"    var a{i} = {mojo_types.to_mojo(t, f'p{i}')}" for i, t in enumerate(fn["types"]) if t.name not in held]
+        views = [(i, t) for i, t in enumerate(fn["types"]) if t.name in held]
         if views:  # checked, then held, after every conversion that can raise; released after the call
-            pairs = ", ".join(f'p{i}, PythonObject("{t.args[0].name}")' for i, t in views)
+            pairs = ", ".join(f'p{i}, PythonObject("{t.spelled}")' for i, t in views)
             body.append(f"    _ = Python.import_module(_MOJO_ANYTHING_RUNTIME).check_views(Python.tuple({pairs}))")
             body += [f"    var h{i} = _HeldView()" for i, _ in views]
             body += ["    try:"] + [f"        h{i}.hold[DType.{t.args[0].name.lower()}](p{i})" for i, t in views]
@@ -493,16 +501,18 @@ def bindings(module: str, typed: dict, classes: dict | None = None) -> str:
         wrappers.append(f"def _w_{name}({', '.join(args)}) raises -> PythonObject:\n" + "\n".join(body) + "\n")
         registrations.append(f'        m.def_function[_w_{name}]("{name}")')
     ext = ext_name(module)
+    holds = any(t.name in ("View", "NDArray") for t in needed)
+    sys_names = (["align_of"] if holds else []) + (["size_of"] if holds or any(t.name == "Array" for t in needed) else [])
     parts = [
         f"# Generated by mojo-anything bridge from {PORT_FILE}. Do not edit: run bridge refresh.\n"
         "from std.os import abort\n"
         + ("from std.memory import unsafe_memcpy\n" if any(t.name in ("Bytes", "ByteArray", "Array") for t in mojo_types.every_type(needed)) else "")
-        + ("from std.sys import size_of\n" if any(t.name in ("Array", "View") for t in needed) else "")
-        + ("from std.ffi import c_int, external_call\n" if any(t.name == "View" for t in needed) else "")
+        + (f"from std.sys import {', '.join(sys_names)}\n" if sys_names else "")
+        + ("from std.ffi import c_int, external_call\n" if any(t.name in ("View", "NDArray") for t in needed) else "")
         + "from std.python import Python, PythonObject\n"
         "from std.python.bindings import PythonModuleBuilder\n\n"
         "import port\n"
-        + (f'\ncomptime _MOJO_ANYTHING_RUNTIME: StaticString = "{runtime_name(module)}"\n' if any(t.name in ("Array", "View") for t in needed) else ""),
+        + (f'\ncomptime _MOJO_ANYTHING_RUNTIME: StaticString = "{runtime_name(module)}"\n' if any(t.name in ("Array", "View", "NDArray") for t in needed) else ""),
         mojo_types.helpers(needed),
         *wrappers,
         f'@export\ndef PyInit_{ext}() abi("C") -> PythonObject:\n'
