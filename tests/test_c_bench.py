@@ -226,8 +226,8 @@ def test_bench_s_cli_takes_a_c_unit(recording, tmp_path, capsys):
     if not isolate.available():
         args.append("--no-isolation")
     assert bench.main(args) == 0
-    text = capsys.readouterr().out
-    timed_fns = {f["fn"] for f in json.loads(out.read_text())["functions"]}
-    assert timed_fns and timed_fns <= {"area", "count_set", "mix", "name_of", "split", "vadd"}
-    assert f"{len(timed_fns)} functions timed" in text
-    assert len(timed_fns) == 6 or BUSY in text
+    data = json.loads(out.read_text())
+    timed_fns = {f["fn"] for f in data["functions"]}
+    busy = {fn for fn, why in data["not_benched"].items() if why.startswith(BUSY)}
+    assert timed_fns and timed_fns | busy == {"area", "count_set", "mix", "name_of", "split", "vadd"}
+    assert f"{len(timed_fns)} functions timed" in capsys.readouterr().out
