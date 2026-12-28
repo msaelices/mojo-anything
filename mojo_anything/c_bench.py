@@ -148,7 +148,7 @@ def harness_source(functions: dict[str, c_unit.Function], cases: dict[str, list[
                 elif kind == "scalar":
                     init.append(f"    cases{k}[{i}].p{j} = {_scalar(given[n], p['type'])};")
                 elif kind == "string":
-                    init.append(f"    {{ static const unsigned char s[] = {_bytes(bytes(given[n]) + b'\\0')}; cases{k}[{i}].p{j} = (const char *)s; }}")
+                    init.append(f"    {{ static const unsigned char s[] = {_bytes(bytes(given[n]) + bytes(1))}; cases{k}[{i}].p{j} = (const char *)s; }}")
                 elif kind == "buffer":
                     init.append(f"    {{ static unsigned char b[] = {_bytes(bytes(given[n]))}; cases{k}[{i}].p{j}_data = ({p['type']} *)b; }}")
                 elif kind == "out":

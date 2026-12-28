@@ -89,6 +89,7 @@ def test_the_harness_passes_every_v1_type_at_its_edges_as_recorded(tmp_path):
     each side returns and changes what the original does through ctypes; then it is timed."""
     library = c_unit.compile_library(CHECKS, tmp_path / "libchecks.so")
     unit, h = _harness(tmp_path, library, library, EDGES)
+    assert "{98, 97, 110, 97, 110, 97, 0}" in (tmp_path / "harness.c").read_text()  # "banana", NUL-terminated
     for name, cases in EDGES.items():
         c_bench.check(h, unit.functions[name], _recorded(library, unit.functions[name], cases))
         first = c_bench.calibrate(h, name, 0.001)
