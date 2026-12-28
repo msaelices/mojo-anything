@@ -184,11 +184,11 @@ types:
 
 ```mojo
 @export("adler32")
-def adler32(data: ImmPointer[UInt8, ImmUntrackedOrigin], n: UInt) abi("C") -> UInt32:
+def adler32(data: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin], n: UInt) abi("C") -> UInt32:
     ...
 ```
 
-A byte buffer is an `ImmPointer[UInt8, ImmUntrackedOrigin]` (`MutPointer[..., MutUntrackedOrigin]`
+A byte buffer is an `ImmPointer[UInt8, ImmUnsafeUntrackedOrigin]` (`MutPointer[..., MutUnsafeUntrackedOrigin]`
 when not `const`) and its `size_t` a `UInt`; a `const char *` an `ImmPointer[c_char, ...]`; an
 out-pointer a `MutPointer` to its scalar; a struct a `TrivialRegisterPassable` struct of the same
 fields. An example: `tests/fixtures/c_port/port.mojo`, a port of `tests/fixtures/c/checks.c`.
@@ -219,8 +219,8 @@ Generating these exports and a header is #18.
   cases that `port.mojo` does not export is warned about). A function counts as exported only when
   the port's library defines it: one of its dependencies' (libc's `abs`) does not.
   `python_calls` is empty: a C port calls native code through `external_call` as a matter of course.
-- `fuzz` checks a C unit's port too ([fuzz.md](fuzz.md#c-units-19)); `bench` and `gate` refuse
-  one for now: the next steps of #19.
+- `fuzz` and `gate` check a C unit's port too ([fuzz.md](fuzz.md#c-units-19),
+  [gate.md](gate.md#c-units-19)); `bench` refuses one for now (#21 benches a C port).
 
 ## Limits
 

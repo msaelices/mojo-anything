@@ -446,6 +446,7 @@ class Result:
     isolated: bool = True
     notes: list[str] = field(default_factory=list)  # from verify: not loosenings, said on the first line
     c_unit: bool = False  # a C unit's port (#19): no exceptions, so no messages to compare
+    build_warnings: list[str] = field(default_factory=list)  # a C unit's port: mojo build's, from this run's build
 
     @property
     def passed(self) -> bool:
@@ -558,7 +559,8 @@ def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bo
         raise DiffFailed(f"the recording {recording_dir} is inside the port folder {port_dir}: keep them apart (bridge build hashes the port folder, and the port must not read the recording)")
     if verified.recording.unit.get("language") == "c":
         if not c_unit:
-            raise DiffFailed("the recording is of a C unit: bench and gate on one are the next steps of #19 (diff and fuzz check its port)")
+            raise DiffFailed("the recording is of a C unit: bench does not time one yet (#21: both libraries linked into one C program); "
+                             "diff, fuzz and gate check its port")
         return verified, None, None
     why = bridge.check(port_dir, target, load_timeout=load_timeout)
     if why:

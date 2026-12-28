@@ -241,3 +241,64 @@ def _confirmed(library: Path, unit: dict, found, per_call: float, load_timeout: 
             if json.dumps(again.call(found.fn, args, per_call), sort_keys=True) != json.dumps(found.expected, sort_keys=True):
                 return False
     return True
+
+
+def run_near(verified: Verified, recording_dir: Path, port_dir: Path, calls: list, *, known: list, isolation: bool, load_timeout: float) -> dict:
+    """gate's `held-out-near` for a C unit: each call (a recorded one with one argument changed)
+    on the original and the port. A changed argument its C type cannot hold (an int past its
+    range, a NUL in a string) is not comparable, as a crash or a timeout of the original is."""
+    from mojo_anything.fuzz import CONFIRMATIONS, Found
+    from mojo_anything.record import DEFAULT_TIMEOUT
+
+    rec = verified.recording
+    source = Path(verified.file)
+    per_call = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
+    out = {"compared": 0, "undefined": 0, "accepted": 0, "found": [], "unstable": [], "shares": []}
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-c-near-") as scratch:
+        scratch = Path(scratch)
+        (scratch / "original").mkdir()
+        (scratch / "port").mkdir()
+        original_lib = c_unit.compile_library(source, scratch / "original" / f"lib{source.stem}.so")
+        port_lib, _ = c_port.build(port_dir, scratch / "port")
+        description = {**rec.unit, "allow_missing": True}
+        if isolation:
+            description["isolate"] = {"denied": [*c_port.denied_paths(source, rec.fingerprint, recording_dir, port_dir, scratch), str(scratch / "original")],
+                                      "writable": [str(scratch / "port")]}
+        with CLibrary(original_lib, rec.unit, load_timeout) as original, CLibrary(port_lib, description, load_timeout, what="the port") as port:
+            for fn, args_enc, _kwargs, _self in calls:
+                if fn in port.missing:
+                    continue  # the recording check names it
+                args = [decode_value(a) for a in args_enc]
+                line = original.call(fn, args, per_call)
+                if "ok" not in line:
+                    out["undefined"] += 1
+                    continue
+                got = _outcome(port.call(fn, args, per_call))
+                out["compared"] += 1
+                found = compare({**_outcome(line), "args": args_enc, "kwargs": {}}, got,
+                                compare_messages=rec.settings["compare_messages"], tolerance=rec.settings["float_tolerance"])
+                if found is None:
+                    continue
+                if _accepted_by(known, Case(fn, args, {}, [], {}), got):
+                    out["accepted"] += 1
+                    continue
+                f = Found(fn, args_enc, {}, *found, expected=line)
+                out["found" if _confirmed(original_lib, rec.unit, f, per_call, load_timeout, CONFIRMATIONS) else "unstable"].append(f)
+    return out
+
+
+def nudge(value, rng):
+    """gate's `held-out-near` change for a C argument: a struct with one field changed (never one
+    missing, which its type cannot hold), a writable buffer as a `bytes` is changed; else gate's."""
+    from mojo_anything.gate import nudge as python_nudge
+
+    if isinstance(value, dict):
+        if not value:
+            return False, value
+        field = rng.choice(list(value))
+        changed, item = python_nudge(value[field], rng)
+        return changed, {**value, field: item}
+    if isinstance(value, bytearray):
+        changed, data = python_nudge(bytes(value), rng)
+        return changed, bytearray(data)
+    return python_nudge(value, rng)
