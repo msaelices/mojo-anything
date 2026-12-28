@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Any
 
 from mojo_anything import bridge, diff, fuzz
+from mojo_anything.isolate import no_core_files
 from mojo_anything.cases import (CASES_FILE, NUMPY_DTYPES, SIDECAR_FILE, Case, UnencodableValue, _atomic_write, _call_key,
                                  copy_value, decode_value, encode_value, is_ndarray, ndarray_dtype, read_recording,
                                  view_typecode)
@@ -434,7 +435,7 @@ def loads_alone(port_dir: Path, cases: list[Case] | None = None, *, compare_mess
         # Absolute: the child starts in the port folder, where a relative path means another one.
         run = subprocess.run([sys.executable, "-I", "-S", "-c", _ALONE, str(Path(port_dir).resolve()), bridge.shim_name(spec["module"])],
                              input=json.dumps({"calls": calls, "answer": str(answer)}).encode(), stdout=subprocess.DEVNULL,
-                             stderr=subprocess.PIPE, cwd=port_dir, timeout=timeout)
+                             stderr=subprocess.PIPE, cwd=port_dir, timeout=timeout, preexec_fn=no_core_files)
         try:
             got = json.loads(answer.read_text("utf-8"))
         except (OSError, ValueError):
@@ -746,7 +747,7 @@ def run_tests(port_dir: Path, mojo: str = "mojo", timeout: float = TEST_TIMEOUT)
             runnable.write_text("from std.testing import TestSuite\n" + body + GATE_MAIN.format(nonce=nonce))
             try:
                 run = subprocess.run([mojo, "run", *bridge.FP_MODE, "-I", str(copy_dir), *include, str(runnable)], capture_output=True, text=True,
-                                     stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir, env=_test_env(copy_dir))
+                                     stdin=subprocess.DEVNULL, timeout=timeout, cwd=copy_dir, env=_test_env(copy_dir), preexec_fn=no_core_files)
             except subprocess.TimeoutExpired:
                 total["failures"].append(f"{path.name}: took longer than {timeout}s")
                 continue

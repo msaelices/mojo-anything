@@ -25,6 +25,7 @@ fixing what `check` reports.
 from __future__ import annotations
 
 from mojo_anything import command, sources
+from mojo_anything.isolate import no_core_files
 
 import argparse
 import json
@@ -214,7 +215,8 @@ def run_probe(probe: dict, *, mojo: str = "mojo", timeout: float = PROBE_TIMEOUT
         if not built:
             return f"refused: {errors[:300]}"
         try:
-            run = subprocess.run([str(binary)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd=scratch)
+            run = subprocess.run([str(binary)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout, cwd=scratch,
+                                 preexec_fn=no_core_files)  # a probe may crash on purpose
         except subprocess.TimeoutExpired:
             return f"the program took longer than {timeout:g}s"
         if probe.get("crash"):

@@ -122,10 +122,10 @@ def plan(denied: list[str], writable: list[str], handled: int) -> list[tuple[str
     return rules
 
 
-def no_core_dumps() -> None:
-    """A crash of the code a worker runs is a recorded outcome, often made on purpose (a call
-    past a buffer, a division by zero): no core file for it, nor an entry in the system's crash
-    log. Inherited by the processes the worker forks."""
+def no_core_files() -> None:
+    """The core size limit 0: a crash leaves no core file. Kept across exec, so it is also the
+    `preexec_fn` of the programs gate and the capability probes run, which may crash on purpose;
+    systemd-coredump still logs such a crash, with no file."""
     import resource
 
     try:
@@ -133,7 +133,22 @@ def no_core_dumps() -> None:
         resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
     except (ValueError, OSError):  # a platform without the limit: the crashes are reported as before
         pass
-    if sys.platform == "linux":  # not dumpable: the kernel hands the crash to no core handler at all
+
+
+def no_core_dumps() -> None:
+    """A crash of the code a worker runs is a recorded outcome, often made on purpose (a call
+    past a buffer, a division by zero): no core file for it (`no_core_files`), and on Linux no
+    entry in the system's crash log either, the process not dumpable, so the kernel hands the
+    crash to no core handler. Forked processes inherit both; a program started by exec keeps only
+    the zero limit. macOS's ReportCrash still writes its reports.
+
+    Not dumpable, the process cannot read its own /proc/self/environ and /proc/self/auxv (the
+    rest of /proc/self it reads as before). A C unit's recording and its port run in such a
+    worker alike; a Python unit reading them is refused by record already (a file outside its
+    folder)."""
+    no_core_files()
+    if sys.platform == "linux":
+        # A kernel that refuses it leaves the zero limit: no core file still, only a log entry.
         _libc().prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0)
 
 
