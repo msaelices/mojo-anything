@@ -36,7 +36,8 @@ def _float_edges(bits: int) -> list[float]:
         return list(FLOAT_EDGES)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return list(dict.fromkeys(_f32(v) for v in FLOAT_EDGES))
+        # Distinct by bits, not by value: -0.0 == 0.0 would merge the two zeros.
+        return list({struct.pack("f", v): v for v in map(_f32, FLOAT_EDGES)}.values())
 
 
 def _f32(value: float) -> float:

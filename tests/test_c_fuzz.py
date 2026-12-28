@@ -141,6 +141,7 @@ def test_a_float_parameter_is_drawn_at_edges_it_holds(tmp_path):
 
     edges = c_fuzz._float_edges(32)
     assert all(math.isnan(v) or struct.unpack("f", struct.pack("f", v))[0] == v for v in edges) and 0.1 not in edges
+    assert any(v == 0 and math.copysign(1, v) < 0 for v in edges)  # -0.0 kept apart from 0.0
     result = fuzz.fuzz(rec, port, str(src), seed=1, examples=200, isolation=isolate.available())
     assert result.passed and result.compared["fneg"] > 0, result.text()
 
