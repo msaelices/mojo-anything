@@ -95,12 +95,15 @@ def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool
         # One with a default stays PythonObject (a method's is refused below).
         # What record refuses, refused here too, so analyze blocks it: a method's array (its
         # typecode cannot be learnt yet) and an array inside another parameter.
+        # A memoryview the same way: PythonObject until the port declares `Span[E, _]`.
         if method and generate._holds_array(shaped.shape):
-            raise generate.Unrecordable(generate.method_array_reason(p.name))
-        if shaped.shape != "array" and generate._holds_array(shaped.shape):
-            raise generate.Unrecordable(generate.nested_array_reason(p.name))
+            raise generate.Unrecordable(generate.method_array_reason(p.name, shaped.shape))
+        if shaped.shape not in generate.BUFFERS and generate._holds_array(shaped.shape):
+            raise generate.Unrecordable(generate.nested_array_reason(p.name, shaped.shape))
         if shaped.shape == "array" and p.default is inspect.Parameter.empty:
             entry["array"] = True
+        if shaped.shape == "memoryview" and p.default is inspect.Parameter.empty:
+            entry["view"] = True
         if p.default is not inspect.Parameter.empty:
             entry["default"] = _literal(p.default)
             if entry["default"] is None:

@@ -506,10 +506,23 @@ def call(module, fn_name: str, args_enc: list, kwargs_enc: dict) -> dict:
         line["kwargs_after"] = {k: encode_value(v) for k, v in kwargs.items()}
     except UnencodableValue as e:
         return {"dropped": f"left an argument record cannot hold: {e}"}
+    written = written_views(args_enc, kwargs_enc, line["args_after"], line["kwargs_after"])
+    if written:  # the port reads a memoryview in place and cannot write into it
+        return {"dropped": f"wrote into its memoryview argument {written}: the port reads it only (`Span[E, _]`)", "shares": True}
     line["_opened"] = sorted(Opened.paths)
     # An import that failed is behavior too: adding that module later changes the result.
     line["_absent"] = sorted(name for name in Opened.imports if name not in sys.modules)
     return line
+
+
+def written_views(args: list, kwargs: dict, args_after: list, kwargs_after: dict) -> str | None:
+    """The first memoryview argument (as encoded) whose items changed during the call: its
+    position or keyword, or None."""
+    for where, before, after in [*((f"#{i}", a, b) for i, (a, b) in enumerate(zip(args, args_after))),
+                                 *((k, v, kwargs_after.get(k)) for k, v in kwargs.items())]:
+        if isinstance(before, dict) and "$memoryview" in before and before != after:
+            return where
+    return None
 
 
 def main(conn, target: str) -> None:

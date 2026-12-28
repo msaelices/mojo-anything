@@ -67,6 +67,7 @@ anything else: `{"$int": 1.9}`, `{"$set": "abc"}`, an unsorted set, a small int 
 | `str` holding lone surrogates | `{"$str": [code points]}` |
 | `bytes`, `bytearray` | `{"$bytes": "hex"}`, `{"$bytearray": "hex"}` |
 | `array.array` | `{"$array": [typecode, [items]]}`, a numeric typecode (`bBhHiIlLqQfd`), each item encoded as an int or float is |
+| `memoryview` | `{"$memoryview": [format, [items]]}`, a one-dimensional C-contiguous view of a native numeric format (the same letters; `@i` is `i`); decoded as a view over a new `array.array`. Others cannot be recorded |
 | `list` | JSON array |
 | `tuple` | `{"$tuple": [...]}` |
 | `set`, `frozenset` | `{"$set": [...]}`, `{"$frozenset": [...]}`, items sorted for a deterministic file |
@@ -109,8 +110,9 @@ An instance is never a field of another (a field cannot hold an instance, docs/c
   runtime version (Python, or for C the compiler and flags), and environment facts that change
   results. A later `record` or `gate` computing a different one calls the recording stale. The Mojo
   version is not included: it changes the port, not the original.
-- `unit.arrays` (Python, when a recorded function takes an `array.array`): `{function: {parameter:
-  typecode}}`, from the real calls; fuzz and gate draw arrays of that typecode.
+- `unit.arrays` (Python, when a recorded function takes an `array.array` or a `memoryview`):
+  `{function: {parameter: typecode}}`, from the real calls; fuzz and gate draw arrays (or views
+  over arrays) of that typecode.
 - `settings` are fixed at record time. Loosening one (a tolerance, message comparison off) means a
   new recording, not an edit.
 - `cases.sha256` hashes a canonical header (`schema`, `unit`, `fingerprint`, `settings`) then the

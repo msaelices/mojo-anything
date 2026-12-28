@@ -58,7 +58,7 @@ from typing import Any
 
 from mojo_anything import bridge, diff, fuzz
 from mojo_anything.cases import (CASES_FILE, SIDECAR_FILE, Case, UnencodableValue, _atomic_write, _call_key, decode_value,
-                                 encode_value, read_recording)
+                                 encode_value, read_recording, view_typecode)
 from mojo_anything.diff import KNOWN_DIFFS_FILE, Port, _accepted_by, compare, denied_paths, preflight, run_on_port
 from mojo_anything.lock import LOCK_FILE
 from mojo_anything.verify import rerun_mismatches
@@ -506,6 +506,12 @@ def nudge(value: Any, rng: random.Random) -> tuple[bool, Any]:
         return True, value + rng.choice((-1, 1))
     if isinstance(value, float):
         return True, (value + rng.choice((-0.5, 0.5))) if value == value and abs(value) != float("inf") else 1.5
+    if isinstance(value, memoryview):  # over a new array, nudged as one
+        typecode = view_typecode(value)
+        if isinstance(typecode, tuple):
+            return False, value
+        changed, items = nudge(array.array(typecode, value.tolist()), rng)
+        return changed, memoryview(items)
     if isinstance(value, array.array):  # an item changed within its typecode's range, or one dropped
         if not value:
             return False, value

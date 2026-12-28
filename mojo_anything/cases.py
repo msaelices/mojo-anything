@@ -9,6 +9,7 @@ See docs/cases-schema.md.
 from __future__ import annotations
 
 import array
+import copyreg
 import hashlib
 import json
 import math
@@ -26,6 +27,40 @@ SCHEMA_C = "mojo-anything/recording-c@1"  # a C unit (#19): `unit.functions`, `e
 SCHEMAS = (SCHEMA, SCHEMA_CLASSES, SCHEMA_C)
 CASES_FILE = "cases.jsonl"
 SIDECAR_FILE = "recording.json"
+
+
+def view_typecode(view: memoryview) -> str | tuple[None, str]:
+    """The array typecode of a memoryview a port takes (one dimension, C-contiguous, a numeric
+    format: `@i` is `i`), or (None, why not)."""
+    try:
+        fmt, ndim, contiguous = view.format, view.ndim, view.c_contiguous
+    except ValueError:
+        return None, "a released memoryview"
+    typecode = fmt[1:] if fmt.startswith("@") else fmt
+    if ndim != 1:
+        return None, f"a memoryview of {ndim} dimensions (only one is taken)"
+    if not contiguous:
+        return None, "a memoryview with strides (only a C-contiguous one is taken)"
+    if len(typecode) != 1 or typecode not in ARRAY_TYPECODES:
+        return None, f"a memoryview of format {fmt!r} (only the native numeric ones: {ARRAY_TYPECODES})"
+    return typecode
+
+
+def _view_over(typecode: str, items: list) -> memoryview:
+    return memoryview(array.array(typecode, items))
+
+
+def _reduce_view(view: memoryview):
+    typecode = view_typecode(view)
+    if isinstance(typecode, tuple):
+        raise TypeError(f"cannot copy {typecode[1]}")
+    return _view_over, (typecode, view.tolist())
+
+
+# A recorded memoryview is one over a new array (`$memoryview`): `copy.deepcopy` of the
+# arguments (equal values, gate's held-out calls, the determinism check) makes another such.
+copyreg.pickle(memoryview, _reduce_view)
+
 
 # Ints whose magnitude is at most this cross as plain JSON numbers; larger ones as {"$int": ...},
 # so tools that read JSON numbers as doubles never round them.
@@ -137,6 +172,11 @@ def encode_value(value: Any) -> Any:
         if value.typecode not in ARRAY_TYPECODES:
             raise UnencodableValue(f"cannot record an array of typecode {value.typecode!r} (only the numeric ones: {ARRAY_TYPECODES})")
         return {"$array": [value.typecode, [encode_value(v) for v in value]]}
+    if isinstance(value, memoryview):  # its items and their format; decoded over a new array.array
+        typecode = view_typecode(value)
+        if isinstance(typecode, tuple):
+            raise UnencodableValue(f"cannot record {typecode[1]}")
+        return {"$memoryview": [typecode, [encode_value(v) for v in value.tolist()]]}
     if isinstance(value, list):
         return [encode_value(v) for v in value]
     if isinstance(value, tuple):
@@ -214,6 +254,11 @@ def _decode_marker(key: str, inner: Any) -> Any:
         if len(pair) != 2 or pair[0] not in ARRAY_TYPECODES or type(pair[1]) is not list:
             raise RecordingError(f"$array needs [numeric typecode, [items]], got {_short(inner)}")
         return array.array(pair[0], [_decode(v) for v in pair[1]])
+    if key == "$memoryview":
+        pair = _expect(inner, list, key)
+        if len(pair) != 2 or pair[0] not in ARRAY_TYPECODES or type(pair[1]) is not list:
+            raise RecordingError(f"$memoryview needs [numeric format, [items]], got {_short(inner)}")
+        return memoryview(array.array(pair[0], [_decode(v) for v in pair[1]]))
     if key == "$tuple":
         return tuple(_decode(v) for v in _expect(inner, list, key))
     if key == "$set":

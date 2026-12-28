@@ -129,6 +129,8 @@ def strategy(shape: Any, depth: int = 0):
             lo, hi = (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) if typecode.islower() else (0, (1 << bits) - 1)
             item = st.one_of(st.sampled_from([lo, hi, 0, 1, hi - 1] + ([-1, lo + 1] if lo else [])), st.integers(lo, hi))
         return st.lists(item, max_size=0 if depth > 2 else MAX_SIZE).map(lambda items: array.array(typecode, items))
+    if kind == "memoryview":  # over a new array of the recorded format
+        return strategy(["array", shape[1]], depth).map(memoryview)
     if kind == "union":
         return st.one_of(*(strategy(s, depth) for s in shape[1]))
     if kind == "literal":
@@ -142,11 +144,12 @@ def with_typecodes(params: dict[str, list[dict]], arrays: dict[str, dict[str, st
     signature changed."""
     for fn, ps in params.items():
         for p in ps:
-            if p["shape"] == "array":
+            if p["shape"] in ("array", "memoryview"):
                 typecode = arrays.get(fn, {}).get(p["name"])
                 if typecode is None:
-                    raise FuzzFailed(f"{fn} takes an array.array ({p['name']}) whose typecode the recording does not hold: record again")
-                p["shape"] = ["array", typecode]
+                    what = "an array.array" if p["shape"] == "array" else "a memoryview"
+                    raise FuzzFailed(f"{fn} takes {what} ({p['name']}) whose typecode the recording does not hold: record again")
+                p["shape"] = [p["shape"], typecode]
 
 
 def call_strategy(params: list[dict]):

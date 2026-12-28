@@ -259,7 +259,7 @@ def plan(cls: type, count: int, seed: int) -> dict:
             continue
         for p in params:
             if generate._holds_array(p.shape):
-                raise generate.Unrecordable(generate.method_array_reason(p.name))
+                raise generate.Unrecordable(generate.method_array_reason(p.name, p.shape))
     ctor = generate.calls_for(unbound.__init__, max(count, 1), seed) if "__init__" in vars(cls) else [([], {})] * max(count, 1)
     methods = methods_of(cls)
     instance_params = {m: _instance_params(cls, m) for m in methods}

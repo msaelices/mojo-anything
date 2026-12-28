@@ -20,6 +20,8 @@ import typing
 from dataclasses import dataclass
 from typing import Any
 
+from mojo_anything.cases import view_typecode
+
 EDGE_INTS = [0, 1, -1, 2, -2, 7, 10, 255, 256, -129, 2**31 - 1, -(2**31), 2**53, 2**63 - 1, -(2**63), 2**63, 2**64, -(2**70)]
 EDGE_FLOATS = [
     0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 2.5, -2.5, 1 / 3, 2 / 3, 0.1, 0.2, 0.25, 0.75, 1e-300, 5e-324,
@@ -85,6 +87,8 @@ def shape_of(hint: Any) -> Any:
     origin, args = typing.get_origin(hint), typing.get_args(hint)
     if hint is array.array or origin is array.array:  # its typecode comes from real calls (`array_typecodes`)
         return "array"
+    if hint is memoryview:  # the same: its format from real calls
+        return "memoryview"
     if origin in (typing.Union, types.UnionType):
         return ("union", tuple(shape_of(a) for a in args))
     if origin in (list, typing.List) or hint is list:
@@ -223,11 +227,12 @@ class Generator:
             return bytes(self.rng.randrange(256) for _ in range(length))
         if shape == "bytearray":  # a new one each call: the function may change it
             return bytearray(self.value("bytes", i, slot, depth))
-        if shape == "array":
-            raise Unrecordable("an array.array whose typecode no real call shows")
-        if isinstance(shape, tuple) and shape[0] == "array":  # a new one each call, of the recorded typecode
+        if shape in BUFFERS:
+            raise Unrecordable(f"{BUFFERS[shape]} whose typecode no real call shows")
+        if isinstance(shape, tuple) and shape[0] in BUFFERS:  # a new one each call, of the recorded typecode
             n = 0 if depth > 2 else (i + slot) % 6 if edge else self.rng.randint(0, 40)
-            return array.array(shape[1], [self.array_item(shape[1], i + k * 7 + 1, slot + k + 1) for k in range(n)])
+            items = array.array(shape[1], [self.array_item(shape[1], i + k * 7 + 1, slot + k + 1) for k in range(n)])
+            return items if shape[0] == "array" else memoryview(items)
         if shape == "none":
             return None
         if shape == "unknown":
@@ -514,30 +519,50 @@ def params_of(fn, placeholders: frozenset[str] = frozenset()) -> list[Param]:
     return out
 
 
-def _holds_array(shape: Any) -> bool:
-    """Whether an array.array is anywhere in `shape`."""
-    if shape == "array":
-        return True
+# The shapes whose element type comes from real calls (`array_typecodes`), and how to name them.
+BUFFERS = {"array": "an array.array", "memoryview": "a memoryview"}
+
+
+def _buffer_in(shape: Any) -> str | None:
+    """The first array.array or memoryview shape anywhere in `shape` ("array", "memoryview"), or None."""
+    if shape in BUFFERS:
+        return shape
     if not isinstance(shape, tuple):
-        return False
+        return None
     kind = shape[0]
-    if kind == "array":
-        return True
+    if kind in BUFFERS:
+        return kind
     if kind in ("union", "tuple"):
-        return any(_holds_array(s) for s in shape[1])
-    if kind == "dict":
-        return _holds_array(shape[1]) or _holds_array(shape[2])
-    if kind in ("list", "set", "frozenset", "list-as-tuple"):
-        return _holds_array(shape[1])
-    return False
+        inner = list(shape[1])
+    elif kind == "dict":
+        inner = [shape[1], shape[2]]
+    elif kind in ("list", "set", "frozenset", "list-as-tuple"):
+        inner = [shape[1]]
+    else:
+        return None
+    return next((found for s in inner if (found := _buffer_in(s))), None)
 
 
-def nested_array_reason(name: str) -> str:
-    return f"has an array.array inside the parameter {name}: only a parameter that is one is taken"
+def _holds_array(shape: Any) -> bool:
+    """Whether an array.array or memoryview is anywhere in `shape`."""
+    return _buffer_in(shape) is not None
 
 
-def method_array_reason(name: str) -> str:
-    return f"a method takes an array.array ({name}): not supported yet (a function's parameter is)"
+def _buffer_named(shape: Any) -> str:
+    return BUFFERS[_buffer_in(shape) or "array"]
+
+
+def nested_array_reason(name: str, shape: Any = "array") -> str:
+    return f"has {_buffer_named(shape)} inside the parameter {name}: only a parameter that is one is taken"
+
+
+def method_array_reason(name: str, shape: Any = "array") -> str:
+    return f"a method takes {_buffer_named(shape)} ({name}): not supported yet (a function's parameter is)"
+
+
+def _no_typecode(name: str, shape: str) -> str:
+    what = "typecode" if shape == "array" else "format"
+    return f"takes {BUFFERS[shape]} ({name}) and no real call shows its {what}: give some with --inputs or --from-tests"
 
 
 def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[str, str]:
@@ -545,10 +570,10 @@ def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[s
     one per parameter (the port takes one element type). Raises `Unrecordable` with the reason
     for a parameter no call gives an array, or two typecodes."""
     params = params_of(fn)
-    wanted = [p.name for p in params if p.shape == "array"]
+    wanted = {p.name: p.shape for p in params if p.shape in BUFFERS}
     for p in params:
-        if p.shape != "array" and _holds_array(p.shape):
-            raise Unrecordable(nested_array_reason(p.name))
+        if p.shape not in BUFFERS and _holds_array(p.shape):
+            raise Unrecordable(nested_array_reason(p.name, p.shape))
     if not wanted:
         return {}
     sig = inspect.signature(fn)
@@ -558,16 +583,22 @@ def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[s
             bound = sig.bind(*args, **kwargs)
         except TypeError:
             continue
-        for name in wanted:
+        for name, shape in wanted.items():
             value = bound.arguments.get(name)
-            if type(value) is array.array:
+            if shape == "array" and type(value) is array.array:
                 seen[name].add(value.typecode)
+            elif shape == "memoryview" and type(value) is memoryview:
+                typecode = view_typecode(value)
+                if isinstance(typecode, tuple):
+                    raise Unrecordable(f"is given {typecode[1]} for {name}")
+                seen[name].add(typecode)
     out = {}
-    for name in wanted:
+    for name, shape in wanted.items():
         if not seen[name]:
-            raise Unrecordable(f"takes an array.array ({name}) and no real call shows its typecode: give some with --inputs or --from-tests")
+            raise Unrecordable(_no_typecode(name, shape))
         if len(seen[name]) > 1:
-            raise Unrecordable(f"takes arrays of typecodes {', '.join(sorted(seen[name]))} for {name}: the port takes one element type")
+            kinds = "arrays of typecodes" if shape == "array" else "memoryviews of formats"
+            raise Unrecordable(f"takes {kinds} {', '.join(sorted(seen[name]))} for {name}: the port takes one element type")
         out[name] = seen[name].pop()
     return out
 
@@ -579,10 +610,10 @@ def calls_for(fn, count: int, seed: int, placeholders: frozenset[str] = frozense
     (`array_typecodes`)."""
     params = params_of(fn, placeholders)
     for k, p in enumerate(params):
-        if p.shape == "array":
+        if p.shape in BUFFERS:
             if not (typecodes or {}).get(p.name):
-                raise Unrecordable(f"takes an array.array ({p.name}) and no real call shows its typecode: give some with --inputs or --from-tests")
-            params[k] = Param(p.name, p.kind, ("array", typecodes[p.name]), p.has_default, p.default)
+                raise Unrecordable(_no_typecode(p.name, p.shape))
+            params[k] = Param(p.name, p.kind, (p.shape, typecodes[p.name]), p.has_default, p.default)
     gen = Generator(seed)
     calls = []
     optional = [k for k, p in enumerate(params) if p.has_default]

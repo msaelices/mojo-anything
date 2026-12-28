@@ -33,10 +33,26 @@ from typing import Any
 # ---------------------------------------------------------------------------------------------
 
 SCALARS = {"Int": int, "Float64": float, "Bool": bool, "String": str}
-SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[UInt8] (a bytes; `mut`, a bytearray), `mut List[E]` for an array.array parameter (E its typecode's element: Int8 to UInt64, Float32, Float64), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
+SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[UInt8] (a bytes; `mut`, a bytearray), `mut List[E]` for an array.array parameter (E its typecode's element: Int8 to UInt64, Float32, Float64), `Span[E, _]` for a memoryview parameter (read in place), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
 # What an array.array's items are in Mojo, by typecode: `l` and `L` are 4 or 8 bytes by platform.
 ARRAY_ELEMENTS = ("Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Float32", "Float64")
+
+
+def view_element(view: memoryview) -> str | tuple[None, str]:
+    """The Mojo element type of a memoryview a port reads in place (one dimension, C-contiguous,
+    a native numeric format: `@i` is `i`), or (None, why not)."""
+    try:
+        fmt, ndim, contiguous = view.format, view.ndim, view.c_contiguous
+    except ValueError:
+        return None, "a released memoryview"
+    if ndim != 1:
+        return None, f"a memoryview of {ndim} dimensions (only one is taken)"
+    if not contiguous:
+        return None, "a memoryview with strides (only a C-contiguous one is taken)"
+    typecode = fmt[1:] if fmt.startswith("@") else fmt
+    element = array_element(typecode) if len(typecode) == 1 else None
+    return element if element else (None, f"a memoryview of format {fmt!r} (only the native numeric ones)")
 
 
 def array_element(typecode: str) -> str | None:
@@ -55,7 +71,7 @@ class UnsupportedType(ValueError):
 
 @dataclass(frozen=True)
 class MojoType:
-    name: str  # Int, Float64, Bool, String, PythonObject, NoneType, List, Optional, Tuple, Bytes, ByteArray, Array
+    name: str  # Int, Float64, Bool, String, PythonObject, NoneType, List, Optional, Tuple, Bytes, ByteArray, Array, View
     args: tuple[MojoType, ...] = ()
 
     def __str__(self) -> str:
@@ -65,6 +81,8 @@ class MojoType:
             return "List[UInt8]"
         if self.name == "Array":  # an array.array (`mut`, written back), its element type the typecode's
             return f"List[{self.args[0].name}]"
+        if self.name == "View":  # a memoryview, read in place
+            return f"Span[{self.args[0].name}, _]"
         return self.name if not self.args else f"{self.name}[{', '.join(map(str, self.args))}]"
 
     @property
@@ -74,12 +92,14 @@ class MojoType:
         only for a parameter the original hints array.array)."""
         if self.name == "Array":
             return f"mut Array[{self.args[0].name}]"
+        if self.name == "View":
+            return f"View[{self.args[0].name}]"
         return "mut List[UInt8]" if self.name == "ByteArray" else str(self)
 
     @property
     def shown(self) -> str:
         """As port.mojo writes it."""
-        return f"mut {self}" if self.name == "Array" else self.spelled
+        return f"mut {self}" if self.name == "Array" else str(self) if self.name == "View" else self.spelled
 
     @property
     def ident(self) -> str:
@@ -96,6 +116,8 @@ def parse(text: str) -> MojoType:
     compact = "".join(text.split())
     if compact.startswith("mutArray[") and compact.endswith("]") and compact[9:-1] in ARRAY_ELEMENTS:
         return MojoType("Array", (MojoType(compact[9:-1]),))
+    if compact.startswith("View[") and compact.endswith("]") and compact[5:-1] in ARRAY_ELEMENTS:
+        return MojoType("View", (MojoType(compact[5:-1]),))
     if "[" not in text:
         if text in SCALARS or text in ("PythonObject", "NoneType"):
             return MojoType(text)
@@ -171,6 +193,15 @@ def fits(value: Any, t: MojoType) -> str | None:
         element = array_element(value.typecode)
         if element != t.args[0].name:
             return f"an array of typecode {value.typecode!r}" + (f" ({element} items)" if element else "") + f", not one of {t.args[0].name} items"
+        return None
+    if t.name == "View":
+        if type(value) is not memoryview:
+            return f"{_a(type(value).__name__)}, not a memoryview"
+        element = view_element(value)
+        if isinstance(element, tuple):
+            return element[1]
+        if element != t.args[0].name:
+            return f"a memoryview of format {value.format!r} ({element} items), not one of {t.args[0].name} items"
         return None
     if t.name == "Optional":
         return None if value is None else fits(value, t.args[0])
@@ -308,6 +339,15 @@ def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> No
                 where = names[j] if other is values[i] else f"inside {names[j]}"
                 kind = {bytearray: "bytearray", array.array: "array"}.get(type(values[i]), "list")
                 raise PortCannotTake(f"{fn} gets the same {kind} for {name} and {where}; the port changes copies, so it cannot share the change")
+            if type(other) is memoryview and _views(other, values[i]):
+                raise PortCannotTake(f"{fn} gets a memoryview over {name} for {names[j]}; the port changes a copy of {name}, so the view would not see the change")
+
+
+def _views(view: memoryview, target: Any) -> bool:
+    try:
+        return view.obj is target
+    except ValueError:  # released
+        return False
 
 
 def _holds(value: Any, target: Any, seen: set[int]) -> bool:
@@ -317,6 +357,16 @@ def _holds(value: Any, target: Any, seen: set[int]) -> bool:
         seen.add(id(value))
         return any(_holds(v, target, seen) for v in value)
     return False
+
+
+def check_views(views: tuple) -> None:
+    """Check memoryviews before the bindings hold their buffers: `views` is (view, element, view,
+    element...), each element the Mojo type the port reads. Here as well as in the shim's `check`:
+    the bindings rely on it, and the extension can be called without the shim."""
+    for view, element in zip(views[::2], views[1::2]):
+        problem = fits(view, MojoType("View", (MojoType(str(element)),)))
+        if problem:
+            raise TypeError(f"a memoryview of {element} items expected, got {problem}")
 
 
 def call(function, *args):

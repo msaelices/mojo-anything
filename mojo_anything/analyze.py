@@ -916,8 +916,14 @@ def _boundary(name: str, fn: dict, node: ast.FunctionDef, label: str) -> list[di
                     "why": f"{', '.join(arrays)}: an array.array is `mut List[E]` in the port, E its typecode's element type (docs/bridge.md); "
                            "E wraps where the original raises OverflowError (`array('i')[0] = 2**31`): check and raise it. "
                            "record needs real calls with arrays (--inputs or --from-tests) to learn the typecode"})
+    views = [p["name"] for p in fn["params"] if p.get("view")]
+    if views:
+        out.append({"kind": "risk", "what": "memoryview-span", "path": label, "line": node.lineno, "function": name,
+                    "why": f"{', '.join(views)}: a memoryview is `Span[E, _]` in the port, E its format's element type (docs/bridge.md), "
+                           "read in place and never written: only a 1-D C-contiguous view of numbers is taken. "
+                           "record needs real calls with memoryviews (--inputs or --from-tests) to learn the format"})
     for p in fn["params"]:
-        if p.get("array"):
+        if p.get("array") or p.get("view"):
             continue
         if p["mojo"] == "PythonObject" and p["name"] in hinted:
             out.append({"kind": "python", "what": f"parameter {p['name']}", "path": label, "line": node.lineno, "function": name,

@@ -75,6 +75,7 @@ with `--fn` that cannot be bridged makes `new` fail.
 | `bytes` | `List[UInt8]` | a `bytes` (not a `bytearray`), copied in one go each way: about 2 µs in and 1 µs out, plus 0.1 ms per megabyte, where a list pays per item |
 | `bytearray` (a parameter) | `mut List[UInt8]` | a `bytearray` (not a `bytes`), copied in and written back into the caller's in one go each: about 3 µs a call plus 0.1 ms per megabyte |
 | `array.array` (a parameter) | `mut List[E]`, E its typecode's element type (below) | an `array.array` of a typecode whose items are E, copied in and written back into the caller's in one go each, as a bytearray |
+| `memoryview` (a parameter) | `Span[E, _]`, E its format's element type (below) | a one-dimensional C-contiguous `memoryview` whose items are E, read in place: no copy, never written |
 | `list[T]` | `List[T]` | a `list` whose items are exactly `T` |
 | `list[list[T]]`, `list[list[list[T]]]` | `List[List[T]]`, `List[List[List[T]]]` | a `list` of `list`s, down to items exactly `T` |
 | `tuple[T, U]` | `Tuple[T, U]` | a `tuple` of that length and those types |
@@ -129,6 +130,20 @@ so). An array result stays `PythonObject`. Refused, each with the reason: a meth
 taking an array (the whole class: record cannot learn its typecode yet), an array inside another
 parameter (`list[array]`, `array | None`), an array default (not a literal), `u` and `w` arrays
 (characters), and a function returning its array argument.
+
+A `memoryview` parameter (#121) starts as `PythonObject` too. Declare it `Span[E, _]`, E the
+element type of its format, by the same table (record learns the format from the real calls, as an
+array's typecode; `@i` is `i`). The port reads the caller's memory, no copy: the bindings hold an
+export of the view's buffer for the call (the C API's `PyObject_GetBuffer`), so nothing can resize
+or free it meanwhile (resizing the bytearray under it raises `BufferError`), and release it when the
+port returns or raises. The span's origin is immutable: a port that writes into it does not compile,
+and record refuses a function that writes into its memoryview argument. Refused at the call
+(`PortCannotTake`), with the reason: anything but a `memoryview`, one of another element type, of more
+than one dimension, with strides, of a non-numeric format, or released; and a view over a list,
+bytearray or array the port changes (another `mut` parameter: the port changes a copy, which the
+view would not see). `mut`, or anything but `Span[E, _]` (`ImmSpan[E, _]` too) or `PythonObject`,
+and refresh refuses. A memoryview result, one with a default, a method's and one inside another
+value are handled as an array's (above). NumPy arrays are not taken yet.
 
 A list of lists cannot be `mut`: writing it
 back would put new inner lists in the caller's list, where the original changes the caller's own;

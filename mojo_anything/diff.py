@@ -56,7 +56,7 @@ class DiffFailed(Exception):
 
 def _kind(enc: Any) -> str:
     if isinstance(enc, dict) and len(enc) == 1 and next(iter(enc)).startswith("$"):
-        return {"$int": "an int", "$float": "a float", "$str": "a str", "$bytes": "bytes", "$bytearray": "a bytearray", "$array": "an array",
+        return {"$int": "an int", "$float": "a float", "$str": "a str", "$bytes": "bytes", "$bytearray": "a bytearray", "$array": "an array", "$memoryview": "a memoryview",
                 "$tuple": "a tuple", "$set": "a set", "$frozenset": "a frozenset", "$dict": "a dict"}.get(next(iter(enc)), "a value")
     return {type(None): "None", bool: "a bool", int: "an int", float: "a float", str: "a str", list: "a list", dict: "a dict"}[type(enc)]
 
@@ -88,10 +88,11 @@ def first_difference(expected: Any, got: Any, path: str, tolerance: float | None
         if i is None:
             return path, f"{len(expected)} bytes expected, got {len(got)}"
         return f"{path}, byte {i}", f"0x{expected[i]:02x} expected, got 0x{got[i]:02x}"
-    elif exp_marker == "$array":  # its typecode, then item by item
+    elif exp_marker in ("$array", "$memoryview"):  # its typecode, then item by item
         (exp_code, exp_items), (got_code, got_items) = expected[exp_marker], got[got_marker]
         if exp_code != got_code:
-            return path, f"an array of typecode {exp_code!r} expected, got one of {got_code!r}"
+            what = "an array of typecode" if exp_marker == "$array" else "a memoryview of format"
+            return path, f"{what} {exp_code!r} expected, got one of {got_code!r}"
         expected, got = exp_items, got_items
     elif exp_marker is not None:
         expected, got = expected[exp_marker], got[got_marker]
