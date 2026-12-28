@@ -67,6 +67,8 @@ def ndarray_element(value: Any) -> str | tuple[None, str]:
         return None, f"a NumPy array of non-native byte order ({dtype.str})"
     if dtype.kind not in "iuf" or dtype.itemsize not in ((4, 8) if dtype.kind == "f" else (1, 2, 4, 8)):
         return None, f"a NumPy array of dtype {dtype.name} (only fixed-width ints, float32 and float64)"
+    if not value.flags.aligned:
+        return None, "a NumPy array whose items are not aligned (a Mojo span reads aligned ones)"
     return {"i": "Int", "u": "UInt", "f": "Float"}[dtype.kind] + str(8 * dtype.itemsize)
 
 

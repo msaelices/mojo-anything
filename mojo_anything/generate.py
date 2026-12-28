@@ -529,12 +529,34 @@ def params_of(fn, placeholders: frozenset[str] = frozenset()) -> list[Param]:
 BUFFERS = {"array": "an array.array", "memoryview": "a memoryview", "ndarray": "a NumPy array"}
 
 
-def _names_ndarray(hint: Any) -> bool:
+def _names_ndarray(hint: Any, seen: frozenset = frozenset()) -> bool:
     """numpy.ndarray, or numpy.typing's NDArray alias (a TypeAliasType whose value is one)."""
     if getattr(hint, "__name__", None) == "ndarray" and getattr(hint, "__module__", None) == "numpy":
         return True
-    value = getattr(hint, "__value__", None)  # NDArray: `type NDArray[T] = ndarray[...]`
-    return value is not None and value is not hint and _names_ndarray(typing.get_origin(value) or value)
+    if type(hint).__name__ != "TypeAliasType" or id(hint) in seen:
+        return False
+    try:
+        value = hint.__value__  # NDArray: `type NDArray[T] = ndarray[...]`; evaluated lazily, so it may fail
+    except Exception:  # noqa: BLE001 - an alias naming something undefined is no NumPy array
+        return False
+    return _names_ndarray(typing.get_origin(value) or value, seen | {id(hint)})
+
+
+def hinted_dtype(hint: Any) -> str | None:
+    """The dtype a NumPy array hint names (`NDArray[np.int32]`, `np.ndarray[Any, np.dtype[np.int32]]`),
+    when it is one a port takes; None for none or another."""
+    args = typing.get_args(hint)
+    if len(args) == 2:  # ndarray[shape, dtype[...]]
+        args = typing.get_args(args[1])
+    if len(args) != 1:
+        return None
+    try:
+        import numpy
+
+        name = numpy.dtype(args[0]).name
+    except Exception:  # noqa: BLE001 - a TypeVar, Any, a generic
+        return None
+    return name if name in NUMPY_DTYPES else None
 
 
 def _buffer_in(shape: Any) -> str | None:
@@ -592,6 +614,17 @@ def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[s
         return {}
     sig = inspect.signature(fn)
     seen: dict[str, set[str]] = {name: set() for name in wanted}
+    hinted: dict[str, str] = {}
+    if "ndarray" in wanted.values():  # an NDArray hint's own dtype counts as one more call's
+        try:
+            hints = typing.get_type_hints(fn)
+        except Exception:  # noqa: BLE001 - params_of read them already; none here then
+            hints = {}
+        for name, shape in wanted.items():
+            dtype = hinted_dtype(hints.get(name)) if shape == "ndarray" else None
+            if dtype:
+                hinted[name] = dtype
+                seen[name].add(dtype)
     for args, kwargs in calls:
         try:
             bound = sig.bind(*args, **kwargs)
@@ -617,7 +650,8 @@ def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[s
             raise Unrecordable(_no_typecode(name, shape))
         if len(seen[name]) > 1:
             kinds = {"array": "arrays of typecodes", "memoryview": "memoryviews of formats", "ndarray": "NumPy arrays of dtypes"}[shape]
-            raise Unrecordable(f"takes {kinds} {', '.join(sorted(seen[name]))} for {name}: the port takes one element type")
+            named = ", ".join(f"{d} (its hint)" if d == hinted.get(name) else d for d in sorted(seen[name]))
+            raise Unrecordable(f"takes {kinds} {named} for {name}: the port takes one element type")
         out[name] = seen[name].pop()
     return out
 

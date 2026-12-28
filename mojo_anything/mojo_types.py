@@ -256,10 +256,13 @@ VIEW_HELPERS = """struct _HeldView:
         # PyBUF_C_CONTIGUOUS | PyBUF_FORMAT, read only: the runtime's `check_views` checked the view.
         if external_call["PyObject_GetBuffer", c_int](view._obj_ptr, Pointer(to=self), c_int(0x3C)) != 0:
             external_call["PyErr_Clear", NoneType]()
-            raise Error("BufferError: could not hold the memoryview's buffer")
+            raise Error("BufferError: could not hold the buffer")
         if self.itemsize != size_of[Scalar[dt]]() or self.len % size_of[Scalar[dt]]() != 0:
             self.release()
-            raise Error("TypeError: a memoryview whose items are not its format's")
+            raise Error("TypeError: a buffer whose items are not its format's")
+        if self.len > 0 and self.buf % align_of[Scalar[dt]]() != 0:  # a span reads aligned items (an empty one, none)
+            self.release()
+            raise Error("TypeError: a buffer whose items are not aligned")
 
     def release(mut self):
         if self.obj != 0:

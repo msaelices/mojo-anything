@@ -68,6 +68,8 @@ def ndarray_dtype(value: Any) -> str | tuple[None, str]:
         return None, f"a NumPy array of non-native byte order ({value.dtype.str})"
     if value.dtype.name not in NUMPY_DTYPES:
         return None, f"a NumPy array of dtype {value.dtype.name} (only {', '.join(NUMPY_DTYPES)})"
+    if not value.flags.aligned:
+        return None, "a NumPy array whose items are not aligned (a Mojo span reads aligned ones)"
     return value.dtype.name
 
 

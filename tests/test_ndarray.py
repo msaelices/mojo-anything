@@ -56,11 +56,15 @@ def test_the_dtype_comes_from_real_calls_and_fuzz_draws_it():
     drawn = [args[0] for args, _ in generate.calls_for(f, 30, 0, typecodes={"a": "int32"})]
     assert all(type(v) is np.ndarray and v.dtype == np.int32 for v in drawn) and any(np.iinfo(np.int32).max in v for v in drawn)
     with pytest.raises(generate.Unrecordable, match="no real call shows its dtype"):
-        generate.array_typecodes(f, [])
+        generate.array_typecodes(g, [])
     with pytest.raises(generate.Unrecordable, match="NumPy arrays of dtypes int16, int8 for a"):
         generate.array_typecodes(g, [([np.zeros(1, np.int8)], {}), ([np.zeros(1, np.int16)], {})])
     with pytest.raises(generate.Unrecordable, match=r"is given a NumPy array of 2 dimensions \(only one is taken\) for a"):
         generate.array_typecodes(g, [([np.zeros((2, 2))], {})])
+    # An NDArray hint's dtype is one more source, without real calls; one that clashes with theirs is refused.
+    assert generate.array_typecodes(f, []) == {"a": "int32"}
+    with pytest.raises(generate.Unrecordable, match=r"NumPy arrays of dtypes int32 \(its hint\), int64 for a"):
+        generate.array_typecodes(f, [([np.zeros(1, np.int64), 1], {})])
 
     def h(a: list[np.ndarray]) -> None:
         pass
@@ -108,7 +112,8 @@ def test_record_and_the_runtime_agree_on_which_ndarrays_a_port_takes():
 
     values = [np.zeros(2, dtype=d) for d in NUMPY_DTYPES] + [
         np.zeros(2, dtype=bool), np.zeros(2, dtype=np.float16), np.zeros(2, dtype=np.complex64), np.zeros(2, dtype=">u2"),
-        np.zeros((2, 2), dtype=np.int8), np.arange(6, dtype=np.int8)[::3], np.zeros(2, dtype="U3"), np.zeros(2, dtype=object)]
+        np.zeros((2, 2), dtype=np.int8), np.arange(6, dtype=np.int8)[::3], np.zeros(2, dtype="U3"), np.zeros(2, dtype=object),
+        np.frombuffer(b"\x00" + bytes(16), dtype=np.int64, offset=1)]
     for value in values:
         dtype, element = ndarray_dtype(value), ndarray_element(value)
         assert isinstance(dtype, str) == isinstance(element, str), value.dtype
@@ -186,15 +191,23 @@ def test_an_ndarray_is_read_in_place_and_released_after_the_call(tmp_path):
     readonly = np.arange(10, dtype=np.int16)
     readonly.flags.writeable = False
     assert port.isum(readonly) == 45
+    # Nothing stays held after the call, nor after the port raised: the array's references are
+    # what they were, and a resize that checks them succeeds (refcheck=False would pass anyway).
     a = np.array([-7, 1], dtype=np.int64)
-    assert port.first(a) == -7
-    a.resize(3, refcheck=False)  # nothing stays held after the call
+    before = sys.getrefcount(a)
+    assert port.first(a) == -7 and sys.getrefcount(a) == before
+    a.resize(3)
     with pytest.raises(IndexError):
         port.first(np.zeros(0, dtype=np.int64))
     xs = np.array([1.0, -1.0, 2.0])
+    before = sys.getrefcount(xs)
     with pytest.raises(ValueError, match="lengths differ"):
         port.nonneg(xs, np.zeros(1))
-    xs.resize(4, refcheck=False)  # released after the port raised too
+    assert sys.getrefcount(xs) == before
+    xs.resize(4)
+    unaligned = np.frombuffer(b"\x00" + bytes(16), dtype=np.int64, offset=1)
+    with pytest.raises(TypeError, match="not aligned"):
+        port.first(unaligned)
     assert port.nonneg(np.array([1.0, -1.0, np.nan]), np.ones(3)) == 1
     with pytest.raises(TypeError, match=r"takes xs: Span\[Int16, _\], got a NumPy array of dtype int32"):
         port.isum(np.zeros(1, dtype=np.int32))

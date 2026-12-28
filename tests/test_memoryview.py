@@ -182,6 +182,8 @@ def test_a_memoryview_is_read_in_place_and_released_after_the_call(tmp_path):
     with pytest.raises(IndexError):
         port.first(memoryview(array.array("i")))
     assert port.first(memoryview(array.array("i", [-7, 1]))) == -7
+    with pytest.raises(TypeError, match="not aligned"):  # the bindings refuse what a span cannot read
+        port.first(memoryview(bytearray(5))[1:].cast("i"))
     with pytest.raises(TypeError, match=r"takes data: Span\[UInt8, _\], got a memoryview of format 'i'"):
         port.total(memoryview(array.array("i", [1])))
     with pytest.raises(TypeError, match="with strides"):

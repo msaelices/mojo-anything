@@ -127,7 +127,7 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
 `bridge refresh`, named in the stubs, does).
 
 - Give each parameter and result the Mojo type of the original's values (`Int`, `Float64`, `Bool`,
-  `String`, `List[UInt8]` for a `bytes` and `mut List[UInt8]` for a `bytearray`, `mut List[E]` for an `array.array` and `Span[E, _]` for a `memoryview` or a NumPy array (E its typecode's element type, docs/bridge.md), `List[T]`, `List[List[T]]`, `Optional[T]`, `Tuple[...]`),
+  `String`, `List[UInt8]` for a `bytes` and `mut List[UInt8]` for a `bytearray`, `mut List[E]` for an `array.array` and `Span[E, _]` for a `memoryview` or a NumPy array (E the element type of its typecode, format or dtype, docs/bridge.md), `List[T]`, `List[List[T]]`, `Optional[T]`, `Tuple[...]`),
   then `build` (which refreshes the bindings). A `PythonObject` is a value handled through Python:
   keep it only where no Mojo type fits. A Python exception raised there loses its class unless the
   call goes through `python_call`, from the port's own runtime (docs/bridge.md, Raising Python

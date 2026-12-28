@@ -76,7 +76,7 @@ with `--fn` that cannot be bridged makes `new` fail.
 | `bytearray` (a parameter) | `mut List[UInt8]` | a `bytearray` (not a `bytes`), copied in and written back into the caller's in one go each: about 3 µs a call plus 0.1 ms per megabyte |
 | `array.array` (a parameter) | `mut List[E]`, E its typecode's element type (below) | an `array.array` of a typecode whose items are E, copied in and written back into the caller's in one go each, as a bytearray |
 | `memoryview` (a parameter) | `Span[E, _]`, E its format's element type (below) | a one-dimensional C-contiguous `memoryview` whose items are E, read in place: no copy, never written |
-| `numpy.ndarray`, `numpy.typing.NDArray[...]` (a parameter) | `Span[E, _]`, E its dtype's element type (below) | a one-dimensional C-contiguous NumPy array (exactly `numpy.ndarray`) of a native fixed-width int, float32 or float64 dtype whose items are E, read in place as a memoryview |
+| `numpy.ndarray`, `numpy.typing.NDArray[...]` (a parameter) | `Span[E, _]`, E its dtype's element type (below) | a one-dimensional C-contiguous NumPy array (exactly `numpy.ndarray`) of a native fixed-width int, float32 or float64 dtype whose items are E, aligned, read in place: its buffer held for the call, as a memoryview's |
 | `list[T]` | `List[T]` | a `list` whose items are exactly `T` |
 | `list[list[T]]`, `list[list[list[T]]]` | `List[List[T]]`, `List[List[List[T]]]` | a `list` of `list`s, down to items exactly `T` |
 | `tuple[T, U]` | `Tuple[T, U]` | a `tuple` of that length and those types |
@@ -151,14 +151,20 @@ process that loads it (checked on Linux; macOS is not covered by CI).
 
 A NumPy array parameter (`numpy.ndarray`, or `numpy.typing.NDArray[...]`) is taken the same way:
 `Span[E, _]`, E its dtype's element type (`int8` to `uint64` are `Int8` to `UInt64`, `float32` and
-`float64` are `Float32` and `Float64`), its dtype learnt from the real calls and kept in
-`unit.arrays` (the `NDArray` hint's own dtype is not read). Refused at the call, with the reason:
+`float64` are `Float32` and `Float64`), its dtype learnt from an `NDArray[np.int32]` hint (or
+`np.ndarray[Any, np.dtype[...]]`) and the real calls, and kept in `unit.arrays`; a hint and calls
+of different dtypes leave the function out (the port takes one). Refused at the call, with the reason:
 anything but exactly a `numpy.ndarray` (a masked array, a matrix), another dtype (`bool`,
 `float16`, complex, object, strings), more than one dimension, strides (`a[::2]`, a transpose),
-and a non-native byte order (`>i4` here); and an array over a bytearray or array the port changes.
+a non-native byte order (`>i4` here) and unaligned items (`np.frombuffer(b, offset=1)`; the
+bindings check a memoryview's alignment too); and an array over a bytearray or array the port
+changes.
 record refuses a function that writes into its array, or returns it, a slice of it or anything
 over the same memory (`a.data`). The bindings import nothing of NumPy: the array's buffer is held
-as a memoryview's.
+as a memoryview's. Unlike a bytearray, NumPy lets `a.resize(n, refcheck=False)` go through while
+the buffer is held: a port that runs such Python during the call (through a `PythonObject`
+parameter) leaves its span over freed memory. Flags the original changes (`a.flags.writeable =
+False`) are not recorded, as a memoryview's read-only state is not.
 
 A list of lists cannot be `mut`: writing it
 back would put new inner lists in the caller's list, where the original changes the caller's own;

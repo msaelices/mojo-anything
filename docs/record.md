@@ -46,8 +46,8 @@ each call, hold the typecode's range ends and small values (a float32's for `f`)
 parameter is the same, its format from the real calls (one 1-D C-contiguous view of a numeric
 format: a real call with another, strided or 2-D say, leaves the function out with that reason);
 its values are views over new arrays, and a function that writes into its view fails the record (the
-port reads it only). A NumPy array parameter is the same, its dtype from the real calls (1-D,
-C-contiguous, a native fixed-width int, float32 or float64); its values are new arrays. A third of the calls omit parameters with defaults, to exercise them. One in eight gives
+port reads it only). A NumPy array parameter is the same, its dtype from an `NDArray[...]` hint and the real calls (1-D,
+C-contiguous, aligned, a native fixed-width int, float32 or float64); its values are new arrays. A third of the calls omit parameters with defaults, to exercise them. One in eight gives
 same-typed parameters equal values (as copies), to reach `a == b` branches and grey colors.
 
 Without a hint, a parameter takes its default's type, or is a number when the body only does
