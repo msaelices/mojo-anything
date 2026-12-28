@@ -184,11 +184,11 @@ types:
 
 ```mojo
 @export("adler32")
-def adler32(data: ImmPointer[UInt8, ImmUntrackedOrigin], n: UInt) abi("C") -> UInt32:
+def adler32(data: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin], n: UInt) abi("C") -> UInt32:
     ...
 ```
 
-A byte buffer is an `ImmPointer[UInt8, ImmUntrackedOrigin]` (`MutPointer[..., MutUntrackedOrigin]`
+A byte buffer is an `ImmPointer[UInt8, ImmUnsafeUntrackedOrigin]` (`MutPointer[..., MutUnsafeUntrackedOrigin]`
 when not `const`) and its `size_t` a `UInt`; a `const char *` an `ImmPointer[c_char, ...]`; an
 out-pointer a `MutPointer` to its scalar; a struct a `TrivialRegisterPassable` struct of the same
 fields. An example: `tests/fixtures/c_port/port.mojo`, a port of `tests/fixtures/c/checks.c`.

@@ -92,7 +92,7 @@ def test_the_port_cannot_load_a_build_of_the_original_in_a_scratch_folder(record
         path.append(0)
         if external_call["dlopen", Int](path.unsafe_ptr(), c_int(2)) != 0:
             return 0
-    external_call["__errno_location", MutPointer[c_int, MutUntrackedOrigin]]()[] = 0
+    external_call["__errno_location", MutPointer[c_int, MutUnsafeUntrackedOrigin]]()[] = 0
     return a * 31""".format(leftover=leftover / "libchecks.so")
         port = _port(tmp_path, ("    return a * 31", body))
         assert fuzz.fuzz(recording, port, str(SOURCE), seed=3, examples=20, isolation=True).passed
@@ -112,7 +112,7 @@ def test_output_that_is_not_utf8_is_shown_and_not_appended(tmp_path):
     port.mkdir()
     (port / "port.mojo").write_text(
         'from std.ffi import c_char, c_int, external_call\n\n\n@export("echo")\n'
-        'def echo(s: ImmPointer[c_char, ImmUntrackedOrigin]) abi("C") -> c_int:\n'
+        'def echo(s: ImmPointer[c_char, ImmUnsafeUntrackedOrigin]) abi("C") -> c_int:\n'
         '    var n = 0\n    var high: c_int = 0\n'
         '    while s.unsafe_offset(n)[] != 0:\n        if UInt8(s.unsafe_offset(n)[]) >= 128:\n            high = 1\n        n += 1\n'
         '    var nl: List[UInt8] = [10]\n'

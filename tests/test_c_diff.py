@@ -68,7 +68,7 @@ def test_the_port_cannot_read_the_recording_or_the_original(recording, tmp_path)
         path.append(0)
         if external_call["open", c_int](path.unsafe_ptr(), c_int(0)) >= 0:
             return 0
-    external_call["__errno_location", MutPointer[c_int, MutUntrackedOrigin]]()[] = 0  # open's refusal set it
+    external_call["__errno_location", MutPointer[c_int, MutUnsafeUntrackedOrigin]]()[] = 0  # open's refusal set it
     return a * 31""".format(cases=recording / "cases.jsonl", source=SOURCE.resolve())
     port = _port(tmp_path, ("    return a * 31", body))
     isolated = diff.diff(recording, port, str(SOURCE), isolation=True)
@@ -142,7 +142,7 @@ def test_a_build_of_the_original_under_its_folder_cannot_be_loaded(tmp_path):
     body = """    var path = List[UInt8](String("{lib}").as_bytes())
     path.append(0)
     var handle = external_call["dlopen", Int](path.unsafe_ptr(), c_int(2))
-    external_call["__errno_location", MutPointer[c_int, MutUntrackedOrigin]]()[] = 0
+    external_call["__errno_location", MutPointer[c_int, MutUnsafeUntrackedOrigin]]()[] = 0
     if handle == 0:
         return 0
     return a * 31""".format(lib=unit / "build" / "libchecks.bin")
