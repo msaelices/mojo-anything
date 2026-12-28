@@ -1127,17 +1127,34 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=command("bridge"), description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     p_new = sub.add_parser("new", help="describe the unit and write the stubs, bindings and shim")
-    p_new.add_argument("target", help="the unit: a .py file or an importable module name")
+    p_new.add_argument("target", help="the unit: a .py file, an importable module name, or a .c file")
     p_new.add_argument("--out", type=Path, required=True, help="the port's folder")
     p_new.add_argument("--fn", action="append", dest="functions", help="bridge only this function (repeatable)")
     p_new.add_argument("--load-timeout", type=float, default=60.0)
     for name, help_text in (("refresh", "regenerate the bindings and shim from port.mojo"), ("build", "refresh, then build the extension")):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("dir", type=Path)
+        if name == "build":
+            p.add_argument("--target", help="a C unit's port: the .c file it replaces (its header is generated from it)")
+            p.add_argument("--into", type=Path, help="a C unit's port: the folder for lib<unit>.so and <unit>.h (not the port's)")
     p_check = sub.add_parser("check", help="say whether the built folder can be trusted")
     p_check.add_argument("dir", type=Path)
     p_check.add_argument("--target", help="also check bridge.json against the original")
     args = parser.parse_args(argv)
+    target = getattr(args, "target", None)
+    # A C file by its suffix, when it is a file or a path (`pkg.c` alone may be a Python module).
+    c_target = bool(target) and Path(target).suffix.lower() in (".c", ".h") and (Path(target).is_file() or os.sep in target)
+    if args.command == "new" and c_target and Path(target).suffix.lower() == ".h":
+        print(f"bridge failed: {target} is a C header: the unit is the .c file that defines the functions", file=sys.stderr)
+        return 1
+    if args.command in ("new", "build") and c_target:
+        return _main_c(args)
+    if args.command == "build" and (args.into or target):
+        parser.error("--target and --into build a C unit's port: --target names its .c file")
+    if args.command in ("refresh", "check", "build") and (Path(args.dir) / PORT_FILE).is_file() and not (Path(args.dir) / BRIDGE_FILE).is_file():
+        print(f"bridge failed: {args.dir} has no {BRIDGE_FILE}: a C unit's port has no bindings to refresh or check"
+              f" (build it: {command('bridge')} build {args.dir} --target UNIT.c --into DIR)", file=sys.stderr)
+        return 1
     try:
         if args.command == "new":
             result = new(args.target, args.out, functions=args.functions, load_timeout=args.load_timeout)
@@ -1167,6 +1184,34 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print(f"{args.dir} matches its last build")
     except BridgeFailed as e:
+        print(f"bridge failed: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _main_c(args) -> int:
+    """`new` and `build` for a C unit (#18): stubs; the library and header a C host links."""
+    from mojo_anything import c_bridge
+
+    try:
+        if args.command == "new":
+            result = c_bridge.new(args.target, args.out, functions=args.functions)
+            print(f"Bridged {len(result['functions'])} functions into {args.out}: {', '.join(result['functions'])}")
+            if result["kept_port"]:
+                print(f"kept the existing {PORT_FILE}")
+            for fn, why in sorted(result["skipped"].items()):
+                print(f"  left out {fn}: {why}")
+        else:
+            if args.into is None:
+                print("bridge failed: a C unit's port builds into a folder of its own: --into DIR", file=sys.stderr)
+                return 1
+            info = c_bridge.build(args.dir, args.target, args.into)
+            for w in info["warnings"]:
+                print(f"warning: {w}")
+            print(f"Built {info['library']} and {info['header']}: {', '.join(info['functions'])}")
+            if info["not_ported"]:
+                print(f"  not exported by the port yet: {', '.join(info['not_ported'])}")
+    except c_bridge.CBridgeFailed as e:
         print(f"bridge failed: {e}", file=sys.stderr)
         return 1
     return 0

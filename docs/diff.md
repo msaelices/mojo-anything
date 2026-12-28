@@ -192,7 +192,7 @@ A byte buffer is an `ImmPointer[UInt8, ImmUnsafeUntrackedOrigin]` (`MutPointer[.
 when not `const`) and its `size_t` a `UInt`; a `const char *` an `ImmPointer[c_char, ...]`; an
 out-pointer a `MutPointer` to its scalar; a struct a `TrivialRegisterPassable` struct of the same
 fields. An example: `tests/fixtures/c_port/port.mojo`, a port of `tests/fixtures/c/checks.c`.
-Generating these exports and a header is #18.
+`bridge new unit.c` writes these exports as stubs ([bridge.md](bridge.md#c-units-18)).
 
 - **The recording is checked first**: the same source (by name), every file the recording
   fingerprinted (the source and the headers of its own it includes) with the same hash and no new

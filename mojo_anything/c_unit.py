@@ -222,6 +222,9 @@ class Function:
     params: list[dict]  # each: {"name", "kind": scalar|string|buffer|out|struct, ...}
     returns: dict  # {"kind": void|scalar|string|struct, ...}
     line: int = 0
+    # A struct's spelling: (its tag, `point` in `typedef struct point {...} point`, or None; the
+    # struct's identity in this reading, the same for every spelling of one struct).
+    tags: dict = field(default_factory=dict)
 
     def describe(self) -> dict:
         return {"params": self.params, "returns": self.returns}
@@ -432,13 +435,14 @@ def _function(decl, node, typedefs, structs) -> Function:
                     return True
         return False
 
-    params, i = [], 0
+    params, i, tags = [], 0, {}
     while i < len(resolved):
         name, ty = resolved[i]
         if ty.kind == "scalar":
             params.append({"name": name, "kind": "scalar", "type": ty.detail})
         elif ty.kind == "struct":
             params.append({"name": name, **_struct(ty, typedefs, structs, where)})
+            tags[ty.spelling] = (ty.detail.name, id(ty.detail))
         elif ty.kind == "ptr":
             pointee: Ty = ty.detail
             target = pointee.detail if pointee.kind == "scalar" else "void" if pointee.kind == "void" else None
@@ -471,12 +475,13 @@ def _function(decl, node, typedefs, structs) -> Function:
         returns = {"kind": "scalar", "type": r.detail}
     elif r.kind == "struct":
         returns = _struct(r, typedefs, structs, where)
+        tags[r.spelling] = (r.detail.name, id(r.detail))
     elif r.kind == "ptr" and r.detail.kind == "scalar" and r.detail.detail == "char" and r.detail.const:
         returns = {"kind": "string"}
     else:
         raise CUnitError(f"{where}: its result is {r.detail if r.kind == 'other' else 'a pointer'}, which v1 cannot check"
                          " (it returns a scalar, `const char *`, a struct of scalars or nothing)")
-    return Function(decl.name, params, returns, decl.coord.line if decl.coord else 0)
+    return Function(decl.name, params, returns, decl.coord.line if decl.coord else 0, tags)
 
 
 def _check_layouts(source: Path, unit: Unit) -> None:

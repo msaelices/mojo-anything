@@ -5,7 +5,11 @@ prints the `output` under it compiled with the system's `cc` on Linux, and each
 `mojo` block prints the `output` under it on Mojo 1.3 (`tests/test_c_traps_guide.py` checks them
 all). The exported function's shape (`@export`, `abi("C")`, pointers with an untracked origin) is
 in [docs/diff.md](../../../docs/diff.md#c-units-19); `analyze` on the `.c` file names the risks
-of each function ([docs/analyze.md](../../../docs/analyze.md#c-units-20)).
+of each function ([docs/analyze.md](../../../docs/analyze.md#c-units-20)); `bridge new unit.c`
+writes the exports as stubs, and `bridge build` the library and header a C host links
+([docs/bridge.md](../../../docs/bridge.md#c-units-18)). A C host runs no Mojo `main()`: a port that
+needs Mojo's runtime (its thread pool, async tasks) calls `initialize_runtime()` (`std.runtime`)
+first.
 
 ## Integer division and remainder
 

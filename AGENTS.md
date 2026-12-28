@@ -25,6 +25,7 @@ pixi run mojo run path/to/test_x.mojo   # a Mojo test file
 pixi run python -m mojo_anything.record path/to/unit.py --out DIR   # record a unit (docs/record.md)
 pixi run python -m mojo_anything.bridge new path/to/unit.py --out PORT_DIR   # stubs + bindings (docs/bridge.md)
 pixi run python -m mojo_anything.bridge build PORT_DIR
+pixi run python -m mojo_anything.bridge build PORT_DIR --target unit.c --into DIR   # a C port: lib + header (docs/bridge.md)
 pixi run python -m mojo_anything.diff REC_DIR PORT_DIR --target path/to/unit.py   # port vs recording (docs/diff.md)
 pixi run python -m mojo_anything.fuzz REC_DIR PORT_DIR --target path/to/unit.py   # fresh inputs through both (docs/fuzz.md)
 pixi run python -m mojo_anything.bench REC_DIR PORT_DIR --target path/to/unit.py   # original vs port timing (docs/bench.md)

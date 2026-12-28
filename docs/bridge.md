@@ -360,3 +360,74 @@ shim's class keeps the original's name and signatures, wraps the Mojo value, def
 special methods the original defines (`__hash__ = None` after an `__eq__` without `__hash__`),
 and exposes each field as a property whose getter returns a read-only view (of a list, a list
 that refuses changes, its rows too) and whose setter rebuilds the instance from its state.
+
+## C units (#18)
+
+```sh
+pixi run python -m mojo_anything.bridge new path/to/unit.c --out ports/unit            # port.mojo's stubs
+pixi run python -m mojo_anything.bridge build ports/unit --target path/to/unit.c --into build/unit   # lib + header
+```
+
+A C unit's port is `port.mojo` alone (and the `.mojo` files it imports): no bindings, shim or
+`bridge.json`, since `diff`, `fuzz` and `gate` call its exports directly, and the folder holds
+nothing else ([diff.md](diff.md#c-units-19)). `refresh` and `check` have nothing to do there.
+
+`new` reads the declarations as `record` does (`c_unit`: the v1 types), runs
+[`analyze`](analyze.md#c-units-20) and refuses a unit it blocks, and writes one stub per function
+with external linkage, under the original's C name, never overwriting an existing `port.mojo`.
+`--fn` repeats; a function v1 or analyze leaves out is listed with why (and refused when asked for
+by `--fn`), and so is `main`: a library exports none.
+
+| C | Mojo, in the stub |
+| --- | --- |
+| a scalar | its `std.ffi` name, at the target's width (`c_int`, `c_long`, `c_size_t`, `c_char`, `c_double`...), or `Int32`, `UInt8`... for the fixed-width ones, `Bool` for `bool` |
+| `const char *` parameter | `ImmPointer[c_char, ImmUnsafeUntrackedOrigin]` |
+| `const char *` result | `Optional[ImmPointer[c_char, ImmUnsafeUntrackedOrigin]]` (NULL is `None`) |
+| a byte buffer and its length | `ImmPointer[UInt8, ImmUnsafeUntrackedOrigin]` (`MutPointer[..., MutUnsafeUntrackedOrigin]` when not `const`; the element type of `char` is `c_char`, of `void` `UInt8`), then the length's `c_size_t` |
+| an out-pointer to a scalar | `MutPointer[T, MutUnsafeUntrackedOrigin]` |
+| a struct by value | a `TrivialRegisterPassable` struct of the same name and fields, in C's order: one per struct, whatever its spellings (`struct point` and `point_t` are one struct) |
+
+A function, struct, field or parameter named like a Mojo keyword (`out`, `ref`, `match`, `class`),
+or like a name `port.mojo` already uses (`abort`, a function's name for a struct, a type the
+signature spells for a parameter: `struct box box`), gets a trailing
+`_` in Mojo. That name is not part of the C ABI: the symbol is `@export`'s, a field's place its
+order. A stub aborts with `NotImplementedError: <name> is not ported yet`, which gate refuses to
+call done.
+
+An `abi("C")` function cannot raise: report an error as the original does (a return code, a NULL
+result, `errno`: [languages/c.md](../skills/mojo-anything/languages/c.md#errno-is-a-result)). A C
+host runs no Mojo `main()`, so Mojo's runtime is not started: a function that needs it (its thread
+pool, async tasks) calls `initialize_runtime()` (from `std.runtime`) first. Most ports need none,
+and the stubs leave it out.
+
+`build` compiles `port.mojo` with `mojo build --emit shared-lib --fp-mode contract=off` into
+`--into`, as `lib<unit>.so` (`lib<unit>.dylib` on macOS, its install name `@rpath/...`, signed
+again), and writes `<unit>.h` next to it. `--into` is neither the port folder (it holds only
+`.mojo` files) nor the unit's own folder, and a `<unit>.h` there that bridge did not generate is
+never replaced: the generated header has the original's name, and the original's must survive.
+
+Mojo emits no header; this one is generated from the original's declarations of the functions the
+library exports (a function not ported yet is listed, and left out of the header), with the
+structs they pass defined once each as the original names them (`struct box`, a typedef, its other
+spellings typedefs of it) and the standard headers their types need. It holds those functions
+only: the original's globals, macros and enums are not part of a port. Before writing it (the
+library and the header are replaced together), the C compiler checks it: alone, with `CFLAGS` and
+as C99, and its prototypes in one translation unit after the original's source, where a prototype
+that differs from the original's declaration is an error. The header says what the original
+declares, not what `port.mojo` exports: that the port takes and returns the same is what `diff`,
+`fuzz` and `gate` check, so run them first.
+
+A C host builds against the header in place of the original's and links `-l<unit>`:
+
+```sh
+cc host.c -I build/unit -L build/unit -l<unit> -Wl,-rpath,"$PWD/build/unit"   # or '$ORIGIN/...' relative to the host
+```
+
+The library needs Mojo's own runtime libraries (`libKGENCompilerRTShared.so` and others), found
+through the absolute `RUNPATH` Mojo gives it: the `lib` folder of the environment that built it.
+It runs where that environment is; a host shipped elsewhere ships those libraries too.
+
+`tests/test_c_bridge.py` builds `tests/fixtures/c_host/host.c` against the original's header and
+library and against the generated ones, and checks that both print the same.
+
+There is no static library: Mojo emits none.
