@@ -54,6 +54,32 @@ gate stops there.
 The held-out inputs come from the original as it is now, so a port that memorized the recording
 fails them. Their seed is random unless `--seed` is given, and always on the first line.
 
+## C units (#19)
+
+```sh
+pixi run python -m mojo_anything.gate REC_DIR PORT_DIR --target path/to/unit.c
+```
+
+For a C unit's recording, the port folder is as for [diff](diff.md#c-units-19): `port.mojo` and
+the port's other Mojo files, tests included (`test_*.mojo`, importing `port`), nothing else. The
+checks are the same, with these differences:
+
+- `recording` is diff on the C unit, which builds `port.mojo` fresh; `build-warnings` reads that
+  build's warnings.
+- `recording-rerun` compiles the original again and calls it on every recorded case: each must
+  give the recorded outcome again (a crash the same crash, a timeout a timeout).
+- `held-out-fresh` is fuzz on the C unit; `held-out-near` changes one argument of each recorded
+  call as for Python (an int ±1, a string a byte longer or shorter, a struct missing a field). A
+  change the C type cannot hold (an int past its range, a NUL in a string, a struct missing a
+  field) is not comparable, as an input the original crashes on is not. A buffer is not changed.
+- `port-files` refuses a link or any file but `.mojo` files (diff refuses them already).
+- `literals` reads the original's source and headers for the numbers and strings it spells.
+- `original-mention` looks for the source's name and path.
+- `python-calls`, `class-fields` and `self-contained-run` do not apply. A C port calls native
+  code through `external_call` as a matter of course, has no classes, and ships as the library
+  `port.mojo` builds, with no shim. diff has already run that library with nothing of
+  mojo-anything in it.
+
 ## Declaring calls into Python
 
 DECISIONS.md S3: a port may call back into Python for what Mojo lacks, if each call is declared

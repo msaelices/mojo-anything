@@ -122,6 +122,7 @@ def diff_c(verified: Verified, recording_dir: Path, port_dir: Path, *, known_dif
                                "appended_sha256": sidecar["appended"]["sha256"], "extension_sha256": hashlib.sha256(library.read_bytes()).hexdigest()})
         result.known = d.read_known_diffs(known_path, {c.fn for c in rec.cases})
         result.warnings += [f"mojo build: {w}" for w in warnings]
+        result.build_warnings = list(warnings)
         description = {**rec.unit, "allow_missing": True}
         if isolation:
             description["isolate"] = {"denied": denied_paths(source, rec.fingerprint, recording_dir, port_dir, Path(scratch)), "writable": [scratch]}
@@ -177,3 +178,25 @@ def _count(result, case, expected: dict, got: dict, found) -> None:
         group.append({"call": call, "repeat": True})
         return
     group.append({"call": call, "args": expected["args"], "kwargs": expected["kwargs"], "where": where, "how": how})
+
+
+def rerun(rec, source: Path, load_timeout: float) -> tuple[list[str], int]:
+    """gate's `recording-rerun` for a C unit: the original compiled again and called on every
+    recorded case, in one worker: the calls whose outcome differs from the recorded one (a crash
+    must be the same crash, a timeout a timeout), and how many were compared."""
+    from mojo_anything import c_unit
+    from mojo_anything.c_record import case_of
+    from mojo_anything.cases import case_line
+    from mojo_anything.diff import _call_text
+    from mojo_anything.record import DEFAULT_TIMEOUT
+
+    per_call = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
+    mismatched = []
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-c-rerun-") as scratch:
+        library = c_unit.compile_library(Path(source), Path(scratch) / f"lib{Path(source).stem}.so")
+        with CLibrary(library, rec.unit, load_timeout) as original:
+            for case in rec.cases:
+                again = case_of(case.fn, case.args, original.call(case.fn, case.args, per_call), case.src)
+                if again is None or case_line(again) != case_line(case):
+                    mismatched.append(_call_text(case))
+    return mismatched, len(rec.cases)

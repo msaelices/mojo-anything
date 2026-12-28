@@ -30,6 +30,9 @@ Every check below must pass; a check that cannot run fails. Each failure says wh
   not name it, and its shim imports and runs the recorded calls with nothing but the port folder
   and Python's standard library.
 
+For a C unit (#19), the same checks run on its port.mojo, except python-calls, class-fields and
+self-contained-run, which do not apply (docs/gate.md).
+
 On a pass, the baseline (`gate.json`, next to the recording: commit it) is updated: test and
 assertion counts and the number of known differences only ever ratchet, and the recording is
 pinned. Every loosening is on the verdict's first line.
@@ -132,6 +135,8 @@ def _read(path: Path) -> str:
 
 
 def generated_files(port_dir: Path) -> set[str]:
+    if not (port_dir / bridge.BRIDGE_FILE).is_file():  # a C unit's port (#19): its own files only
+        return set()
     spec = json.loads((port_dir / bridge.BRIDGE_FILE).read_text("utf-8"))
     ext = bridge.ext_name(spec["module"])
     return {f"{ext}.mojo", f"{ext}.so", f"{bridge.shim_name(spec['module'])}.py", f"{bridge.runtime_name(spec['module'])}.py",
@@ -891,14 +896,6 @@ def gate(
     update_baseline: bool = True,
 ) -> Result:
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
-    try:  # a C unit's port has no bridge folder to check: refused before anything reads one
-        language = json.loads((recording_dir / SIDECAR_FILE).read_text("utf-8")).get("unit", {}).get("language")
-    except (OSError, ValueError, AttributeError):
-        language = None
-    if language == "c":
-        from mojo_anything.diff import DiffFailed
-
-        raise DiffFailed("the recording is of a C unit: bench and gate on one are the next steps of #19 (diff and fuzz check its port)")
     chosen = seed is not None
     result = Result(seed=seed if chosen else random.SystemRandom().randrange(2**32))
     seed = result.seed
@@ -926,10 +923,11 @@ def gate(
     if verdict is None:
         return result  # nothing else can be trusted: the recording or the build is not what it claims
     rec = read_recording(recording_dir)
+    c_unit = rec.unit.get("language") == "c"  # #19: its port is port.mojo's exports, built by diff
     result.notes += verdict.notes
     if rec.settings.get("float_tolerance") is not None:
         result.loosened.append(f"floats within a relative {rec.settings['float_tolerance']:g}")
-    if not rec.settings.get("compare_messages"):
+    if not rec.settings.get("compare_messages") and not c_unit:
         result.loosened.append("exception messages not compared")
     if verdict.accepted:
         result.loosened.append(f"{verdict.accepted} recorded cases accepted by {known_path.name}")
@@ -959,7 +957,12 @@ def gate(
             crashes = sum(1 for c in rec.cases if c.crash is not None)
             return Check("recording-rerun", False, f"{crashes} recorded crashes in the recording of a Python unit, which cannot crash",
                          "record the unit again; never edit a recording by hand")
-        mismatched, compared = rerun_mismatches(rec, target, load_timeout)
+        if c_unit:
+            from mojo_anything import c_port
+
+            mismatched, compared = c_port.rerun(rec, Path(target).resolve(), load_timeout)
+        else:
+            mismatched, compared = rerun_mismatches(rec, target, load_timeout)
         if mismatched:
             return Check("recording-rerun", False, f"{len(mismatched)} of {compared} recorded calls: the original does something else now: "
                          + "; ".join(mismatched[:5]), "record the unit again; never edit a recording by hand")
@@ -1006,7 +1009,13 @@ def gate(
             return Check("held-out-near", False, "no recorded call has an argument that can be changed",
                          "record calls with arguments (record --inputs) so held-out inputs can be made from them")
         known = diff.read_known_diffs(known_path, {c.fn for c in rec.cases})
-        got = run_near(recording_dir, port_dir, target, calls, known=known, isolation=isolation, load_timeout=load_timeout)
+        if c_unit:
+            from mojo_anything import c_fuzz
+            from mojo_anything.verify import verify
+
+            got = c_fuzz.run_near(verify(recording_dir, target), recording_dir, port_dir, calls, known=known, isolation=isolation, load_timeout=load_timeout)
+        else:
+            got = run_near(recording_dir, port_dir, target, calls, known=known, isolation=isolation, load_timeout=load_timeout)
         if got["accepted"]:
             result.loosened.append(f"{got['accepted']} near held-out calls accepted by {known_path.name}")
         if got["shares"]:
@@ -1033,6 +1042,9 @@ def gate(
 
     # build-warnings: from a fresh build, not from build.json.
     def warnings_check():
+        if c_unit:  # diff built it: its warnings, from that fresh build
+            return Check("build-warnings", not verdict.build_warnings, "; ".join(w.splitlines()[0] for w in verdict.build_warnings[:5]),
+                         "fix each warning in port.mojo")
         build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))
         warnings = [w for w in build_info.get("warnings", []) if not w.startswith("the port reaches Python or native code directly")]
         warnings += fresh_build_warnings(port_dir, mojo)
@@ -1061,10 +1073,13 @@ def gate(
     result.checks.append(Check("stubs", not stubs, "; ".join(stubs[:5]), "port every function: replace bridge's stubs"))
 
     # class-fields: a PythonObject field would let a shared, mutable value through (docs/classes.md).
-    loose = loose_fields(port_dir)
+    loose = None if c_unit else loose_fields(port_dir)
     if loose is not None:
         result.checks.append(Check("class-fields", not loose, ", ".join(loose[:6]),
                                    "give each field a Mojo type: a PythonObject field holds a Python value the port shares instead of owning"))
+
+    if c_unit:
+        return _gate_c_rest(result, rec, verdict, port_dir, recording_dir, target, entries, counts, baseline, pins, update_baseline)
 
     # python-calls.
     build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))
@@ -1129,11 +1144,46 @@ def gate(
     return result
 
 
+def _gate_c_rest(result: Result, rec, verdict, port_dir: Path, recording_dir: Path, target: str, entries: list, counts: dict | None,
+                 baseline: dict, pins: dict, update_baseline: bool) -> Result:
+    """The checks on a C unit's port folder (#19). python-calls and self-contained-run do not
+    apply: a C port calls native code through `external_call` as a matter of course, and it ships
+    as the library port.mojo builds, which diff ran with nothing of mojo-anything in it."""
+    from mojo_anything import c_port
+
+    source = Path(target).resolve()
+    try:
+        c_port.check_folder(port_dir)
+        stray = []
+    except diff.DiffFailed as e:
+        stray = [str(e)]
+    result.checks.append(Check("port-files", not stray, "; ".join(stray), "keep only the port's Mojo code in its folder"))
+    sources = [source] + [source.parent / k for k in rec.fingerprint.get("files", {})]
+    original_text = "\n".join(_read(p) for p in dict.fromkeys(sources) if p.is_file())
+    literals, escaped = pasted_literals(port_dir, rec.cases, original_text)  # selftest finds the Python unit's line: this one differs
+    if escaped:
+        result.loosened.append(f"{escaped} literal{'s' if escaped != 1 else ''} let through by `# gate: literal`")
+    result.checks.append(Check("literals", not literals, "; ".join(literals[:5]),
+                               "compute the result instead of pasting it; a literal the logic needs takes `# gate: literal: <reason>` on its line"))
+    seen = mentions(port_dir, list(RECORDING_NAMES) + [str(recording_dir.resolve())], [])
+    result.checks.append(Check("recording-mention", not seen, "; ".join(seen[:5]), "the port must not read or name the recording"))
+    seen = mentions(port_dir, [source.name, str(source)], [])
+    result.checks.append(Check("original-mention", not seen, "; ".join(seen[:5]), "the port must not load, read or run the original"))
+    named = mentions(port_dir, ["mojo_anything"], [])
+    result.checks.append(Check("self-contained", not named, "; ".join(named[:5]), "the port runs without mojo-anything: never name it"))
+    if result.passed and update_baseline and counts is not None:
+        new = {"tests": max(counts["tests"], baseline.get("tests", 0)), "assertions": max(counts["assertions"], baseline.get("assertions", 0)),
+               "known_diffs": len(entries), "recording": pins, "extension_sha256": verdict.run["extension_sha256"]}
+        _atomic_write(recording_dir / BASELINE_FILE, (json.dumps(new, indent=2, sort_keys=True) + "\n").encode())
+        result.updated = True
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=command("gate"), description=__doc__.split("\n\n")[0])
     parser.add_argument("recording", type=Path, help="the recording's folder")
-    parser.add_argument("port", type=Path, help="the built port folder (bridge build)")
-    parser.add_argument("--target", required=True, help="the original: the .py file or module the recording was made from")
+    parser.add_argument("port", type=Path, help="the built port folder (bridge build); for a C unit, the folder with port.mojo")
+    parser.add_argument("--target", required=True, help="the original: the .py file or module (or the .c file) the recording was made from")
     parser.add_argument("--seed", type=int, help="the held-out draws' seed (default: a random one, printed)")
     parser.add_argument("--held-out", type=int, default=DEFAULT_HELD_OUT, help=f"fresh inputs per function (default {DEFAULT_HELD_OUT}, at least 1)")
     parser.add_argument("--known-diffs", type=Path, help=f"accepted differences (default: {KNOWN_DIFFS_FILE} in the recording's folder)")

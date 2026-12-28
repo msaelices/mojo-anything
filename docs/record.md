@@ -227,7 +227,7 @@ out (the clock, `rand`). More than a fifth of a function's calls crashing is war
 record. A function the stand-in headers compile in and libc's headers compile out fails the
 record; one the other way round (exported, not read) is warned about. The
 recording is `recording-c@1`. `diff` and `fuzz` check a port of it ([diff.md](diff.md#c-units-19),
-[fuzz.md](fuzz.md#c-units-19)); `gate` on a C unit is the next step of #19.
+[fuzz.md](fuzz.md#c-units-19)), and `gate` decides whether it is done ([gate.md](gate.md#c-units-19)).
 
 ## Limits for now
 
