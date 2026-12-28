@@ -23,7 +23,7 @@ from collections import Counter
 from pathlib import Path
 
 from mojo_anything import c_unit
-from mojo_anything.cases import Case, Recording, decode_value, encode_value, write_recording
+from mojo_anything.cases import Case, Recording, case_line, decode_value, encode_value, write_recording
 from mojo_anything.lock import unit_lock
 
 MANY_CRASHES = 0.2  # warn when more than this share of a function's calls crash
@@ -115,6 +115,9 @@ def generate(fn: c_unit.Function, count: int, seed: int) -> list[list]:
 # ---------------------------------------------------------------------------------------------
 
 
+ANSWER_GRACE = 30.0  # seconds past a call's own timeout before its worker counts as stuck
+
+
 class CLibrary:
     """A compiled C library, called through `_c_worker` in its own process."""
 
@@ -154,7 +157,7 @@ class CLibrary:
         an answer that does not come, or is not one the worker writes, is an error, never a value."""
         self.proc.stdin.write(json.dumps({"fn": fn, "args": [encode_value(a) for a in args], "timeout": timeout}) + "\n")
         self.proc.stdin.flush()
-        ready, _, _ = select.select([self.proc.stdout], [], [], timeout + 30)
+        ready, _, _ = select.select([self.proc.stdout], [], [], timeout + ANSWER_GRACE)
         if not ready:
             self.proc.kill()
             raise CRecordFailed(f"the C worker running {self.what} did not answer a call to {fn}")
@@ -188,6 +191,9 @@ class CLibrary:
 
     def __exit__(self, *exc):
         self.close()
+
+
+NOT_TEXT = "printed or returned bytes that are not UTF-8, which a recording (text) cannot hold"
 
 
 def case_of(fn: str, args: list, out: dict, src: str) -> Case | None:
@@ -267,6 +273,7 @@ def record_c(target: str, out: Path, *, functions: list[str] | None = None, inpu
             again = [second.call(fn, args, timeout) for fn, args, _ in reversed(calls)][::-1]
     cases: list[Case] = []
     invalid = Counter()
+    not_text = Counter()  # calls whose output or result holds bytes that are not UTF-8
     unstable: dict[str, str] = {}
     for (fn, args, src, a), b in zip(answers, again):
         if a != b:
@@ -278,7 +285,17 @@ def record_c(target: str, out: Path, *, functions: list[str] | None = None, inpu
             if src == "inputs":
                 raise CRecordFailed(f"--inputs: {a['invalid']}")
             continue
+        try:
+            case_line(case).encode("utf-8")
+        except UnicodeEncodeError:  # a recording holds text: these bytes have no place in it
+            if src == "inputs":
+                raise CRecordFailed(f"--inputs: {fn}({json.dumps([encode_value(x) for x in args])[1:-1][:120]}) {NOT_TEXT}") from None
+            not_text[fn] += 1
+            continue
         cases.append(case)
+    for fn, n in not_text.items():
+        if not any(c.fn == fn for c in cases) and fn not in unstable:
+            unstable[fn] = f"every call {NOT_TEXT}"
     for fn, why in unstable.items():
         report.skipped[fn] = why
         unit.functions.pop(fn, None)
@@ -290,6 +307,9 @@ def record_c(target: str, out: Path, *, functions: list[str] | None = None, inpu
     for fn, n in sorted(invalid.items()):
         if fn in unit.functions:
             report.warnings.append(f"{fn}: {n} generated calls left out, their arguments do not fit the C types")
+    for fn, n in sorted(not_text.items()):
+        if fn in unit.functions:
+            report.warnings.append(f"{fn}: {n} generated call{'s' if n != 1 else ''} left out: {NOT_TEXT}")
     if not cases:
         raise CRecordFailed("no case could be recorded")
     for c in cases:
