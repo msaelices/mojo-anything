@@ -2,11 +2,10 @@
 # original's C name, with the C calling convention.
 #
 # The original takes one byte per step through a 256-entry table. This port takes eight
-# ("slicing-by-8", as zlib does): table k gives the register's change from a byte that still has
+# (slicing-by-8, Intel's method): table k gives the register's change from a byte that still has
 # k more bytes to pass through, so the eight bytes' changes are looked up independently and
-# xored together. Both supported platforms (x86-64, arm64) are little-endian, which the word
-# assembly below assumes: byte j of the eight lands in bits 8j of `lo`/`hi`, as `crc ^ byte` does
-# in the original.
+# xored together. `_word` puts byte j in bits 8j by shifts, as `crc ^ byte` lines them up in the
+# original, so the result does not depend on the host's byte order (a plain 32-bit load would).
 from std.builtin.globals import global_constant
 from std.ffi import c_size_t
 
@@ -52,9 +51,10 @@ def crc32_raw(
     size: c_size_t,
     crc: UInt32,
 ) abi("C") -> UInt32:
-    ref t = global_constant[
-        TABLES
-    ]()  # in static memory, as the original's table
+    # The tables in static memory, as the original's.
+    ref t = global_constant[TABLES]()
+    # No buffer reaches 2^63 bytes (where Int(size) would go negative): both sides are undefined
+    # long before, reading past the end of memory.
     var n = Int(size)
     var c = crc
     var i = 0

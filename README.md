@@ -28,6 +28,9 @@ mojo-anything and called from Python:
 Each matches its original on every recorded call and on thousands of new ones, with no
 tolerance.
 
+The more work a call does, the bigger the gain. Very short calls gain little (6-letter words,
+5x; 16 characters of text, 3.7x), because the time goes to getting into and out of Mojo.
+
 And one C port, called from C, against the original built with `cc -O2`:
 
 | Code | Input | C | Mojo port | Speedup |
@@ -37,9 +40,6 @@ And one C port, called from C, against the original built with `cc -O2`:
 
 The straight C port ran as fast as the original; the gain is the optimization step's
 (slicing-by-8), checked against the recording like the rest.
-
-The more work a call does, the bigger the gain. Very short calls gain little (6-letter words,
-5x; 16 characters of text, 3.7x), because the time goes to getting into and out of Mojo.
 
 ## Quick start
 

@@ -8,28 +8,36 @@ optimizations, both libraries in one C program.
 | Folder | What |
 | --- | --- |
 | `original/` | `crc32.c`, extracted from FreeBSD with its terms (see `NOTICE.md`) |
-| `port/` | `port.mojo`, and `test_crc32.mojo` (the check value, the table, chaining, and the eight-byte loop against the original's on every length up to 80) |
+| `port/` | `port.mojo` (the two functions; the original's exported `crc32_tab` is not ported: a C host that reads the table links the original), and `test_crc32.mojo` (the check value, the table, chaining, and the eight-byte loop against the original's on every length up to 80) |
 | `recording/` | 452 recorded cases and `gate.json` |
 | `inputs.jsonl` | 85 calls added to the generated ones: the empty buffer, CRC-32's check input `123456789`, a pangram, `00`, `ff ff ff ff`, every byte value, seeded random buffers of 7 to 16,384 bytes (around multiples of 8 and 4096), and `crc32_raw` on them from three registers |
+| `straight.mojo` | step 1, the straight port, for the timings below |
 | `time_sizes.c` | the by-size timings below |
 
 ## The verdict
+
+The first pass, which wrote `gate.json`:
 
 ```
 gate: PASS [held-out seed 1053475266; no gate.json yet: nothing to ratchet against; this pass sets it]
 ```
 
-To check it again, from the repo root, on a copy (gate writes `gate.json` into the recording):
+A C recording names its compiler, flags and platform (`cc (GCC) 16.2.1 20260810`, `-O2`,
+linux-x86_64), and diff and gate trust it only there: with another compiler they refuse it
+("record the unit again"). Recording is deterministic, so on another machine record the unit
+again from `inputs.jsonl`, check that it gives the committed cases byte for byte, and gate the port
+against that (from the repo root, on a copy: gate writes `gate.json`):
 
 ```sh
 tmp="$(mktemp -d)"
 cp -r demo/crc32 "$tmp/"
-pixi run python -m mojo_anything.gate "$tmp/crc32/recording" "$tmp/crc32/port" --target "$tmp/crc32/original/crc32.c"
+pixi run python -m mojo_anything.record "$tmp/crc32/original/crc32.c" --out "$tmp/rec" --inputs "$tmp/crc32/inputs.jsonl"
+cmp "$tmp/rec/cases.jsonl" demo/crc32/recording/cases.jsonl && echo "the recording holds here"
+pixi run python -m mojo_anything.gate "$tmp/rec" "$tmp/crc32/port" --target "$tmp/crc32/original/crc32.c"
 ```
 
-A C recording names its compiler (`cc (GCC) 16.2.1`, `-O2`, linux-x86_64): on another machine,
-gate's `recording-rerun` compiles the original again and runs every recorded call on it, so the
-recording is trusted only as long as that gives every recorded result.
+On the recording's own compiler, gate on the committed recording passes as it is.
+`tests/test_demo_crc32.py` does the first three steps and a diff on every run of the tests.
 
 **No loosening**: all 452 recorded cases match, with no known differences. gate's held-out
 inputs (100 fresh, 428 near the recorded ones) and `fuzz` with 1000 inputs per function found no
@@ -41,9 +49,10 @@ difference, after each step below.
 table is not pasted in: it is computed at compile time (`comptime TABLES = _tables()`) from the
 polynomial, and kept in static memory (`global_constant`), as C keeps `crc32_tab`. gate passed
 on the first build, and bench found it **the same speed** as the original (1.01x, 1.02x): both
-compilers make the same loop of the table.
+compilers make the same loop of the table. It is `straight.mojo`.
 
-**2. The optimization step** (`skills/mojo-anything/optimize.md`): slicing-by-8, as zlib does.
+**2. The optimization step** (`skills/mojo-anything/optimize.md`): slicing-by-8 (Intel's method; zlib uses
+related table methods in C: slicing-by-4 through 1.2.11, braids since).
 Table k gives the register's change from a byte with k more bytes still to pass through it, so
 eight bytes are looked up independently and xored together, instead of each waiting for the
 last. The last 0 to 7 bytes go one at a time, as before. A new test compares it with the original's
@@ -73,8 +82,8 @@ one pinned CPU):
 | 1,048,576 | 2.15 ms (0.49 GB/s) | 1.01x | 510 µs (2.06 GB/s), **4.2x** |
 
 The original built with `cc -O3 -march=native` is no faster (the same 0.49 GB/s): its loop is one
-chain of dependent loads, which no flag breaks. The speedup is the algorithm's, not Mojo's over C:
-zlib does the same in C. The port made it a small change, checked against the
+chain of dependent loads, which no flag breaks. The speedup is the algorithm's, not Mojo's over C.
+The port made it a small change, checked against the
 recording, with the table still derived at compile time rather than 2048 constants pasted in.
 
 To run it:
@@ -83,6 +92,7 @@ To run it:
 s="$(mktemp -d)"
 cc -O2 -shared -fPIC demo/crc32/original/crc32.c -o "$s/original.so"
 pixi run mojo build demo/crc32/port/port.mojo --emit shared-lib -o "$s/port.so"
+pixi run mojo build demo/crc32/straight.mojo --emit shared-lib -o "$s/straight.so"  # step 1
 cc -O2 demo/crc32/time_sizes.c -o "$s/time_sizes" -ldl
 taskset -c 2 "$s/time_sizes" "$s/original.so" "$s/port.so"
 ```
