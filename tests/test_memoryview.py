@@ -251,3 +251,36 @@ def test_analyze_gives_a_memoryview_its_risk_and_blocks_what_record_refuses(tmp_
     assert not [f for f in report["findings"] if "no Mojo form" in f["why"]]
     text = json.dumps(analyze.analyze_unit(str(unit), None, matrix=capabilities.load("1.3.0")), default=str)
     assert "has a memoryview inside the parameter rs" in text and "a method takes a memoryview (v)" in text
+
+
+def test_record_keeps_the_originals_own_memoryview_behavior_and_refuses_returning_its_view(tmp_path):
+    unit = tmp_path / "pk.py"
+    unit.write_text("import copy\nimport pickle\n\n\ndef f(n: int) -> str:\n    try:\n        pickle.dumps(memoryview(b'ab'))\n        return 'pickled'\n"
+                    "    except TypeError as e:\n        return 'TypeError: ' + str(e)\n\n\n"
+                    "def g(n: int) -> str:\n    try:\n        copy.copy(memoryview(b'ab'))\n        return 'copied'\n    except TypeError as e:\n        return 'TypeError: ' + str(e)\n")
+    record.record(str(unit), tmp_path / "rec", count=5)
+    oks = {json.loads(line)["ok"] for line in (tmp_path / "rec" / "cases.jsonl").read_text().splitlines()}
+    assert oks == {"TypeError: cannot pickle memoryview objects"}, oks
+    for body in ("return v", "return v[1:]", "return (len(v), memoryview(v))"):
+        shares = tmp_path / "shares.py"
+        shares.write_text(f"def ident(v: memoryview) -> object:\n    {body}\n")
+        inputs = tmp_path / "in.jsonl"
+        inputs.write_text(json.dumps({"fn": "ident", "args": [{"$memoryview": ["B", [1, 2]]}], "kwargs": {}}) + "\n")
+        with pytest.raises(record.RecordFailed, match="returned its memoryview argument, or a view over the same memory"):
+            record.record(str(shares), tmp_path / "rec2", inputs=inputs, count=5)
+
+
+def test_record_and_the_runtime_agree_on_which_memoryviews_a_port_takes():
+    from mojo_anything.cases import view_typecode
+    from mojo_anything.port_runtime import array_element, view_element
+
+    released = memoryview(b"x")
+    released.release()
+    views = [memoryview(array.array(tc, [1])) for tc in "bBhHiIlLqQfd"] + [
+        memoryview(b"ab"), memoryview(b"ab").cast("c"), memoryview(b"abcd")[::2], memoryview(b"abcd").cast("B", (2, 2)),
+        memoryview(b"abcdefgh").cast("e"), memoryview(b"abcdefgh").cast("?"), memoryview(b"abcdefgh").cast("P"), released]
+    for view in views:
+        typecode, element = view_typecode(view), view_element(view)
+        assert isinstance(typecode, str) == isinstance(element, str), view
+        if isinstance(typecode, str):
+            assert array_element(typecode) == element

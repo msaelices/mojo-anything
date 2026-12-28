@@ -58,7 +58,7 @@ from typing import Any
 
 from mojo_anything import bridge, diff, fuzz
 from mojo_anything.cases import (CASES_FILE, SIDECAR_FILE, Case, UnencodableValue, _atomic_write, _call_key, decode_value,
-                                 encode_value, read_recording, view_typecode)
+                                 copy_value, encode_value, read_recording, view_typecode)
 from mojo_anything.diff import KNOWN_DIFFS_FILE, Port, _accepted_by, compare, denied_paths, preflight, run_on_port
 from mojo_anything.lock import LOCK_FILE
 from mojo_anything.verify import rerun_mismatches
@@ -563,7 +563,7 @@ def near_calls(cases: list[Case], seed: int) -> list[tuple]:
         slots = [("a", i) for i in range(len(case.args))] + [("k", k) for k in sorted(case.kwargs)]
         rng.shuffle(slots)
         for kind, key in slots:
-            args, kwargs = copy.deepcopy(case.args), copy.deepcopy(case.kwargs)
+            args, kwargs = copy_value(case.args), copy_value(case.kwargs)
             target = args if kind == "a" else kwargs
             changed, target[key] = nudge(target[key], rng)
             if not changed:

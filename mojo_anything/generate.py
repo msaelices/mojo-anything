@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import array
 import ast
-import copy
 import inspect
 import math
 import os
@@ -20,7 +19,7 @@ import typing
 from dataclasses import dataclass
 from typing import Any
 
-from mojo_anything.cases import view_typecode
+from mojo_anything.cases import copy_value, view_typecode
 
 EDGE_INTS = [0, 1, -1, 2, -2, 7, 10, 255, 256, -129, 2**31 - 1, -(2**31), 2**53, 2**63 - 1, -(2**63), 2**63, 2**64, -(2**70)]
 EDGE_FLOATS = [
@@ -632,7 +631,7 @@ def calls_for(fn, count: int, seed: int, placeholders: frozenset[str] = frozense
             # grey colors, a == b branches), as a copy so they are not the same object.
             key = repr(p.shape)
             if i % 8 == 5 and key in chosen:
-                value = copy.deepcopy(chosen[key])
+                value = copy_value(chosen[key])
             chosen.setdefault(key, value)
             if p.kind == "keyword":
                 kwargs[p.name] = value

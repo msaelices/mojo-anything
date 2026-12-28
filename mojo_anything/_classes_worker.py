@@ -492,8 +492,9 @@ def copied_args(fn, args: list, kwargs: dict) -> list:
         classes = {v: n for n, v in vars(module).items() if inspect.isclass(v) and v.__module__ == module.__name__}
         try:
             params = describe.describe(func, module, classes, method=func is not fn)["params"]
-            # An array.array is a `mut List[E]` once the port declares it so: taken as a copy too.
-            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[") or p.get("array")}
+            # An array.array is a `mut List[E]` once the port declares it so: taken as a copy too. A
+            # memoryview is a `Span[E, _]`: whatever the port returns of it is a new value.
+            _CONVERTED[func] = {p["name"] for p in params if p["mojo"].startswith("List[") or p.get("array") or p.get("view")}
         except generate.Unrecordable:  # bridge does not bridge it either: there is no port of it
             _CONVERTED[func] = set()
     if not _CONVERTED[func]:
@@ -511,6 +512,10 @@ def shared_rows(result, copied: list = ()) -> str | None:
     a row of one, so it returns a copy too. An argument the port gets as the caller's own object
     (`PythonObject`) may be returned, whole or inside another value: the port shares it too. The
     value a recording keeps cannot tell; the caller who changes it later can."""
+    memories = {id(_memory_of(v)) for v in copied if type(v) is memoryview}
+    if memories and any(id(_memory_of(v)) in memories for v in _views_in(result, set())):
+        return ("returned its memoryview argument, or a view over the same memory, in its result: the port reads it as a "
+                "`Span[E, _]` and returns a new value, so a caller who changes the memory would not see it there")
     if type(result) in (list, bytearray, array.array) and any(result is v for v in copied):
         return (f"returned its {type(result).__name__} argument itself: the port gets a copy of it (a List; an array.array too, once declared one) and returns that, so a caller who "
                 "changes one would not see it in the other")
@@ -524,6 +529,24 @@ def shared_rows(result, copied: list = ()) -> str | None:
     if set(inside) & rows or (type(result) is list and id(result) in rows):
         return "returned a list that is also inside an argument: the port would return a copy"
     return None
+
+
+def _memory_of(view: memoryview):
+    """The object a memoryview's memory belongs to (itself, released)."""
+    try:
+        return view.obj
+    except ValueError:
+        return view
+
+
+def _views_in(value, seen: set) -> list:
+    """The memoryviews in `value`: itself, or in its lists, tuples and dict values."""
+    if type(value) is memoryview:
+        return [value]
+    if isinstance(value, (list, tuple, dict)) and id(value) not in seen:
+        seen.add(id(value))
+        return [v for item in (value.values() if isinstance(value, dict) else value) for v in _views_in(item, seen)]
+    return []
 
 
 def _containers(classes: Classes, values, out: dict) -> dict:

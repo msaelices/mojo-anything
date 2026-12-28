@@ -9,7 +9,7 @@ See docs/cases-schema.md.
 from __future__ import annotations
 
 import array
-import copyreg
+import copy
 import hashlib
 import json
 import math
@@ -46,20 +46,25 @@ def view_typecode(view: memoryview) -> str | tuple[None, str]:
     return typecode
 
 
-def _view_over(typecode: str, items: list) -> memoryview:
-    return memoryview(array.array(typecode, items))
+def copy_value(value: Any) -> Any:
+    """`copy.deepcopy(value)`, a memoryview in it (an argument's) copied as one over a new array of
+    its items. Not through `copyreg`: that would let the original pickle and copy memoryviews too,
+    where Python raises TypeError, and record would keep behavior the original does not have."""
+    memo: dict[int, Any] = {}
 
+    def views(v: Any) -> None:
+        if type(v) is memoryview and id(v) not in memo:
+            typecode = view_typecode(v)
+            memo[id(v)] = memoryview(array.array(typecode, v.tolist())) if isinstance(typecode, str) else v
+        elif isinstance(v, (list, tuple)):
+            for item in v:
+                views(item)
+        elif isinstance(v, dict):
+            for item in v.values():
+                views(item)
 
-def _reduce_view(view: memoryview):
-    typecode = view_typecode(view)
-    if isinstance(typecode, tuple):
-        raise TypeError(f"cannot copy {typecode[1]}")
-    return _view_over, (typecode, view.tolist())
-
-
-# A recorded memoryview is one over a new array (`$memoryview`): `copy.deepcopy` of the
-# arguments (equal values, gate's held-out calls, the determinism check) makes another such.
-copyreg.pickle(memoryview, _reduce_view)
+    views(value)  # `value` keeps the views alive, so their ids in `memo` stay theirs
+    return copy.deepcopy(value, memo)
 
 
 # Ints whose magnitude is at most this cross as plain JSON numbers; larger ones as {"$int": ...},

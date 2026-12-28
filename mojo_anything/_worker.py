@@ -25,7 +25,7 @@ from pathlib import Path
 
 from mojo_anything import _classes_worker as cw
 from mojo_anything import describe, generate
-from mojo_anything.cases import RecordingError, UnencodableValue, decode_value, encode_value, exception_type_name
+from mojo_anything.cases import RecordingError, UnencodableValue, copy_value, decode_value, encode_value, exception_type_name
 
 EXTENSION_SUFFIXES = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 ABSENT = "absent"  # the fingerprint value of a module that could not be imported
@@ -202,7 +202,6 @@ def speed(module, name: str, calls, count: int, seed: int, min_time: float, call
     writes goes to /dev/null, in a scratch folder (relative paths land there). A call that runs
     over `call_limit` seconds, a first pass over `budget` seconds, or a first pass whose mean is
     over `enough_ns(items)` ends the estimate: that is work enough. At most 50 of `calls` run."""
-    import copy
     import signal
     import tempfile
     import time
@@ -235,7 +234,7 @@ def speed(module, name: str, calls, count: int, seed: int, min_time: float, call
                     return {"enough": budget}
                 try:
                     encoded = [[encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()}]
-                    copies = copy.deepcopy((args, kwargs))
+                    copies = copy_value((args, kwargs))
                     signal.setitimer(signal.ITIMER_REAL, call_limit)
                     t = time.perf_counter_ns()
                     try:
