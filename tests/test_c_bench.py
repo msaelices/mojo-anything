@@ -125,6 +125,33 @@ def test_names_c_or_the_harness_use_are_no_trouble(tmp_path):
                     "-o", str(tmp_path / "harness"), "-ldl", "-lm"], check=True)
 
 
+def test_a_nan_of_either_sign_and_a_returned_struct_of_floats_check_as_recorded(tmp_path):
+    """A recording keeps a NaN as NaN (no sign: 0/0 is -nan on x86), so check compares NaN as diff
+    does; and a returned struct whose fields are floats prints field by field."""
+    from mojo_anything.c_record import record_c
+    from mojo_anything.cases import read_recording
+
+    source = tmp_path / "nans.c"
+    source.write_text("#include <stdint.h>\n"
+                      "typedef struct { double v; float w; } pr;\n"
+                      "double mk(double x) { return x / x; }\n"
+                      "int32_t outn(double x, double *o) { *o = x / x; return 0; }\n"
+                      "pr both(double x) { pr r = { x / x, (float)-(x / x) }; return r; }\n")
+    record_c(source, tmp_path / "rec", functions=["mk", "outn", "both"], count=20)
+    rec = read_recording(tmp_path / "rec")
+    unit = c_unit.read_unit(source)
+    cases = {n: [c for c in rec.cases if c.fn == n and c.has_ok] for n in ("mk", "outn", "both")}
+    assert all(cases.values())
+    library = c_unit.compile_library(source, tmp_path / "libnans.so")
+    harness = tmp_path / "harness.c"
+    harness.write_text(c_bench.harness_source(unit.functions, {n: [list(c.args) for c in cs] for n, cs in cases.items()}))
+    subprocess.run(["cc", "-O2", "-std=c11", "-Wall", "-Werror", "-Wno-unused-function", "-DMAX_PASSES=1L", str(harness),
+                    "-o", str(tmp_path / "harness"), "-ldl", "-lm"], check=True)
+    h = c_bench.Harness(tmp_path, library, library, tmp_path / "harness", None, isolate.no_core_files)
+    for name, cs in cases.items():
+        c_bench.check(h, unit.functions[name], cs)
+
+
 def test_the_harness_refuses_an_answer_it_cannot_read_or_a_time_it_cannot_have_taken(tmp_path):
     program = tmp_path / "fake"
     program.write_text("#!/bin/sh\necho '{\"ns\": [1, -1], \"queued\": [0, 0], \"pinned\": true, \"threads\": 1}'\n")

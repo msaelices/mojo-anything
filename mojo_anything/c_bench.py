@@ -109,9 +109,10 @@ def harness_source(functions: dict[str, c_unit.Function], cases: dict[str, list[
         kind, bits, signed = c_unit.SCALARS[type_name][1:]
         if kind == "bool":
             return f'fputs({value} ? "true" : "false", report);'
-        if kind == "float":
-            return (f'{{ {"uint32_t" if bits == 32 else "uint64_t"} u; {type_name} v = {value}; memcpy(&u, &v, sizeof u);'
-                    f' fprintf(report, "\\"%llx\\"", (unsigned long long)u); }}')
+        if kind == "float":  # its bits, but any NaN as "nan": a recording keeps no NaN's sign or payload
+            return (f'{{ {"uint32_t" if bits == 32 else "uint64_t"} bits_u; {type_name} bits_v = {value};'
+                    f' if (isnan(bits_v)) fputs("\\"nan\\"", report);'
+                    f' else {{ memcpy(&bits_u, &bits_v, sizeof bits_u); fprintf(report, "\\"%llx\\"", (unsigned long long)bits_u); }} }}')
         if type_name == "char":
             signed = char_signed
         return f'fprintf(report, "%lld", (long long)({value}));' if signed else f'fprintf(report, "%llu", (unsigned long long)({value}));'
@@ -441,6 +442,8 @@ def _scalar_json(value, type_name: str):
     if kind == "bool":
         return bool(value)
     if kind == "float":
+        if math.isnan(value):
+            return "nan"  # NaN equals NaN, as in diff
         return f"{struct.unpack('<I' if bits == 32 else '<Q', struct.pack('<f' if bits == 32 else '<d', value))[0]:x}"
     return int(value)
 
