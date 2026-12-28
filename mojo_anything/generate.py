@@ -546,7 +546,10 @@ def hinted_dtype(hint: Any) -> str | None:
     """The dtype a NumPy array hint names (`NDArray[np.int32]`, `np.ndarray[Any, np.dtype[np.int32]]`),
     when it is one a port takes; None for none or another."""
     args = typing.get_args(hint)
-    if len(args) == 2:  # ndarray[shape, dtype[...]]
+    if len(args) == 2:  # ndarray[shape, dtype[...]]: a shape of more than one dimension is no span
+        shape = args[0]
+        if typing.get_origin(shape) is tuple and len(typing.get_args(shape)) != 1:
+            raise Unrecordable(f"its hint names an array of {len(typing.get_args(shape))} dimensions (a port takes one)")
         args = typing.get_args(args[1])
     if len(args) != 1:
         return None
@@ -598,7 +601,8 @@ def method_array_reason(name: str, shape: Any = "array") -> str:
 
 def _no_typecode(name: str, shape: str) -> str:
     what = {"array": "typecode", "memoryview": "format", "ndarray": "dtype"}[shape]
-    return f"takes {BUFFERS[shape]} ({name}) and no real call shows its {what}: give some with --inputs or --from-tests"
+    hint = " (or hint it: NDArray[np.int32])" if shape == "ndarray" else ""
+    return f"takes {BUFFERS[shape]} ({name}) and no real call shows its {what}: give some with --inputs or --from-tests{hint}"
 
 
 def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[str, str]:

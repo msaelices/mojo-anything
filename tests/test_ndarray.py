@@ -66,6 +66,16 @@ def test_the_dtype_comes_from_real_calls_and_fuzz_draws_it():
     with pytest.raises(generate.Unrecordable, match=r"NumPy arrays of dtypes int32 \(its hint\), int64 for a"):
         generate.array_typecodes(f, [([np.zeros(1, np.int64), 1], {})])
 
+    def grid(a: np.ndarray[tuple[int, int], np.dtype[np.int8]]) -> int:
+        return 0
+
+    def line(a: np.ndarray[tuple[int], np.dtype[np.int8]]) -> int:
+        return 0
+
+    with pytest.raises(generate.Unrecordable, match="its hint names an array of 2 dimensions"):
+        generate.array_typecodes(grid, [])
+    assert generate.array_typecodes(line, []) == {"a": "int8"}
+
     def h(a: list[np.ndarray]) -> None:
         pass
 
@@ -275,6 +285,9 @@ def test_describe_and_analyze_take_an_ndarray_parameter_and_refuse_a_method_s(tm
                     "class Box:\n    def __init__(self):\n        self.n: int = 0\n\n    def put(self, v: np.ndarray) -> int:\n        return self.n\n")
     module = load(unit, "nd_describe")
     assert describe.describe(module.total, module)["params"][0].get("ndarray")
+    grid = tmp_path / "grid.py"
+    grid.write_text("import numpy as np\n\n\ndef grid(xs: np.ndarray[tuple[int, int], np.dtype[np.int8]]) -> int:\n    return 0\n")
+    assert "its hint names an array of 2 dimensions" in json.dumps(analyze.analyze_unit(str(grid), None, matrix=capabilities.load("1.3.0")))
     with pytest.raises(generate.Unrecordable, match=r"a method takes a NumPy array \(v\)"):
         describe.describe(module.Box().put, module, method=True)
     report = analyze.analyze_unit(str(unit), ["total"], matrix=capabilities.load("1.3.0"))
