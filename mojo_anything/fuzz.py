@@ -131,6 +131,14 @@ def strategy(shape: Any, depth: int = 0):
         return st.lists(item, max_size=0 if depth > 2 else MAX_SIZE).map(lambda items: array.array(typecode, items))
     if kind == "memoryview":  # over a new array of the recorded format
         return strategy(["array", shape[1]], depth).map(memoryview)
+    if kind == "ndarray":  # a new one of the recorded dtype
+        import numpy
+
+        from mojo_anything.cases import NUMPY_DTYPES
+
+        dtype = shape[1]
+        return strategy(["array", NUMPY_DTYPES[dtype]], depth).map(
+            lambda items: numpy.frombuffer(items, dtype=dtype).copy() if items else numpy.zeros(0, dtype=dtype))
     if kind == "union":
         return st.one_of(*(strategy(s, depth) for s in shape[1]))
     if kind == "literal":
@@ -144,10 +152,10 @@ def with_typecodes(params: dict[str, list[dict]], arrays: dict[str, dict[str, st
     signature changed."""
     for fn, ps in params.items():
         for p in ps:
-            if p["shape"] in ("array", "memoryview"):
+            if p["shape"] in ("array", "memoryview", "ndarray"):
                 typecode = arrays.get(fn, {}).get(p["name"])
                 if typecode is None:
-                    what = "an array.array" if p["shape"] == "array" else "a memoryview"
+                    what = {"array": "an array.array", "memoryview": "a memoryview", "ndarray": "a NumPy array"}[p["shape"]]
                     raise FuzzFailed(f"{fn} takes {what} ({p['name']}) whose typecode the recording does not hold: record again")
                 p["shape"] = [p["shape"], typecode]
 

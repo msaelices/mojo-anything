@@ -57,8 +57,9 @@ from pathlib import Path
 from typing import Any
 
 from mojo_anything import bridge, diff, fuzz
-from mojo_anything.cases import (CASES_FILE, SIDECAR_FILE, Case, UnencodableValue, _atomic_write, _call_key, decode_value,
-                                 copy_value, encode_value, read_recording, view_typecode)
+from mojo_anything.cases import (CASES_FILE, NUMPY_DTYPES, SIDECAR_FILE, Case, UnencodableValue, _atomic_write, _call_key,
+                                 copy_value, decode_value, encode_value, is_ndarray, ndarray_dtype, read_recording,
+                                 view_typecode)
 from mojo_anything.diff import KNOWN_DIFFS_FILE, Port, _accepted_by, compare, denied_paths, preflight, run_on_port
 from mojo_anything.lock import LOCK_FILE
 from mojo_anything.verify import rerun_mismatches
@@ -506,6 +507,14 @@ def nudge(value: Any, rng: random.Random) -> tuple[bool, Any]:
         return True, value + rng.choice((-1, 1))
     if isinstance(value, float):
         return True, (value + rng.choice((-0.5, 0.5))) if value == value and abs(value) != float("inf") else 1.5
+    if is_ndarray(value):  # a new one, nudged as an array of its dtype's typecode
+        dtype = ndarray_dtype(value)
+        if isinstance(dtype, tuple):
+            return False, value
+        changed, items = nudge(array.array(NUMPY_DTYPES[dtype], value.tolist()), rng)
+        import numpy
+
+        return changed, (numpy.frombuffer(items, dtype=dtype).copy() if items else numpy.zeros(0, dtype=dtype))
     if isinstance(value, memoryview):  # over a new array, nudged as one
         typecode = view_typecode(value)
         if isinstance(typecode, tuple):

@@ -19,7 +19,7 @@ import typing
 from dataclasses import dataclass
 from typing import Any
 
-from mojo_anything.cases import copy_value, view_typecode
+from mojo_anything.cases import NUMPY_DTYPES, copy_value, is_ndarray, ndarray_dtype, view_typecode
 
 EDGE_INTS = [0, 1, -1, 2, -2, 7, 10, 255, 256, -129, 2**31 - 1, -(2**31), 2**53, 2**63 - 1, -(2**63), 2**63, 2**64, -(2**70)]
 EDGE_FLOATS = [
@@ -88,6 +88,8 @@ def shape_of(hint: Any) -> Any:
         return "array"
     if hint is memoryview:  # the same: its format from real calls
         return "memoryview"
+    if _names_ndarray(hint) or _names_ndarray(origin):  # numpy.ndarray, numpy.typing.NDArray[...]: its dtype from real calls
+        return "ndarray"
     if origin in (typing.Union, types.UnionType):
         return ("union", tuple(shape_of(a) for a in args))
     if origin in (list, typing.List) or hint is list:
@@ -230,7 +232,12 @@ class Generator:
             raise Unrecordable(f"{BUFFERS[shape]} whose typecode no real call shows")
         if isinstance(shape, tuple) and shape[0] in BUFFERS:  # a new one each call, of the recorded typecode
             n = 0 if depth > 2 else (i + slot) % 6 if edge else self.rng.randint(0, 40)
-            items = array.array(shape[1], [self.array_item(shape[1], i + k * 7 + 1, slot + k + 1) for k in range(n)])
+            typecode = NUMPY_DTYPES[shape[1]] if shape[0] == "ndarray" else shape[1]
+            items = array.array(typecode, [self.array_item(typecode, i + k * 7 + 1, slot + k + 1) for k in range(n)])
+            if shape[0] == "ndarray":
+                import numpy
+
+                return numpy.frombuffer(items, dtype=shape[1]).copy() if n else numpy.zeros(0, dtype=shape[1])
             return items if shape[0] == "array" else memoryview(items)
         if shape == "none":
             return None
@@ -519,7 +526,15 @@ def params_of(fn, placeholders: frozenset[str] = frozenset()) -> list[Param]:
 
 
 # The shapes whose element type comes from real calls (`array_typecodes`), and how to name them.
-BUFFERS = {"array": "an array.array", "memoryview": "a memoryview"}
+BUFFERS = {"array": "an array.array", "memoryview": "a memoryview", "ndarray": "a NumPy array"}
+
+
+def _names_ndarray(hint: Any) -> bool:
+    """numpy.ndarray, or numpy.typing's NDArray alias (a TypeAliasType whose value is one)."""
+    if getattr(hint, "__name__", None) == "ndarray" and getattr(hint, "__module__", None) == "numpy":
+        return True
+    value = getattr(hint, "__value__", None)  # NDArray: `type NDArray[T] = ndarray[...]`
+    return value is not None and value is not hint and _names_ndarray(typing.get_origin(value) or value)
 
 
 def _buffer_in(shape: Any) -> str | None:
@@ -560,7 +575,7 @@ def method_array_reason(name: str, shape: Any = "array") -> str:
 
 
 def _no_typecode(name: str, shape: str) -> str:
-    what = "typecode" if shape == "array" else "format"
+    what = {"array": "typecode", "memoryview": "format", "ndarray": "dtype"}[shape]
     return f"takes {BUFFERS[shape]} ({name}) and no real call shows its {what}: give some with --inputs or --from-tests"
 
 
@@ -586,6 +601,11 @@ def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[s
             value = bound.arguments.get(name)
             if shape == "array" and type(value) is array.array:
                 seen[name].add(value.typecode)
+            elif shape == "ndarray" and is_ndarray(value):
+                dtype = ndarray_dtype(value)
+                if isinstance(dtype, tuple):
+                    raise Unrecordable(f"is given {dtype[1]} for {name}")
+                seen[name].add(dtype)
             elif shape == "memoryview" and type(value) is memoryview:
                 typecode = view_typecode(value)
                 if isinstance(typecode, tuple):
@@ -596,7 +616,7 @@ def array_typecodes(fn, calls: list[tuple[list[Any], dict[str, Any]]]) -> dict[s
         if not seen[name]:
             raise Unrecordable(_no_typecode(name, shape))
         if len(seen[name]) > 1:
-            kinds = "arrays of typecodes" if shape == "array" else "memoryviews of formats"
+            kinds = {"array": "arrays of typecodes", "memoryview": "memoryviews of formats", "ndarray": "NumPy arrays of dtypes"}[shape]
             raise Unrecordable(f"takes {kinds} {', '.join(sorted(seen[name]))} for {name}: the port takes one element type")
         out[name] = seen[name].pop()
     return out

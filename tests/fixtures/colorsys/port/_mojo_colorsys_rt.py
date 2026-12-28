@@ -33,7 +33,7 @@ from typing import Any
 # ---------------------------------------------------------------------------------------------
 
 SCALARS = {"Int": int, "Float64": float, "Bool": bool, "String": str}
-SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[UInt8] (a bytes; `mut`, a bytearray), `mut List[E]` for an array.array parameter (E its typecode's element: Int8 to UInt64, Float32, Float64), `Span[E, _]` for a memoryview parameter (read in place), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
+SUPPORTED = "Int, Float64, Bool, String, PythonObject, NoneType (returns only), List[UInt8] (a bytes; `mut`, a bytearray), `mut List[E]` for an array.array parameter (E its typecode's element: Int8 to UInt64, Float32, Float64), `Span[E, _]` for a memoryview or NumPy array parameter (read in place), List[T] and Optional[T] of Int, Float64, Bool or String, List[List[T]] and List[List[List[T]]] of those, and Tuple[T, ...] of the four or PythonObject"
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
 # What an array.array's items are in Mojo, by typecode: `l` and `L` are 4 or 8 bytes by platform.
 ARRAY_ELEMENTS = ("Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Float32", "Float64")
@@ -53,6 +53,26 @@ def view_element(view: memoryview) -> str | tuple[None, str]:
     typecode = fmt[1:] if fmt.startswith("@") else fmt
     element = array_element(typecode) if len(typecode) == 1 else None
     return element if element else (None, f"a memoryview of format {fmt!r} (only the native numeric ones)")
+
+
+def ndarray_element(value: Any) -> str | tuple[None, str]:
+    """The Mojo element type of a NumPy array a port reads in place (one dimension, C-contiguous,
+    a native fixed-width int or float32/float64 dtype), or (None, why not)."""
+    if value.ndim != 1:
+        return None, f"a NumPy array of {value.ndim} dimensions (only one is taken)"
+    if not value.flags.c_contiguous:
+        return None, "a NumPy array with strides (only a C-contiguous one is taken)"
+    dtype = value.dtype
+    if dtype.byteorder not in "=|":
+        return None, f"a NumPy array of non-native byte order ({dtype.str})"
+    if dtype.kind not in "iuf" or dtype.itemsize not in ((4, 8) if dtype.kind == "f" else (1, 2, 4, 8)):
+        return None, f"a NumPy array of dtype {dtype.name} (only fixed-width ints, float32 and float64)"
+    return {"i": "Int", "u": "UInt", "f": "Float"}[dtype.kind] + str(8 * dtype.itemsize)
+
+
+def _is_ndarray(value: Any) -> bool:
+    t = type(value)
+    return t.__name__ == "ndarray" and t.__module__ == "numpy"
 
 
 def array_element(typecode: str) -> str | None:
@@ -81,7 +101,7 @@ class MojoType:
             return "List[UInt8]"
         if self.name == "Array":  # an array.array (`mut`, written back), its element type the typecode's
             return f"List[{self.args[0].name}]"
-        if self.name == "View":  # a memoryview, read in place
+        if self.name in ("View", "NDArray"):  # a memoryview, a NumPy array: read in place
             return f"Span[{self.args[0].name}, _]"
         return self.name if not self.args else f"{self.name}[{', '.join(map(str, self.args))}]"
 
@@ -92,14 +112,14 @@ class MojoType:
         only for a parameter the original hints array.array)."""
         if self.name == "Array":
             return f"mut Array[{self.args[0].name}]"
-        if self.name == "View":
-            return f"View[{self.args[0].name}]"
+        if self.name in ("View", "NDArray"):
+            return f"{self.name}[{self.args[0].name}]"
         return "mut List[UInt8]" if self.name == "ByteArray" else str(self)
 
     @property
     def shown(self) -> str:
         """As port.mojo writes it."""
-        return f"mut {self}" if self.name == "Array" else str(self) if self.name == "View" else self.spelled
+        return f"mut {self}" if self.name == "Array" else str(self) if self.name in ("View", "NDArray") else self.spelled
 
     @property
     def ident(self) -> str:
@@ -116,8 +136,9 @@ def parse(text: str) -> MojoType:
     compact = "".join(text.split())
     if compact.startswith("mutArray[") and compact.endswith("]") and compact[9:-1] in ARRAY_ELEMENTS:
         return MojoType("Array", (MojoType(compact[9:-1]),))
-    if compact.startswith("View[") and compact.endswith("]") and compact[5:-1] in ARRAY_ELEMENTS:
-        return MojoType("View", (MojoType(compact[5:-1]),))
+    for held in ("View", "NDArray"):
+        if compact.startswith(held + "[") and compact.endswith("]") and compact[len(held) + 1:-1] in ARRAY_ELEMENTS:
+            return MojoType(held, (MojoType(compact[len(held) + 1:-1]),))
     if "[" not in text:
         if text in SCALARS or text in ("PythonObject", "NoneType"):
             return MojoType(text)
@@ -202,6 +223,15 @@ def fits(value: Any, t: MojoType) -> str | None:
             return element[1]
         if element != t.args[0].name:
             return f"a memoryview of format {value.format!r} ({element} items), not one of {t.args[0].name} items"
+        return None
+    if t.name == "NDArray":
+        if not _is_ndarray(value):
+            return f"{_a(type(value).__name__)}, not a NumPy array (numpy.ndarray)"
+        element = ndarray_element(value)
+        if isinstance(element, tuple):
+            return element[1]
+        if element != t.args[0].name:
+            return f"a NumPy array of dtype {value.dtype.name} ({element} items), not one of {t.args[0].name} items"
         return None
     if t.name == "Optional":
         return None if value is None else fits(value, t.args[0])
@@ -341,6 +371,15 @@ def distinct(values: tuple, mutated: list[str], names: list[str], fn: str) -> No
                 raise PortCannotTake(f"{fn} gets the same {kind} for {name} and {where}; the port changes copies, so it cannot share the change")
             if type(other) is memoryview and _views(other, values[i]):
                 raise PortCannotTake(f"{fn} gets a memoryview over {name} for {names[j]}; the port changes a copy of {name}, so the view would not see the change")
+            if _is_ndarray(other) and type(values[i]) in (bytearray, array.array) and _shares(other, values[i]):
+                raise PortCannotTake(f"{fn} gets a NumPy array over {name} for {names[j]}; the port changes a copy of {name}, so the array would not see the change")
+
+
+def _shares(ndarray: Any, target: Any) -> bool:
+    """Whether a NumPy array may share memory with `target` (NumPy is loaded: the array is one)."""
+    import sys
+
+    return bool(sys.modules["numpy"].may_share_memory(ndarray, target))
 
 
 def _views(view: memoryview, target: Any) -> bool:
@@ -360,13 +399,16 @@ def _holds(value: Any, target: Any, seen: set[int]) -> bool:
 
 
 def check_views(views: tuple) -> None:
-    """Check memoryviews before the bindings hold their buffers: `views` is (view, element, view,
-    element...), each element the Mojo type the port reads. Here as well as in the shim's `check`:
-    the bindings rely on it, and the extension can be called without the shim."""
-    for view, element in zip(views[::2], views[1::2]):
-        problem = fits(view, MojoType("View", (MojoType(str(element)),)))
+    """Check memoryviews and NumPy arrays before the bindings hold their buffers: `views` is
+    (value, type, value, type...), each type as `spelled` gives it (`View[Int32]`, `NDArray[Float64]`).
+    Here as well as in the shim's `check`: the bindings rely on it, and the extension can be called
+    without the shim."""
+    for value, spelled in zip(views[::2], views[1::2]):
+        t = parse(str(spelled))
+        problem = fits(value, t)
         if problem:
-            raise TypeError(f"a memoryview of {element} items expected, got {problem}")
+            what = "a memoryview" if t.name == "View" else "a NumPy array"
+            raise TypeError(f"{what} of {t.args[0].name} items expected, got {problem}")
 
 
 def call(function, *args):

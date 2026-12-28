@@ -75,7 +75,7 @@ def to_mojo(t: MojoType, expr: str) -> str:
         return f"{t.name}(py={expr})"
     if t.name == "ByteArray":
         return f"_to_Bytes({expr})"
-    if t.name == "View":  # the bindings hold the buffers first (`_HeldView`), then make each span
+    if t.name in ("View", "NDArray"):  # the bindings hold the buffers first (`_HeldView`), then make each span
         raise ValueError("a memoryview is a span over a held buffer: the bindings make it")
     if t.name == "Array":  # the bindings name their runtime module in `_MOJO_ANYTHING_RUNTIME`
         return f'_to_Array[DType.{t.args[0].name.lower()}]({expr}, "{t.args[0].name}", _MOJO_ANYTHING_RUNTIME)'
@@ -94,8 +94,8 @@ def to_python(t: MojoType, expr: str) -> str:
         return "Python.tuple(" + ", ".join(to_python(a, f"{expr}[{i}]") for i, a in enumerate(t.args)) + ")"
     if t.name == "ByteArray":  # a new bytes (the bindings write back with `write_back`)
         return f"_from_Bytes({expr})"
-    if t.name == "View":
-        raise ValueError("a memoryview is a parameter only")
+    if t.name in ("View", "NDArray"):
+        raise ValueError("a memoryview or NumPy array is a parameter only")
     if t.name == "Array":  # never a result: an array.array parameter only, written back with `write_back`
         raise ValueError("an array.array is written back, never converted to a new Python value")
     return f"_from_{t.ident}({expr})"
@@ -300,10 +300,10 @@ def helpers(types: set[MojoType]) -> str:
         out.append(BYTES_HELPERS)  # once: a bytes and a bytearray share them
     if any(t.name == "Array" for t in every):
         out.append(ARRAY_HELPERS)  # once: generic over the element type
-    if any(t.name == "View" for t in every):
+    if any(t.name in ("View", "NDArray") for t in every):
         out.append(VIEW_HELPERS)
     for t in sorted(every, key=str):
-        if t.name in ("Bytes", "ByteArray", "Array", "View"):
+        if t.name in ("Bytes", "ByteArray", "Array", "View", "NDArray"):
             continue
         if t.name == "List":
             item = t.args[0]

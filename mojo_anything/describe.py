@@ -104,6 +104,8 @@ def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool
             entry["array"] = True
         if shaped.shape == "memoryview" and p.default is inspect.Parameter.empty:
             entry["view"] = True
+        if shaped.shape == "ndarray" and p.default is inspect.Parameter.empty:
+            entry["ndarray"] = True
         if p.default is not inspect.Parameter.empty:
             entry["default"] = _literal(p.default)
             if entry["default"] is None:

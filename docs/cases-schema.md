@@ -67,6 +67,7 @@ anything else: `{"$int": 1.9}`, `{"$set": "abc"}`, an unsorted set, a small int 
 | `str` holding lone surrogates | `{"$str": [code points]}` |
 | `bytes`, `bytearray` | `{"$bytes": "hex"}`, `{"$bytearray": "hex"}` |
 | `array.array` | `{"$array": [typecode, [items]]}`, a numeric typecode (`bBhHiIlLqQfd`), each item encoded as an int or float is |
+| `numpy.ndarray` | `{"$ndarray": [dtype, [items]]}`, a one-dimensional C-contiguous array of dtype `int8` to `uint64`, `float32` or `float64`, native byte order; decoded as a new array (reading a recording that holds one needs NumPy). Others cannot be recorded |
 | `memoryview` | `{"$memoryview": [format, [items]]}`, a one-dimensional C-contiguous view of a native numeric format (the same letters; `@i` is `i`); decoded as a view over a new `array.array`, writable (whether the caller's was read-only is not kept: record refuses a function that writes into its view). Others cannot be recorded |
 | `list` | JSON array |
 | `tuple` | `{"$tuple": [...]}` |
@@ -80,7 +81,7 @@ anything else: `{"$int": 1.9}`, `{"$set": "abc"}`, an unsorted set, a small int 
 An instance is never a field of another (a field cannot hold an instance, docs/classes.md), a set member or a dict key: such a case is refused and counted, since two distinct instances with equal fields are two members in Python and one here.
 
 - A subclass of `int`, `float` or `str` is recorded as its plain value.
-- Anything else (functions, open files, instances of classes that are not ported, `Decimal`, `datetime`, numpy arrays)
+- Anything else (functions, open files, instances of classes that are not ported, `Decimal`, `datetime`, numpy arrays of other shapes or dtypes)
   raises `UnencodableValue`. `record` must count and report such cases, never drop them silently.
   New markers can add `Decimal`, `datetime` and dataclasses by value.
 - Ints beyond 2**53 are kept exact. Ints beyond 64 bits are what a Mojo `Int` cannot hold; `diff`
@@ -110,9 +111,9 @@ An instance is never a field of another (a field cannot hold an instance, docs/c
   runtime version (Python, or for C the compiler and flags), and environment facts that change
   results. A later `record` or `gate` computing a different one calls the recording stale. The Mojo
   version is not included: it changes the port, not the original.
-- `unit.arrays` (Python, when a recorded function takes an `array.array` or a `memoryview`):
-  `{function: {parameter: typecode}}`, from the real calls; fuzz and gate draw arrays (or views
-  over arrays) of that typecode.
+- `unit.arrays` (Python, when a recorded function takes an `array.array`, a `memoryview` or a
+  NumPy array): `{function: {parameter: typecode}}` (a dtype name for a NumPy array), from the real
+  calls; fuzz and gate draw arrays (or views over arrays) of that typecode.
 - `settings` are fixed at record time. Loosening one (a tolerance, message comparison off) means a
   new recording, not an edit.
 - `cases.sha256` hashes a canonical header (`schema`, `unit`, `fingerprint`, `settings`) then the

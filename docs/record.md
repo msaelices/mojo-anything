@@ -30,7 +30,7 @@ pixi run python -m mojo_anything.record path/to/unit.py --out recordings/unit --
 
 ## What it generates
 
-From type hints when present (`int`, `float`, `str`, `bool`, `bytes`, `bytearray`, `array.array`, `memoryview`, `None`, unions, `list`,
+From type hints when present (`int`, `float`, `str`, `bool`, `bytes`, `bytearray`, `array.array`, `memoryview`, `numpy.ndarray` (and `numpy.typing.NDArray[...]`), `None`, unions, `list`,
 `tuple`, `set`, `dict`, `Literal`). Edge values first: 0, ±1, 32- and 64-bit boundaries and beyond;
 ±0.0, halves, thirds, smallest and largest floats, NaN, infinities; empty, non-ASCII, combining,
 Turkish, Arabic-Indic digit and emoji strings, and code points from every Unicode plane, among them
@@ -46,7 +46,8 @@ each call, hold the typecode's range ends and small values (a float32's for `f`)
 parameter is the same, its format from the real calls (one 1-D C-contiguous view of a numeric
 format: a real call with another, strided or 2-D say, leaves the function out with that reason);
 its values are views over new arrays, and a function that writes into its view fails the record (the
-port reads it only). A third of the calls omit parameters with defaults, to exercise them. One in eight gives
+port reads it only). A NumPy array parameter is the same, its dtype from the real calls (1-D,
+C-contiguous, a native fixed-width int, float32 or float64); its values are new arrays. A third of the calls omit parameters with defaults, to exercise them. One in eight gives
 same-typed parameters equal values (as copies), to reach `a == b` branches and grey colors.
 
 Without a hint, a parameter takes its default's type, or is a number when the body only does
@@ -168,7 +169,7 @@ special method (`__eq__`, `__add__`), is an instance made by a constructor call 
 A class is left out, with why, when:
 - it has a base, `__slots__`, a property or a static or class method, or a method fails the rule a
   function gets (the environment, the clock, mutable module state, `*args`), or takes an
-  `array.array` or a `memoryview` (its typecode cannot be learnt yet);
+  `array.array`, a `memoryview` or a NumPy array (its typecode cannot be learnt yet);
 - a state breaks the rule on fields: each holds a deeply immutable value, exactly a list, dict or
   set of them, or a list of such lists with no row twice (checked on every state, the instances
   among the arguments and results too);

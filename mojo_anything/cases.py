@@ -46,6 +46,31 @@ def view_typecode(view: memoryview) -> str | tuple[None, str]:
     return typecode
 
 
+# NumPy dtypes a recording holds, and the array typecode of each (to draw values of its range).
+NUMPY_DTYPES = {"int8": "b", "uint8": "B", "int16": "h", "uint16": "H", "int32": "i", "uint32": "I",
+                "int64": "q", "uint64": "Q", "float32": "f", "float64": "d"}
+
+
+def is_ndarray(value: Any) -> bool:
+    """Whether `value` is exactly a NumPy array (not a subclass), without importing NumPy."""
+    t = type(value)
+    return t.__name__ == "ndarray" and t.__module__ == "numpy"
+
+
+def ndarray_dtype(value: Any) -> str | tuple[None, str]:
+    """The dtype name of a NumPy array a port takes (one dimension, C-contiguous, a native
+    fixed-width int or float32/float64), or (None, why not)."""
+    if value.ndim != 1:
+        return None, f"a NumPy array of {value.ndim} dimensions (only one is taken)"
+    if not value.flags.c_contiguous:
+        return None, "a NumPy array with strides (only a C-contiguous one is taken)"
+    if value.dtype.byteorder not in "=|":
+        return None, f"a NumPy array of non-native byte order ({value.dtype.str})"
+    if value.dtype.name not in NUMPY_DTYPES:
+        return None, f"a NumPy array of dtype {value.dtype.name} (only {', '.join(NUMPY_DTYPES)})"
+    return value.dtype.name
+
+
 def copy_value(value: Any) -> Any:
     """`copy.deepcopy(value)`, a memoryview in it (an argument's) copied as one over a new array of
     its items. Not through `copyreg`: that would let the original pickle and copy memoryviews too,
@@ -184,6 +209,11 @@ def encode_value(value: Any) -> Any:
         if isinstance(typecode, tuple):
             raise UnencodableValue(f"cannot record {typecode[1]}")
         return {"$memoryview": [typecode, [encode_value(v) for v in value.tolist()]]}
+    if is_ndarray(value):  # its items and dtype; decoded as a new array
+        dtype = ndarray_dtype(value)
+        if isinstance(dtype, tuple):
+            raise UnencodableValue(f"cannot record {dtype[1]}")
+        return {"$ndarray": [dtype, [encode_value(v) for v in value.tolist()]]}
     if isinstance(value, list):
         return [encode_value(v) for v in value]
     if isinstance(value, tuple):
@@ -266,6 +296,17 @@ def _decode_marker(key: str, inner: Any) -> Any:
         if len(pair) != 2 or pair[0] not in ARRAY_TYPECODES or type(pair[1]) is not list:
             raise RecordingError(f"$memoryview needs [numeric format, [items]], got {_short(inner)}")
         return memoryview(array.array(pair[0], [_decode(v) for v in pair[1]]))
+    if key == "$ndarray":
+        pair = _expect(inner, list, key)
+        if len(pair) != 2 or pair[0] not in NUMPY_DTYPES or type(pair[1]) is not list:
+            raise RecordingError(f"$ndarray needs [dtype, [items]], dtype one of {', '.join(NUMPY_DTYPES)}, got {_short(inner)}")
+        try:
+            import numpy
+        except ImportError:
+            raise RecordingError("$ndarray needs NumPy installed") from None
+        # Through an array of the dtype's typecode: an item it cannot hold raises, as for $array.
+        items = array.array(NUMPY_DTYPES[pair[0]], [_decode(v) for v in pair[1]])
+        return numpy.frombuffer(items, dtype=pair[0]).copy() if items else numpy.zeros(0, dtype=pair[0])
     if key == "$tuple":
         return tuple(_decode(v) for v in _expect(inner, list, key))
     if key == "$set":
