@@ -386,7 +386,7 @@ def bench(
 def _bench_c(verified, verdict, recording_dir: Path, port_dir: Path, *, min_time: float, samples: int, isolation: bool, nonce: str | None) -> Result:
     """bench for a C unit (#21): the original's library (compiled as record compiles it) and the
     port's in one C program (`c_bench`), each sample pair a fresh process pinned to one CPU."""
-    from mojo_anything import c_bench, c_port
+    from mojo_anything import c_bench, c_port, c_unit
 
     rec = verified.recording
     result = Result(cpu=_cpu(), samples=samples, min_time=min_time, isolated=isolation, notes=list(verified.notes),
@@ -415,11 +415,9 @@ def _bench_c(verified, verdict, recording_dir: Path, port_dir: Path, *, min_time
             if port_sha != verdict.run.get("extension_sha256"):
                 raise BenchFailed("port.mojo built to another library than the one diff just checked (changed meanwhile?): run bench again")
             result.run["extension_sha256"] = port_sha
-            from mojo_anything import c_unit as cu
-
             for fn, calls in sorted(cases.items()):
                 d = rec.unit["functions"][fn]
-                c_bench.check(harness, cu.Function(fn, d["params"], d["returns"]), recorded[fn])
+                c_bench.check(harness, c_unit.Function(fn, d["params"], d["returns"]), recorded[fn])
                 first = c_bench.calibrate(harness, fn, min_time)
                 pairs: list[list[float]] = []
                 medians = {"original": [], "port": []}
