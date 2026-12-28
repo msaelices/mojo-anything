@@ -120,8 +120,8 @@ def _verify_c(rec: Recording, target: str) -> Verified:
         now = fresh["files"].get(key)
         if now is None:
             problems.append(f"{key} cannot be found to check it")
-        elif now != recorded:
-            problems.append(f"{key} changed")
+        elif now != recorded:  # selftest removes the Python unit's own line: this one stays apart
+            problems.append(key + " changed")
     problems += [f"{key} is included now and was not when recorded" for key in sorted(set(fresh["files"]) - set(rec.fingerprint["files"]))]
     if problems:
         raise Stale(f"the recording no longer describes {target}: " + "; ".join(problems) + f": {RECORD_AGAIN}")
