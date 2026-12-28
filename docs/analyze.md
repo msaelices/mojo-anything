@@ -173,21 +173,21 @@ that blocks is left out, with why, as for Python.
 | Blocks a function | Why |
 | --- | --- |
 | `signature` | record cannot call it: varargs, an array, a union, a callback, a pointer result, a buffer without its length, a bit field, a struct not laid out as its fields in order (`#pragma pack`, `packed`) |
-| `state` | it keeps state between calls, which a recording (each call from the state at load) does not show, and so a port that forgets it would match. Found conservatively: it writes a non-const file-scope variable or a non-const `static` local (through `*p`, `p->f`, an index, `++`, `&`), hands one to a call (`memset(table, ...)`), calls through a file-scope function pointer, or reads `errno` before setting it; itself, or a function it calls, in its source or the unit's own headers |
+| `state` | it keeps state between calls, which a recording (each call from the state at load) does not show, and so a port that forgets it would match. Found conservatively: it writes a non-const file-scope variable or a non-const `static` local (through `*p`, `p->f`, an index, `++`, `&`), hands one to a call that can write it (an array, a pointer to non-const, `&x`: `memset(table, ...)`), calls through a file-scope function pointer, or reads `errno` before setting it; itself, or a function it calls, in its source or the unit's own headers |
 | `setjmp` | it calls `setjmp`/`longjmp` (or `sigsetjmp`) |
 | `dependency` | it calls a function neither the unit nor the C library (libc, libm) defines: the shared library is linked with every symbol required (`-z defs`), and each one missing is named, undefined weak symbols too |
 | `macro` | no line of the source spells its definition: a macro generates it (not checked in a source with `#line`) |
 
-A function-like macro in the header that declares the unit's functions, which the unit's own
-source does not use, is left to callers: API a port cannot export, so it blocks the unit. One the
-source uses is a helper: a risk. Macros are read as the preprocessor sees the header (`#if 0` and
+A function-like macro in the header that declares the unit's functions is there for callers: API
+a port cannot export, so it blocks the unit (make it a function, or move a helper into the `.c`
+file or a private header). One in a header that declares none of them is a helper: a risk. Macros are read as the preprocessor sees the header (`#if 0` and
 comments respected); "the unit's own headers" are those `cc -MM` lists outside the C library,
 wherever they are. Inline assembly anywhere in the source (comments and strings aside) blocks it
 too.
 The risks, each at its line: `%` (C truncates, Mojo floors), `/` (division by zero, `INT_MIN /
 -1`), `<<` and `>>` (shift counts, negative values), reading a file-scope variable nothing writes
 (port it as a constant), and C library calls whose edge cases a port must copy (`strtol`,
-`strtod`, `atoi`, `toupper` and the `is*` family, `printf`, `memcpy`, `rand`). The traps, with C
+`strtod`, `atoi`, `toupper` and the `is*` family, `printf`, `memcpy`, `rand` and `srand`). The traps, with C
 and Mojo examples, are in [languages/c.md](../skills/mojo-anything/languages/c.md). `--speed`
 times Python units only.
 

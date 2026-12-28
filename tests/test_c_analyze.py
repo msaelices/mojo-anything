@@ -87,17 +87,32 @@ def test_a_weak_symbol_nothing_defines_is_a_dependency(tmp_path):
     assert report["verdict"] == analyze.BLOCKED and ("dependency", 3, ("weak_call",)) in _where(report, "blocks")
 
 
-def test_a_helper_macro_the_unit_uses_is_a_risk_and_one_left_to_callers_blocks(tmp_path):
+def test_a_macro_in_the_api_header_blocks_and_one_in_a_private_header_is_a_risk(tmp_path):
     (tmp_path / "util.h").write_text("#ifndef UTIL_H\n#define UTIL_H\n#define UNUSED(x) (void)(x)\n#if 0\n#define OLD(x) (x)\n#endif\n"
-                                     "/* #define COMMENTED(x) x */\nint api(int x, int y);\n#endif\n")
+                                     "/* #define COMMENTED(x) x */\n#endif\n")
+    (tmp_path / "api.h").write_text("int api(int x, int y);\n")
     src = tmp_path / "unit.c"
-    src.write_text('#include "util.h"\nint api(int x, int y) { UNUSED(y); return x; }\n')
-    report = _run(src)
-    assert report["verdict"] == analyze.PORTABLE and ("macro", 3, ()) in _where(report, "risk")
-    (tmp_path / "util.h").write_text("#define TWICE(x) api((x), (x))\nint api(int x, int y);\n")
-    src.write_text('#include "util.h"\nint api(int x, int y) { (void)y; return x; }\n')
+    src.write_text('#include "util.h"\n#include "api.h"\nint api(int x, int y) { UNUSED(y); return x; }\n')
+    report = _run(src)  # util.h declares none of the unit's functions: a private helper header
+    assert report["verdict"] == analyze.PORTABLE and _where(report, "risk") == {("macro", 3, ())}
+    (tmp_path / "api.h").write_text("#define TWICE(x) api((x), (x))\nint api(int x, int y);\n")
     report = _run(src)
     assert report["verdict"] == analyze.BLOCKED and report["ported"] == [] and ("macro", 1, ()) in _where(report, "blocks")
+
+
+def test_a_value_handed_to_a_call_is_not_a_write_and_scopes_are_followed(tmp_path):
+    src = tmp_path / "unit.c"
+    src.write_text("#include <string.h>\nint scale = 3;\nstatic const char *greeting = \"hi\";\nint shared;\n"
+                   "static int mul(int a, int b) { return a * b; }\n"
+                   "int scaled(int x) { return mul(x, scale); }\n"
+                   "int glen(void) { return (int)strlen(greeting); }\n"
+                   "int in_block(int x) { extern int shared; shared = x; return shared; }\n"
+                   "int shadow(int x) { { int shared = 1; (void)shared; } shared = x; return x; }\n"
+                   "int local_only(int x) { int shared = x; shared += 1; return shared; }\n")
+    report = _run(src)
+    assert set(report["ported"]) == {"scaled", "glen", "local_only"}
+    assert report["left_out"]["in_block"].startswith("unit.c:8: state: writes `shared`")
+    assert report["left_out"]["shadow"].startswith("unit.c:9: state: writes `shared`")
 
 
 def test_a_header_outside_the_unit_s_folder_is_named_relative_to_it(tmp_path):
