@@ -4,7 +4,9 @@
 it starts, for good:
 
 - **Read** everything except the paths in `denied` (files, or whole folders).
-- **Execute** nothing: no program can be started (so no other interpreter, no `git show`).
+- **Execute** nothing: no program can be started (so no other interpreter, no `git show`), but
+  the files in `executable`, when given (bench's C harness and its loader, which then forbids
+  executing anything itself before it loads the port).
 - **Write**, create or remove files only under `writable` (and write `/dev/null`).
 - **Connect** or bind no TCP socket (Landlock ABI 4 and later), reach no abstract Unix socket
   and signal no process outside (ABI 6 and later).

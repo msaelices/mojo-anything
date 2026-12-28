@@ -393,6 +393,7 @@ def _bench_c(verified, verdict, recording_dir: Path, port_dir: Path, *, min_time
                     run={"nonce": nonce if nonce is not None else uuid.uuid4().hex, "cases_sha256": verdict.run["cases_sha256"]})
     differing = {fn for fn, _ in verdict.groups}
     cases: dict[str, list] = {}
+    recorded: dict[str, list] = {}
     for case in rec.cases:
         if case.fn in differing:
             result.not_benched[case.fn] = "differs from the recording: bench times only what passes diff"
@@ -400,6 +401,7 @@ def _bench_c(verified, verdict, recording_dir: Path, port_dir: Path, *, min_time
             result.not_benched[case.fn] = "a known difference was accepted for it: bench times only what matches the recording"
         elif case.has_ok:
             cases.setdefault(case.fn, []).append(list(case.args))
+            recorded.setdefault(case.fn, []).append(case)
     for fn in sorted({c.fn for c in rec.cases} - set(cases) - set(result.not_benched)):
         result.not_benched[fn] = "no recorded call returned (only timeouts or crashes)"
     if not cases:
@@ -410,8 +412,14 @@ def _bench_c(verified, verdict, recording_dir: Path, port_dir: Path, *, min_time
         denied = c_port.denied_paths(Path(verified.file), rec.fingerprint, recording_dir, port_dir, scratch) if isolation else None
         try:
             harness, port_sha = c_bench.prepare(scratch, Path(verified.file), port_dir, rec.unit, cases, result.cpu, denied)
+            if port_sha != verdict.run.get("extension_sha256"):
+                raise BenchFailed("port.mojo built to another library than the one diff just checked (changed meanwhile?): run bench again")
             result.run["extension_sha256"] = port_sha
+            from mojo_anything import c_unit as cu
+
             for fn, calls in sorted(cases.items()):
+                d = rec.unit["functions"][fn]
+                c_bench.check(harness, cu.Function(fn, d["params"], d["returns"]), recorded[fn])
                 first = c_bench.calibrate(harness, fn, min_time)
                 pairs: list[list[float]] = []
                 medians = {"original": [], "port": []}
@@ -438,15 +446,18 @@ def _bench_c(verified, verdict, recording_dir: Path, port_dir: Path, *, min_time
                     result.not_benched[fn] = "the machine was too busy: fewer than 3 undisturbed sample pairs"
                     continue
                 speedup, margin = _summary(pairs)
+                short = [side for side, s in zip(("original", "port"), first["short"]) if s]
                 result.timings.append(Timing(fn, len(calls), statistics.median(medians["original"]), statistics.median(medians["port"]),
                                              speedup, margin, original_samples=medians["original"], port_samples=medians["port"],
-                                             port_threads=threads))
+                                             port_threads=threads,
+                                             note=f"samples shorter than --min-time on the {' and '.join(short)}: the most passes"
+                                                  " a sample makes were not enough, so the numbers are noisier" if short else ""))
         except c_bench.CBenchFailed as e:
             raise BenchFailed(str(e)) from None
     if not result.timings:
         raise BenchFailed("no function could be timed: " + "; ".join(f"{fn} {why}" for fn, why in result.not_benched.items()))
-    result.notes.append("both libraries in one C program, called through function pointers; the original built with "
-                        f"{' '.join(c_unit_flags())}")
+    result.notes.append("both libraries in one C program, each call through a function pointer, each side's results checked"
+                        f" against the recording first; the original built with {' '.join(c_unit_flags())}")
     return result
 
 

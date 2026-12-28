@@ -33,7 +33,7 @@ def test_a_c_port_is_timed_against_the_original_in_one_program(recording):
     assert "sum_all" not in result.not_benched  # never recorded: v1 refuses it
     for t in result.timings:
         assert t.original_ns > 0 and t.port_ns > 0 and t.speedup > 0 and len(t.original_samples) >= 3
-    assert "both libraries in one C program" in result.first_line() and "cc" in result.first_line()
+    assert "both libraries in one C program" in result.first_line() and " ".join([*c_unit.compiler(), *c_unit.cflags()]) in result.first_line()
     data = result.to_json()
     assert len(data["run"]["extension_sha256"]) == 64 and data["run"]["cases_sha256"]
 
@@ -48,40 +48,94 @@ def test_a_function_that_differs_is_not_timed(recording, tmp_path):
     assert result.not_benched["mix"].startswith("differs from the recording") and "mix" not in {t.fn for t in result.timings}
 
 
-def test_the_harness_passes_every_v1_type_at_its_edges(tmp_path):
-    """Both sides the original here: the program builds and runs on scalars at their limits,
-    floats from their bits (nan, -0.0, inf), strings, const and mutable buffers, out-cells and
-    structs, and times them."""
+EDGES = {
+    "add": [[-(2**31), 2**31 - 1], [0, -1]],
+    "half": [[math.nan], [-0.0], [math.inf], [5e-324]],
+    "hashed": [[2**32 - 1]],
+    "count_vowels": [[b"banana"], [b""], [bytes(range(1, 256))]],
+    "adler32": [[b""], [bytes(range(256)) * 3]],
+    "upper": [[bytearray(b"abc\xff")], [bytearray()], [bytearray(b"a" * 300)]],
+    "divide": [[7, 2, -5], [1, 0, 0]],
+    "flip": [[{"x": -(2**31), "y": 2**31 - 1}]],
+}
+
+
+def _harness(tmp_path, original, port, cases, *, isolated=False):
     unit = c_unit.read_unit(CHECKS)
-    cases = {
-        "add": [[-(2**31), 2**31 - 1], [0, -1]],
-        "half": [[math.nan], [-0.0], [math.inf], [5e-324]],
-        "hashed": [[2**32 - 1]],
-        "count_vowels": [[b"banana"], [b""], [bytes(range(1, 256))]],
-        "adler32": [[b""], [bytes(range(256)) * 3]],
-        "upper": [[bytearray(b"abc\xff")], [bytearray()]],
-        "divide": [[7, 2, -5], [1, 0, 0]],
-        "flip": [[{"x": -(2**31), "y": 2**31 - 1}]],
-    }
-    library = c_unit.compile_library(CHECKS, tmp_path / "libchecks.so")
     source = tmp_path / "harness.c"
-    source.write_text(c_bench.harness_source({n: unit.functions[n] for n in cases}, cases))
+    source.write_text(c_bench.harness_source({n: unit.functions[n] for n in cases}, cases, char_signed=unit.char_signed))
     program = tmp_path / "harness"
-    subprocess.run(["cc", "-O2", "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function", f"-DMAX_LOOPS={1 << 20}L", str(source),
-                    "-o", str(program), "-ldl", "-lm"], check=True)
-    h = c_bench.Harness(tmp_path, library, library, program, None, isolate.no_core_files)
-    for fn in cases:
-        first = c_bench.calibrate(h, fn, 0.001)
-        got = c_bench.pair(h, fn, first["passes"], 1)
-        assert all(ns > 0 for ns in got["ns"]) and got["threads"] == 1, fn
+    subprocess.run(["cc", "-O2", "-std=c11", "-Wall", "-Werror", "-Wno-unused-function", f"-DMAX_PASSES={c_bench.MAX_PASSES}L",
+                    *(["-DISOLATED"] if isolated else []), str(source), "-o", str(program), "-ldl", "-lm"], check=True)
+    return unit, c_bench.Harness(tmp_path, original, port, program, None, isolate.no_core_files, {n: len(c) for n, c in cases.items()})
 
 
-def test_the_harness_refuses_an_answer_it_cannot_read(tmp_path):
+def _recorded(library, fn, cases):
+    """The cases as a recording holds them: the original called through ctypes."""
+    import ctypes
+    from types import SimpleNamespace
+
+    lib = ctypes.CDLL(str(library), use_errno=True)
+    out = []
+    for args in cases:
+        ok, after = c_unit.call(lib, fn, [bytearray(a) if type(a) is bytearray else a for a in args], {})
+        out.append(SimpleNamespace(ok=ok, args_after=after))
+    return out
+
+
+def test_the_harness_passes_every_v1_type_at_its_edges_as_recorded(tmp_path):
+    """Both sides the original here: on scalars at their limits, floats from their bits (nan,
+    -0.0, inf), strings, const and mutable buffers of several lengths, out-cells and structs,
+    each side returns and changes what the original does through ctypes; then it is timed."""
+    library = c_unit.compile_library(CHECKS, tmp_path / "libchecks.so")
+    unit, h = _harness(tmp_path, library, library, EDGES)
+    for name, cases in EDGES.items():
+        c_bench.check(h, unit.functions[name], _recorded(library, unit.functions[name], cases))
+        first = c_bench.calibrate(h, name, 0.001)
+        got = c_bench.pair(h, name, first["passes"], 1)
+        assert all(ns > 0 for ns in got["ns"]) and got["threads"] == 1, name
+
+
+def test_a_side_that_does_not_return_what_was_recorded_stops_bench(tmp_path):
+    library = c_unit.compile_library(CHECKS, tmp_path / "libchecks.so")
+    wrong_source = tmp_path / "wrong.c"
+    wrong_source.write_text(CHECKS.read_text().replace("return a + b;", "return a + b + (a == 0);"))
+    assert wrong_source.read_text() != CHECKS.read_text()
+    wrong = c_unit.compile_library(wrong_source, tmp_path / "libwrong.so")
+    cases = {"add": EDGES["add"]}
+    unit, h = _harness(tmp_path, library, wrong, cases)
+    with pytest.raises(c_bench.CBenchFailed, match=r"add: in the timing program, the port does not return what the recording holds \(call 2"):
+        c_bench.check(h, unit.functions["add"], _recorded(library, unit.functions["add"], EDGES["add"]))
+
+
+def test_names_c_or_the_harness_use_are_no_trouble(tmp_path):
+    unit = tmp_path / "odd.c"
+    unit.write_text("#include <errno.h>\n#include <stdint.h>\n#include <stddef.h>\n"
+                    "struct s { int errno_; int report; };\n"
+                    "int32_t dup1(const uint8_t *x, size_t len, int32_t x_data) { return (int32_t)len + x_data + (len ? x[0] : 0); }\n"
+                    "int32_t dup2(int32_t *y, int32_t y_init) { *y += y_init; return 0; }\n"
+                    "int32_t lx(int32_t cases0, int32_t f, int32_t a, int32_t i, int32_t sink) { return cases0 + f + a + i + sink; }\n"
+                    "int32_t st(struct s entries) { return entries.errno_ + entries.report; }\n")
+    u = c_unit.read_unit(unit)
+    cases = {"dup1": [[b"\x05", 2]], "dup2": [[1, 2]], "lx": [[1, 2, 3, 4, 5]], "st": [[{"errno_": 1, "report": 2}]]}
+    source = tmp_path / "harness.c"
+    source.write_text(c_bench.harness_source(u.functions, cases))
+    subprocess.run(["cc", "-O2", "-std=gnu11", "-Wall", "-Werror", "-Wno-unused-function", "-DMAX_PASSES=1L", str(source),
+                    "-o", str(tmp_path / "harness"), "-ldl", "-lm"], check=True)
+
+
+def test_the_harness_refuses_an_answer_it_cannot_read_or_a_time_it_cannot_have_taken(tmp_path):
     program = tmp_path / "fake"
     program.write_text("#!/bin/sh\necho '{\"ns\": [1, -1], \"queued\": [0, 0], \"pinned\": true, \"threads\": 1}'\n")
     program.chmod(0o755)
-    h = c_bench.Harness(tmp_path, tmp_path, tmp_path, program, None, None)
+    h = c_bench.Harness(tmp_path, tmp_path, tmp_path, program, None, None, {"f": 10})
     with pytest.raises(c_bench.CBenchFailed, match="a sample bench cannot read"):
+        c_bench.pair(h, "f", [1, 1], 0)
+    program.write_text("#!/bin/sh\necho '{\"ns\": [1000000000, 1], \"queued\": [0, 0], \"pinned\": true, \"threads\": 1}'\n")
+    with pytest.raises(c_bench.CBenchFailed, match="claim"):
+        c_bench.pair(h, "f", [1, 1], 0)
+    h.program = tmp_path / "missing"
+    with pytest.raises(c_bench.CBenchFailed, match="cannot be started"):
         c_bench.pair(h, "f", [1, 1], 0)
 
 
@@ -98,6 +152,35 @@ def test_isolated_the_harness_runs_itself_and_nothing_else(tmp_path):
     assert subprocess.run([true], preexec_fn=preexec).returncode == 0
     with pytest.raises(PermissionError):
         subprocess.run([sh, "-c", "true"], preexec_fn=preexec)
+
+
+@pytest.mark.skipif(not isolate.available(), reason="needs Landlock")
+def test_isolated_a_library_cannot_start_a_program_through_the_loader(tmp_path):
+    """The port's library, loaded by the harness, tries the loader with a shell as its program:
+    the harness's own Landlock layer refuses it before any library is open."""
+    library = c_unit.compile_library(CHECKS, tmp_path / "libchecks.so")
+    loader = isolate.interpreter(shutil.which("true"))
+    marker = tmp_path / "ran"
+    report = tmp_path / "errno"
+    evil = tmp_path / "evil.c"
+    evil.write_text(CHECKS.read_text() + f"""
+#include <unistd.h>
+#include <stdio.h>
+#include <errno.h>
+#include <sys/wait.h>
+__attribute__((constructor)) static void start(void) {{
+    char *argv[] = {{"{loader}", "{shutil.which('sh')}", "-c", "touch {marker}", 0}};
+    pid_t pid = fork();
+    if (pid == 0) {{ execv(argv[0], argv); FILE *f = fopen("{report}", "w"); if (f) {{ fprintf(f, "%d", errno); fclose(f); }} _exit(1); }}
+    int status; waitpid(pid, &status, 0);
+}}
+""")
+    port = c_unit.compile_library(evil, tmp_path / "libevil.so")
+    cases = {"add": EDGES["add"]}
+    unit, h = _harness(tmp_path, library, port, cases, isolated=True)
+    h.preexec = lambda: (isolate.no_core_files(), isolate.restrict([], [str(tmp_path)], (str(h.program), loader)))
+    c_bench.check(h, unit.functions["add"], _recorded(library, unit.functions["add"], EDGES["add"]))
+    assert not marker.exists() and report.read_text() == "13"  # EACCES
 
 
 def test_bench_s_cli_takes_a_c_unit(recording, tmp_path, capsys):

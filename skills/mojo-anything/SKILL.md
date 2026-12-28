@@ -198,7 +198,9 @@ $MA bench recordings/<unit> ports/<unit> --target path/to/unit.py
 It times both sides as callers call them, bridge included, on one pinned CPU. Report what it
 says, slower included: a slower port is still correct, and the user decides whether to keep it.
 Each call crosses the bridge (converting arguments and results), so functions whose calls take
-a few microseconds rarely gain; say so when that is the reason.
+a few microseconds rarely gain; say so when that is the reason. For a C unit (`--target unit.c`)
+there is no bridge: both libraries run in one C program, the original built with `-O2`
+([docs/bench.md](../../docs/bench.md#c-units-21)).
 
 ## 7. gate: done means this passes
 

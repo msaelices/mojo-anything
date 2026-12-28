@@ -134,24 +134,36 @@ through `ctypes`, whose cost per call (microseconds) would hide calls of a few n
   over their recorded calls that returned (not crashes or timeouts), in the recording's mix.
 - **The two sides.** The original is compiled as `record` compiled it (`CC` and `CFLAGS`, `-O2`
   by default; the first line names them), the port as `diff` builds it (`mojo build --emit
-  shared-lib`). A generated C program (`c_bench.py`, compiled with `-O2`) opens both with
-  `dlopen`, each `RTLD_LOCAL` (the same names, kept apart), and calls each function through a
-  function pointer from each: neither side can be inlined into the loop, and both pay the same
-  indirect call.
+  shared-lib`; bench refuses to go on if that build is not the library diff just checked). A
+  generated C program (`c_bench.py`, compiled with `-O2`) opens both with `dlopen`, each
+  `RTLD_LOCAL` (the same names, kept apart), and calls each function through a function pointer
+  from each: neither side can be inlined into the loop, and both pay the same indirect call.
 - **The arguments** are in static tables built before the clock starts (floats from their exact
   bits). A buffer the function may change gets its recorded content copied back before each call,
   and an out-cell its recorded value, on both sides alike; the result is stored to a `volatile`.
+  That costs a nanosecond or two per call on each side, which pulls the speedup of the cheapest
+  functions toward 1.
+- **Checked before it is timed.** The program first calls every recorded call once on each side
+  and bench compares what each returned and changed with the recording: a difference (an argument
+  passed wrongly, a port that is not the one diff checked) stops bench.
 - **The numbers.** Each sample pair is a fresh process, pinned to the CPU chosen as for a Python
   unit before it loads either library, so a thread the port's runtime starts is pinned too (the
-  program checks every thread's mask). It times one sample per side, one after the other,
-  alternating which goes first; five rounds of `--samples` pairs, the passes per sample calibrated
-  first, and the same summary, margin and verdicts as above. A pair is left out when either side
-  waited for its CPU or the core's other hyper-threads were busy, as above.
-- **Isolated** as diff isolates the port (unless `--no-isolation`): the program runs the port's
-  code, so each run may read nothing diff denies the port, write only its scratch folder, and
-  execute nothing but itself and its loader. Both libraries are in the one process, so the port
-  could reach the original's functions there; that would only make it as fast as the original:
-  what it returns is checked by diff, isolated, not here.
+  program checks every thread's mask; a refused pin is reported, as unpinned). After one untimed
+  pass per side it times one sample per side, alternating which goes first; five rounds of
+  `--samples` pairs, the passes per sample calibrated first (at most 2^26 passes: a sample that is
+  still shorter than `--min-time` is noted), and the same summary, margin and verdicts as above.
+  A pair is left out when the process's threads waited for their CPU more than 10% of a sample, or
+  the core's other hyper-threads were busy over half the time the process ran (its start-up and
+  loading included).
+- **Isolated** as diff isolates the port (unless `--no-isolation`): each run may read nothing
+  diff denies the port and write only its scratch folder (which holds the original's library and
+  the program, recorded arguments included), and may execute only itself and its loader; before
+  it opens a library it adds a Landlock layer that executes nothing at all, so the port cannot
+  start a program, through the loader either.
+- **Its numbers are not a check.** Both libraries share the one process, so a port could patch
+  the original or forge the report (bench refuses samples that claim more time than the process
+  ran, no more). What the port returns is checked by diff, isolated, and by the check above; the
+  timings are the port's to report.
 
 There is no bridge to cross: the note about cheap functions dominated by the bridge does not
 apply, and `python_share` is empty.
