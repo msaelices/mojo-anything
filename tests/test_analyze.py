@@ -99,7 +99,7 @@ def test_re_is_portable_once_a_regex_package_imports():
 
 @pytest.mark.parametrize(("name", "says"), [
     ("checksum.js", "a JavaScript unit: Mojo has no verified bridge to JavaScript"),
-    ("checksum.c", "a C unit: its feasibility check is not written yet (issue #20)"),
+    ("checksum.h", "a C header: the unit is the .c file that defines the functions"),
 ])
 def test_a_unit_in_another_language_is_refused_with_why(name, says):
     report = _run(name)

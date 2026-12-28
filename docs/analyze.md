@@ -48,9 +48,9 @@ is); those findings then say "checked on the channel now", and `packages.live` l
 
 The rule is shared with `bridge` (DECISIONS.md F3):
 
-1. **The language.** Only `.py` units are judged. A C unit is refused until its check exists
-   (#20); any other language is refused (S1). A file that cannot be read or parsed is refused at
-   the error, never skipped.
+1. **The language.** `.py` units are judged as below, `.c` units as in [C units](#c-units-20);
+   a header (`.h`) and any other language are refused (S1). A file that cannot be read or parsed
+   is refused at the error, never skipped.
 2. **What `record` can observe** (F4). The rule `record` and `bridge` apply, run in the worker
    next to the original: generators, async, `*args`, callbacks, the environment, the clock and
    random, mutable defaults, changing module state. A unit that cannot be imported is refused.
@@ -158,8 +158,42 @@ calls it.
 Units are listed best first: by verdict, then fewest blockers, calls into Python, functions with
 too little work per call (with `--speed`), packages and risks.
 
+## C units (#20)
+
+```sh
+pixi run python -m mojo_anything.analyze path/to/unit.c [--fn NAME]
+```
+
+The unit is the `.c` file's functions with external linkage (a `static` one is a helper, ported
+with its callers). There is no fallback to C inside a port, as there is to Python for a Python
+unit: every dependency is ported too, or reached through `external_call` into the C library. So
+the verdict is `portable` or `not portable today`, never "with calls". Without `--fn`, a function
+that blocks is left out, with why, as for Python.
+
+| Blocks a function | Why |
+| --- | --- |
+| `signature` | record cannot call it: varargs, an array, a union, a callback, a pointer result, a buffer without its length, a bit field, a struct not laid out as its fields in order (`#pragma pack`, `packed`) |
+| `state` | it keeps state between calls, which a recording (each call from the state at load) does not show, and so a port that forgets it would match. Found conservatively: it writes a non-const file-scope variable or a non-const `static` local (through `*p`, `p->f`, an index, `++`, `&`), hands one to a call that can write it (an array, a pointer to non-const, `&x`: `memset(table, ...)`), calls through a file-scope function pointer, or reads `errno` before setting it; itself, or a function it calls, in its source or the unit's own headers |
+| `setjmp` | it calls `setjmp`/`longjmp` (or `sigsetjmp`) |
+| `dependency` | it calls a function neither the unit nor the C library (libc, libm) defines: the shared library is linked with every symbol required (`-z defs`), and each one missing is named, undefined weak symbols too |
+| `macro` | no line of the source spells its definition: a macro generates it (not checked in a source with `#line`) |
+
+A function-like macro in the header that declares the unit's functions is there for callers: API
+a port cannot export, so it blocks the unit (make it a function, or move a helper into the `.c`
+file or a private header). One in a header that declares none of them is a helper: a risk. Macros are read as the preprocessor sees the header (`#if 0` and
+comments respected); "the unit's own headers" are those `cc -MM` lists outside the C library,
+wherever they are. Inline assembly anywhere in the source (comments and strings aside) blocks it
+too.
+The risks, each at its line: `%` (C truncates, Mojo floors), `/` (division by zero, `INT_MIN /
+-1`), `<<` and `>>` (shift counts, negative values), reading a file-scope variable nothing writes
+(port it as a constant), and C library calls whose edge cases a port must copy (`strtol`,
+`strtod`, `atoi`, `toupper` and the `is*` family, `printf`, `memcpy`, `rand` and `srand`). The traps, with C
+and Mojo examples, are in [languages/c.md](../skills/mojo-anything/languages/c.md). `--speed`
+times Python units only.
+
 ## Limits
 
-The scan reads code, not types: `/` is a risk wherever it appears, since it is wrong only on ints.
+The scan reads code, not types: `/` is a risk wherever it appears, since it is wrong only on ints
+(in C too: a float division is listed as well).
 Names reached other than by name (`getattr`, a dict of functions) are not followed; `record`
 refuses computed attribute lookups.

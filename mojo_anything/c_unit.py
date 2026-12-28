@@ -121,6 +121,31 @@ def compile_library(source: Path, out: Path) -> Path:
     return out
 
 
+def undefined_symbols(source: Path) -> set[str]:
+    """The functions the unit calls that neither it nor the C library (libc, libm) defines: the
+    shared library linked with every symbol required (`-z defs`), each one it lacks named, and
+    its undefined weak symbols (a weak `hook` a caller tests for NULL), which no library defines."""
+    source = Path(source).resolve()
+    with tempfile.TemporaryDirectory(prefix="mojo-anything-link-") as scratch:
+        link = "-Wl,-undefined,error" if sys.platform == "darwin" else "-Wl,-z,defs"
+        run = _run([*compiler(), *cflags(), "-shared", "-fPIC", "-iquote", str(source.parent), str(source), "-o",
+                    str(Path(scratch) / "lib.so"), "-lm", link], "the C compiler")
+        weak = set()
+        if run.returncode == 0 and shutil.which("nm"):  # `-z defs` lets an undefined weak symbol through: nothing defines it either
+            nm = _run(["nm", "-u", str(Path(scratch) / "lib.so")], "nm")
+            weak = {parts[-1].split("@")[0] for parts in (line.split() for line in nm.stdout.splitlines())
+                    if len(parts) >= 2 and parts[-2] in ("w", "v")}
+    if run.returncode == 0:
+        return weak
+    text = run.stdout + run.stderr
+    # GNU ld: undefined reference to `foo'; lld and Apple's ld: undefined symbol: foo / "_foo"
+    found = set(re.findall(r"undefined reference to [`']([\w$]+)'", text)) | set(re.findall(r"undefined symbol: _?([\w$]+)", text))
+    found |= {m.lstrip("_") for m in re.findall(r'"(_\w+)", referenced from', text)}
+    if not found:
+        raise CUnitError(f"{source.name} does not link:\n{text.strip()[:2000]}")
+    return found
+
+
 def char_is_signed() -> bool:
     """Whether `char` is signed for this compiler, target and CFLAGS (`-funsigned-char`)."""
     run = _run([*compiler(), *cflags(), "-dM", "-E", "-x", "c", os.devnull], "the C preprocessor")
@@ -242,7 +267,8 @@ def _preprocessor_flags(flags: list[str]) -> list[str]:
 
 def preprocess(source: Path) -> str:
     source = Path(source).resolve()
-    cmd = [*compiler(), "-E", "-P", "-nostdinc", "-I", str(HEADERS), "-iquote", str(source.parent), *_preprocessor_flags(cflags()), str(source)]
+    # Line markers kept: pycparser reads them, so a declaration's line is its line in its own file.
+    cmd = [*compiler(), "-E", "-nostdinc", "-I", str(HEADERS), "-iquote", str(source.parent), *_preprocessor_flags(cflags()), str(source)]
     run = _run(cmd, "the C preprocessor")
     if run.returncode != 0:
         raise CUnitError(f"{source.name} cannot be preprocessed to read its declarations (a system header or macro"

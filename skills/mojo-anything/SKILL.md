@@ -133,7 +133,9 @@ Edit `ports/<unit>/port.mojo`, then `$MA bridge build ports/<unit>` (it also doe
   call goes through `python_call`, from the port's own runtime (docs/bridge.md, Raising Python
   exceptions).
 - Read [languages/python.md](languages/python.md), next to this file: the differences that
-  make recorded cases fail, each with Python and Mojo examples checked on Mojo 1.3.
+  make recorded cases fail, each with Python and Mojo examples checked on Mojo 1.3. For a C
+  unit, [languages/c.md](languages/c.md) (integer promotion, `%`, shifts, `char`, NUL, buffers,
+  struct layout, `errno`), each with C and Mojo examples.
 - Read the note of every `risk` analyze listed. The silent ones: `Int` is 64 bits and wraps;
   `a / b` on `Int` values truncates (7 and 2 give 3; the literal `7 / 2` is 3.5); `1 // 0` is 0
   and `x / 0.0` is `inf` (check and raise where Python raises); an out-of-range index or slice
