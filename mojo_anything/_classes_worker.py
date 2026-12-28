@@ -513,9 +513,10 @@ def shared_rows(result, copied: list = ()) -> str | None:
     (`PythonObject`) may be returned, whole or inside another value: the port shares it too. The
     value a recording keeps cannot tell; the caller who changes it later can."""
     memories = {id(_memory_of(v)) for v in copied if type(v) is memoryview}
-    if memories and any(id(_memory_of(v)) in memories for v in _views_in(result, set())):
-        return ("returned its memoryview argument, or a view over the same memory, in its result: the port reads it as a "
-                "`Span[E, _]` and returns a new value, so a caller who changes the memory would not see it there")
+    if memories and any(id(_memory_of(v) if type(v) is memoryview else v) in memories
+                        for v in _objects_in(result, set()) if type(v) is not bytes):  # a bytes is immutable: sharing it is not seen
+        return ("returned its memoryview argument, a view over the same memory or the object behind it, in its result: the "
+                "port reads it as a `Span[E, _]` and returns a new value, so a caller who changes the memory would not see it there")
     if type(result) in (list, bytearray, array.array) and any(result is v for v in copied):
         return (f"returned its {type(result).__name__} argument itself: the port gets a copy of it (a List; an array.array too, once declared one) and returns that, so a caller who "
                 "changes one would not see it in the other")
@@ -539,14 +540,12 @@ def _memory_of(view: memoryview):
         return view
 
 
-def _views_in(value, seen: set) -> list:
-    """The memoryviews in `value`: itself, or in its lists, tuples and dict values."""
-    if type(value) is memoryview:
-        return [value]
+def _objects_in(value, seen: set) -> list:
+    """`value` and the objects in its lists, tuples and dict values, at any depth."""
     if isinstance(value, (list, tuple, dict)) and id(value) not in seen:
         seen.add(id(value))
-        return [v for item in (value.values() if isinstance(value, dict) else value) for v in _views_in(item, seen)]
-    return []
+        return [value] + [v for item in (value.values() if isinstance(value, dict) else value) for v in _objects_in(item, seen)]
+    return [value]
 
 
 def _containers(classes: Classes, values, out: dict) -> dict:

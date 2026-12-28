@@ -261,12 +261,12 @@ def test_record_keeps_the_originals_own_memoryview_behavior_and_refuses_returnin
     record.record(str(unit), tmp_path / "rec", count=5)
     oks = {json.loads(line)["ok"] for line in (tmp_path / "rec" / "cases.jsonl").read_text().splitlines()}
     assert oks == {"TypeError: cannot pickle memoryview objects"}, oks
-    for body in ("return v", "return v[1:]", "return (len(v), memoryview(v))"):
+    for body in ("return v", "return v[1:]", "return (len(v), memoryview(v))", "return v.obj", "return [v.obj]"):
         shares = tmp_path / "shares.py"
         shares.write_text(f"def ident(v: memoryview) -> object:\n    {body}\n")
         inputs = tmp_path / "in.jsonl"
         inputs.write_text(json.dumps({"fn": "ident", "args": [{"$memoryview": ["B", [1, 2]]}], "kwargs": {}}) + "\n")
-        with pytest.raises(record.RecordFailed, match="returned its memoryview argument, or a view over the same memory"):
+        with pytest.raises(record.RecordFailed, match="returned its memoryview argument, a view over the same memory or the object behind it"):
             record.record(str(shares), tmp_path / "rec2", inputs=inputs, count=5)
 
 

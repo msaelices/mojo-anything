@@ -55,7 +55,9 @@ def copy_value(value: Any) -> Any:
     def views(v: Any) -> None:
         if type(v) is memoryview and id(v) not in memo:
             typecode = view_typecode(v)
-            memo[id(v)] = memoryview(array.array(typecode, v.tolist())) if isinstance(typecode, str) else v
+            if isinstance(typecode, tuple):  # never an argument record made: loudly, not a shared view
+                raise TypeError(f"cannot copy {typecode[1]}")
+            memo[id(v)] = memoryview(array.array(typecode, v.tolist()))
         elif isinstance(v, (list, tuple)):
             for item in v:
                 views(item)
