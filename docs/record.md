@@ -209,7 +209,8 @@ compiler with `_Static_assert`), and a K&R definition are refused. `char`'s sign
 compiler's, with its flags (`-funsigned-char`). Each buffer, string and out-cell ends where an
 inaccessible page starts: the original reading or writing past it is a recorded `SIGSEGV`, not
 a value read from whatever was there; a `const` one is read-only, so writing to it crashes too.
-Reading before a buffer is not caught.
+An inaccessible page precedes it as well, and the rest of its pages holds a canary: writing just
+before it is the crash `wrote outside a buffer`. Reading just before a buffer is not caught.
 
 Other pointers, arrays, unions, enums, function pointers, varargs and structs holding anything but
 scalars are refused. Each call runs in a child forked from a worker process that loaded the

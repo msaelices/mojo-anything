@@ -170,8 +170,11 @@ class CLibrary:
     def close(self) -> None:
         with contextlib.suppress(Exception):
             self.proc.stdin.close()
-        with contextlib.suppress(Exception):
+        try:
             self.proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:  # a library that keeps it running: not left behind
+            self.proc.kill()
+            self.proc.wait()
         with contextlib.suppress(Exception):
             self.proc.stdout.close()
 

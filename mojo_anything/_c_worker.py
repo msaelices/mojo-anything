@@ -79,6 +79,8 @@ def run_one(library, libc, fn: c_unit.Function, args: list, timeout: float, cach
                 payload = {"ok": encode_value(value), "args_after": [encode_value(a) for a in after], "errno": errno}
             except c_unit.CUnitError as e:
                 payload = {"invalid": str(e)}
+            except c_unit.WroteOutside:
+                payload = {"crash": c_unit.WROTE_OUTSIDE}
             except Exception as e:  # this tool's failure, not the original's
                 payload = {"internal": f"{type(e).__name__}: {e}"}
             libc.fflush(None)
@@ -126,6 +128,25 @@ def run_one(library, libc, fn: c_unit.Function, args: list, timeout: float, cach
     return payload
 
 
+class _DlInfo(ctypes.Structure):
+    _fields_ = [("dli_fname", ctypes.c_char_p), ("dli_fbase", ctypes.c_void_p), ("dli_sname", ctypes.c_char_p), ("dli_saddr", ctypes.c_void_p)]
+
+
+def _defined_in(library, name: str, path: str) -> bool:
+    """Whether `library` itself defines `name`: a lookup on its handle also finds its
+    dependencies' symbols (libc's `abs` for a port that exports no `abs`)."""
+    try:
+        address = ctypes.cast(getattr(library, name), ctypes.c_void_p).value
+    except AttributeError:
+        return False
+    info = _DlInfo()
+    dladdr = ctypes.CDLL(None).dladdr
+    dladdr.argtypes = [ctypes.c_void_p, ctypes.POINTER(_DlInfo)]
+    if not dladdr(address, ctypes.byref(info)) or not info.dli_fname:
+        return False
+    return os.path.realpath(os.fsdecode(info.dli_fname)) == os.path.realpath(path)
+
+
 def main(argv: list[str]) -> int:
     os.environ["LC_ALL"] = "C"
     protocol = os.fdopen(os.dup(1), "w", buffering=1)
@@ -148,7 +169,7 @@ def main(argv: list[str]) -> int:
     libc.fflush.argtypes = [ctypes.c_void_p]
     libc.fflush(None)  # what a constructor printed goes to /dev/null now, not into a call's stdout
     functions = {name: c_unit.Function(name, d["params"], d["returns"]) for name, d in description["functions"].items()}
-    missing = [name for name in functions if not hasattr(library, name)]
+    missing = [name for name in functions if not _defined_in(library, name, os.path.abspath(argv[0]))]
     if missing and not description.get("allow_missing"):
         print(json.dumps({"missing": missing}), flush=True)
         return 1

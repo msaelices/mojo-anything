@@ -536,13 +536,24 @@ def _from_scalar(raw, type_name: str):
     return int(raw)
 
 
+CANARY = 0xA5
+WROTE_OUTSIDE = "wrote outside a buffer"  # a crash's name: bytes next to a buffer changed
+
+
+class WroteOutside(Exception):
+    """The call wrote next to a buffer or an out-cell, inside its pages (before it, or in the
+    alignment gap after it): undefined behaviour no signal shows."""
+
+
 class _Guarded:
-    """Memory for a buffer or an out-cell that ends where an inaccessible page starts, so the
-    original reading or writing past it crashes (a recorded SIGSEGV) instead of reading
-    whatever is there."""
+    """Memory for a buffer or an out-cell between two inaccessible pages, ending where the second
+    starts, so the original reading or writing past it crashes (a recorded SIGSEGV) instead of
+    reading whatever is there. The rest of its pages holds a canary: `intact()` says whether the
+    call left it alone (a write just before the buffer hits no inaccessible page)."""
 
     def __init__(self) -> None:
         self._maps: list = []
+        self._spans: list[tuple[int, int, int, int]] = []  # (pages' start, their size, buffer's start, its length)
         libc = ctypes.CDLL(None, use_errno=True)
         self._mprotect = libc.mprotect
         self._mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
@@ -550,16 +561,27 @@ class _Guarded:
     def place(self, data: bytes, align: int = 1, read_only: bool = False) -> int:
         page = mmap.PAGESIZE
         pages = max(1, -(-len(data) // page))
-        m = mmap.mmap(-1, (pages + 1) * page)
-        base = ctypes.addressof(ctypes.c_char.from_buffer(m))
-        if self._mprotect(base + pages * page, page, 0) != 0:
+        m = mmap.mmap(-1, (pages + 2) * page)
+        front = ctypes.addressof(ctypes.c_char.from_buffer(m))
+        base = front + page
+        if self._mprotect(base + pages * page, page, 0) != 0 or self._mprotect(front, page, 0) != 0:
             raise OSError(ctypes.get_errno(), "mprotect failed")
         start = (base + pages * page - len(data)) & ~(align - 1)
+        ctypes.memset(base, CANARY, pages * page)
         ctypes.memmove(start, data, len(data))
+        self._spans.append((base, pages * page, start, len(data)))
         if read_only and self._mprotect(base, pages * page, 1) != 0:  # PROT_READ: a const buffer written is a crash
             raise OSError(ctypes.get_errno(), "mprotect failed")
         self._maps.append(m)
         return start
+
+    def intact(self) -> bool:
+        """Whether every byte around the buffers, in their pages, still holds the canary."""
+        for base, size, start, n in self._spans:
+            around = ctypes.string_at(base, start - base) + ctypes.string_at(start + n, base + size - start - n)
+            if around.strip(bytes([CANARY])):
+                return False
+        return True
 
 
 def call(library, fn: Function, args: list, cache: dict) -> tuple[object, list]:
@@ -612,6 +634,8 @@ def call(library, fn: Function, args: list, cache: dict) -> tuple[object, list]:
     cfn.restype = (None if r["kind"] == "void" else scalar_ctype(r["type"]) if r["kind"] == "scalar"
                    else ctypes.c_char_p if r["kind"] == "string" else struct_ctype(r["fields"], cache))
     raw = cfn(*c_args)
+    if not guarded.intact():
+        raise WroteOutside(WROTE_OUTSIDE)
     if r["kind"] == "void":
         result = None
     elif r["kind"] == "scalar":

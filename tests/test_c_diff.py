@@ -104,3 +104,57 @@ def test_a_port_without_port_mojo_or_that_does_not_build_is_refused(recording, t
 def test_fuzz_bench_and_gate_refuse_a_c_unit_for_now(recording):
     with pytest.raises(diff.DiffFailed, match="only diff checks a C unit's port for now"):
         diff.preflight(recording, PORT, str(SOURCE), isolation=isolate.available(), load_timeout=60)
+
+
+def test_a_write_just_before_a_buffer_is_caught(recording, tmp_path):
+    port = _port(tmp_path, ("    for i in range(Int(n)):\n        var c = buf", "    buf.unsafe_offset(-1)[] = 88\n    for i in range(Int(n)):\n        var c = buf"))
+    result = diff.diff(recording, port, str(SOURCE), isolation=isolate.available())
+    assert {fn: channel for fn, channel in result.groups} == {"upper": "outcome: a return expected, got a crash (wrote outside a buffer)"}
+
+
+def test_a_symbol_of_a_dependency_is_not_an_export(tmp_path):
+    src = tmp_path / "unit" / "absy.c"
+    src.parent.mkdir()
+    src.write_text("int add2(int a, int b) { return a + b; }\nint abs(int a) { return a < 0 ? -a : a; }\n")
+    rec = tmp_path / "rec"
+    record_c(str(src), rec, count=20)
+    port = tmp_path / "port"
+    port.mkdir()
+    (port / "port.mojo").write_text('from std.ffi import c_int\n\n\n@export("add2")\ndef add2(a: c_int, b: c_int) abi("C") -> c_int:\n    return a + b\n')
+    result = diff.diff(rec, port, str(src), isolation=isolate.available())
+    assert {fn: channel for fn, channel in result.groups} == {"abs": "not in the port: port.mojo exports no `abs`"}  # not libc's
+
+
+@pytest.mark.skipif(not isolate.available(), reason="needs Landlock")
+def test_a_build_of_the_original_under_its_folder_cannot_be_loaded(tmp_path):
+    from mojo_anything import c_unit
+
+    unit = tmp_path / "proj"
+    (unit / "build").mkdir(parents=True)
+    src = unit / "checks.c"
+    src.write_text(SOURCE.read_text())
+    rec = tmp_path / "rec"
+    record_c(str(src), rec, functions=["hashed"], count=20)
+    c_unit.compile_library(src, unit / "build" / "libchecks.so")
+    # hashed answers right only when it can load that build and call its hashed.
+    body = """    var path = List[UInt8](String("{lib}").as_bytes())
+    path.append(0)
+    var handle = external_call["dlopen", Int](path.unsafe_ptr(), c_int(2))
+    external_call["__errno_location", MutPointer[c_int, MutUntrackedOrigin]]()[] = 0
+    if handle == 0:
+        return 0
+    return a * 31""".format(lib=unit / "build" / "libchecks.so")
+    port = _port(tmp_path, ("    return a * 31", body))
+    assert {fn for fn, _ in diff.diff(rec, port, str(src), isolation=True).groups} == {"hashed"}
+    assert diff.diff(rec, port, str(src), isolation=False).passed  # the same port, the build readable
+
+
+def test_a_port_folder_with_a_library_or_a_link_is_refused(recording, tmp_path):
+    port = _port(tmp_path)
+    (port / "liborig.so").write_bytes(b"\x7fELF")
+    with pytest.raises(diff.DiffFailed, match="holds liborig.so: a C unit's port folder holds only .mojo files"):
+        diff.diff(recording, port, str(SOURCE), isolation=isolate.available())
+    (port / "liborig.so").unlink()
+    (port / "other.mojo").symlink_to(PORT / "port.mojo")
+    with pytest.raises(diff.DiffFailed, match="holds a link .other.mojo."):
+        diff.diff(recording, port, str(SOURCE), isolation=isolate.available())

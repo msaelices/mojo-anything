@@ -10,9 +10,12 @@ write past a buffer (it ends at an inaccessible page), is an outcome that never 
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
+import os
 import shutil
+import sys
 import subprocess
 import tempfile
 import uuid
@@ -25,8 +28,22 @@ from mojo_anything.cases import SIDECAR_FILE, case_line
 from mojo_anything.verify import Verified
 
 PORT_FILE = "port.mojo"
-# Built originals a port could load instead of porting: denied next to the unit's source.
+# Built originals a port could load instead of porting: denied anywhere under the unit's folder.
 BUILT = ("*.so", "*.so.*", "*.dylib", "*.a", "*.o")
+
+
+def check_folder(port_dir: Path) -> None:
+    """A C unit's port folder holds `.mojo` files only (in subfolders too): no link, and no
+    library or other file the port could load in place of porting."""
+    from mojo_anything.diff import DiffFailed
+
+    port_dir = Path(port_dir)
+    for path in sorted(port_dir.rglob("*")):
+        if path.is_symlink():
+            raise DiffFailed(f"{port_dir} holds a link ({path.relative_to(port_dir)}): keep the port's own files in its folder")
+        if path.is_file() and path.suffix != ".mojo":
+            raise DiffFailed(f"{port_dir} holds {path.relative_to(port_dir)}: a C unit's port folder holds only .mojo files"
+                             " (a library there could be loaded in place of porting)")
 
 
 def build(port_dir: Path, scratch: Path, *, mojo: str | None = None, timeout: float = BUILD_TIMEOUT) -> tuple[Path, list[str]]:
@@ -53,13 +70,16 @@ def build(port_dir: Path, scratch: Path, *, mojo: str | None = None, timeout: fl
 
 def denied_paths(source: Path, fingerprint: dict, recording_dir: Path) -> list[str]:
     """What the port's library may not read: the unit's files (its source and the headers of its
-    own the recording fingerprinted), built libraries and objects next to the source (a build of
-    the original), the version-control folders above it, and the recording."""
+    own the recording fingerprinted), built libraries and objects anywhere under the source's
+    folder (a build of the original; the Python and Mojo installs excepted: the port runs on
+    them), the version-control folders above it, and the recording."""
     root = source.parent
     paths = {source, Path(recording_dir).resolve()}
     paths.update((root / key).resolve() for key in fingerprint["files"])
-    for pattern in BUILT:
-        paths.update(p.resolve() for p in root.glob(pattern))
+    runtimes = {os.path.realpath(p) for p in (sys.prefix, sys.base_prefix)}
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d != ".git" and os.path.realpath(os.path.join(folder, d)) not in runtimes]
+        paths.update(Path(folder, f).resolve() for f in files if any(fnmatch.fnmatch(f, p) for p in BUILT))
     paths.update(Path(v) for v in isolate.version_control(str(root)))
     return sorted(str(p) for p in paths if p.exists())
 
@@ -78,6 +98,7 @@ def diff_c(verified: Verified, recording_dir: Path, port_dir: Path, *, known_dif
     sidecar = json.loads((recording_dir / SIDECAR_FILE).read_text("utf-8"))
     recorded_timeout = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
     per_call = timeout if timeout is not None else recorded_timeout
+    check_folder(port_dir)
     with tempfile.TemporaryDirectory(prefix="mojo-anything-c-port-") as scratch:
         library, warnings = build(port_dir, Path(scratch))
         result = d.Result(total=len(rec.cases), settings=dict(rec.settings), known_name=known_path.name,
@@ -102,8 +123,11 @@ def diff_c(verified: Verified, recording_dir: Path, port_dir: Path, *, known_dif
                         got = {**port.call(case.fn, case.args, per_call), "kwargs_after": {}}
                         found = d.compare(expected, got, compare_messages=rec.settings["compare_messages"], tolerance=rec.settings["float_tolerance"])
                     _count(result, case, expected, got, found)
+            unchecked = sorted(port.missing - {c.fn for c in rec.cases if c.crash is None})
         except CRecordFailed as e:
             raise d.DiffFailed(f"the port cannot be run: {e}") from None
+        for fn in unchecked:  # every recorded case of it a crash: no case says so
+            result.warnings.append(f"{PORT_FILE} exports no `{fn}` (its recorded cases are all crashes of the original, not compared)")
     compared = result.total - result.undefined
     if result.matched + result.accepted + result.differ != compared:
         raise d.DiffFailed(f"compared {result.matched + result.accepted + result.differ} of {compared} cases; the verdict does not add up")
