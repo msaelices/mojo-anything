@@ -1301,6 +1301,9 @@ def test_an_abstract_root_is_a_hierarchy_and_its_abstract_methods_are_left_out(t
     ("from abc import ABC\n\n\nclass ABC:\n    def __init__(self):\n        self.x = 1\n\n    def hello(self) -> int:\n        return self.x\n\n\n"
      "class Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n\nclass Leaf(Base):\n    pass\n",
      "which Base's __init__ never assigns"),
+    # A star import may rebind abc's names.
+    ("from abc import ABC, abstractmethod\nfrom json import *\n\n\nclass Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n\n"
+     "class A(Base):\n    def get(self) -> int:\n        return self.n\n", "is given another value in the unit"),
     # A lone abstract class: no subclass, so no hierarchy.
     ("from abc import ABC\n\n\nclass Only(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n    def get(self) -> int:\n        return self.n\n",
      "a base from outside the unit"),

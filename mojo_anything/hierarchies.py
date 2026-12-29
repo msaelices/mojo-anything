@@ -147,6 +147,8 @@ def structure(names: list[str], classes: dict[str, ast.ClassDef], tree: ast.Modu
             for x in names_:
                 bound[x] = bound.get(x, 0) + 1
         rebound = {x for x in ABC_NAMES if bound.get(x, 0) > 1}
+        if any(isinstance(n, ast.ImportFrom) and n.module != "abc" and any(a.name == "*" for a in n.names) for n in ast.walk(tree)):
+            rebound |= set(ABC_NAMES)  # `from x import *` may bind any of them
         for n in names:  # `ABC`, `ABCMeta` and `abstractmethod` must be abc's, under their own names
             cls = classes[n]
             used = [b.id for b in cls.bases if is_abc(b, classes) and isinstance(b, ast.Name)] + \
