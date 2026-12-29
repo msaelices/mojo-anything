@@ -1333,7 +1333,8 @@ _BOX = "class Box:\n    def __init__(self, n: int):\n        self.n = n\n\n    d
 
 def test_two_ports_with_a_class_of_the_same_name_load_in_one_process(tmp_path, monkeypatch):
     """Each port's port.mojo is compiled under its own module name (#129): two `Box` types are
-    two Mojo types, not one registered twice (which aborts the process)."""
+    two Mojo types, not one registered twice (which aborts the process). Under `-W error` too: each
+    type is named with its module, so Python has no warning to raise inside the module's init."""
     for unit in ("boxone", "boxtwo"):
         (tmp_path / f"{unit}.py").write_text(_BOX)
         out = tmp_path / unit
@@ -1342,7 +1343,7 @@ def test_two_ports_with_a_class_of_the_same_name_load_in_one_process(tmp_path, m
         _edit(out / "port.mojo", 'raise Error("NotImplementedError: Box.get is not ported yet")', "return self.n")
         bridge.build(out)
     code = "import sys; sys.path[:0] = sys.argv[1:]\nimport boxone_port, boxtwo_port\nprint(boxone_port.Box(3).get() + boxtwo_port.Box(4).get())"
-    run = subprocess.run([sys.executable, "-c", code, str(tmp_path / "boxone"), str(tmp_path / "boxtwo")], capture_output=True, text=True, timeout=120)
+    run = subprocess.run([sys.executable, "-W", "error", "-c", code, str(tmp_path / "boxone"), str(tmp_path / "boxtwo")], capture_output=True, text=True, timeout=120)
     assert run.stdout.strip() == "7", run.stdout + run.stderr
     # Built again from a relative path, the extension is the same (the copy compiled is at a fixed place).
     before = (tmp_path / "boxone" / "build.json").read_text()

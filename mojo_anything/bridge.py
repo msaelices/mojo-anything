@@ -464,7 +464,7 @@ def bindings(module: str, typed: dict, classes: dict | None = None) -> str:
     needed: set[MojoType] = set()
     wrappers, registrations = [], []
     if classes:
-        class_wrappers, class_regs, class_needed = bridge_classes.bindings(classes)
+        class_wrappers, class_regs, class_needed = bridge_classes.bindings(classes, ext_name(module))
         wrappers += class_wrappers
         needed |= class_needed
     for name, fn in typed.items():
@@ -595,7 +595,7 @@ def shim(spec: dict, typed: dict, classes: dict | None = None) -> str:
     if classes:
         from mojo_anything import bridge_classes
 
-        lines += bridge_classes.shim(spec["classes"], classes, _python_signature, spec["module"])
+        lines += bridge_classes.shim(spec["classes"], classes, _python_signature, spec["module"], ext)
     return "\n".join(lines) + "\n"
 
 

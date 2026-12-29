@@ -40,6 +40,8 @@ def _mojo_anything_runtime():
 _mojo_anything_rt = _mojo_anything_runtime()
 _mojo_anything_ext = _mojo_anything_rt.load_extension(__file__, "_mojo_edit_distance.so")
 
+_mojo_anything_type_EditDistance = getattr(_mojo_anything_ext, "_mojo_edit_distance.EditDistance")
+
 
 class EditDistance:
     """The port of EditDistance: the methods of the original, running in Mojo."""
@@ -49,7 +51,7 @@ class EditDistance:
     __qualname__ = "EditDistance"
 
     def __init__(self):
-        self._mojo_anything_obj = _mojo_anything_rt.call(_mojo_anything_ext.EditDistance)
+        self._mojo_anything_obj = _mojo_anything_rt.call(_mojo_anything_type_EditDistance)
 
     def min_dist_bottom_up(self, word1, word2):
         _mojo_anything_rt.check(word1, "String", "EditDistance.min_dist_bottom_up", "word1")
@@ -70,7 +72,7 @@ class EditDistance:
         _mojo_anything_rt.check(value, "String", "EditDistance.word1", "word1")
         state = self._mojo_anything_obj._state()
         state["word1"] = value
-        self._mojo_anything_obj = _mojo_anything_ext.EditDistance._from_state(state)
+        self._mojo_anything_obj = _mojo_anything_type_EditDistance._from_state(state)
 
     @property
     def word2(self):
@@ -81,7 +83,7 @@ class EditDistance:
         _mojo_anything_rt.check(value, "String", "EditDistance.word2", "word2")
         state = self._mojo_anything_obj._state()
         state["word2"] = value
-        self._mojo_anything_obj = _mojo_anything_ext.EditDistance._from_state(state)
+        self._mojo_anything_obj = _mojo_anything_type_EditDistance._from_state(state)
 
     @property
     def dp(self):
@@ -97,7 +99,7 @@ class EditDistance:
         _mojo_anything_rt.check(state["word2"], "String", "EditDistance._from_state", "word2")
         _mojo_anything_rt.check(state["dp"], "List[List[Int]]", "EditDistance._from_state", "dp")
         obj = cls.__new__(cls)
-        obj._mojo_anything_obj = _mojo_anything_rt.call(_mojo_anything_ext.EditDistance._from_state, state)
+        obj._mojo_anything_obj = _mojo_anything_rt.call(_mojo_anything_type_EditDistance._from_state, state)
         return obj
 
     def _state(self):
@@ -112,7 +114,7 @@ class EditDistance:
 
 def _mojo_anything_wrap(value):
     """Mojo instances in a result, as the shim classes that wrap them."""
-    if isinstance(value, _mojo_anything_ext.EditDistance):
+    if isinstance(value, _mojo_anything_type_EditDistance):
         obj = EditDistance.__new__(EditDistance)
         obj._mojo_anything_obj = value
         return obj

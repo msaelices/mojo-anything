@@ -232,9 +232,11 @@ def _to_python(t, expr: str) -> str:
     return mojo_types.to_python(t, expr)
 
 
-def bindings(classes: dict) -> tuple[list[str], list[str], set]:
+def bindings(classes: dict, ext: str) -> tuple[list[str], list[str], set]:
     """Mojo wrappers and registrations for each class; and the conversion helpers they need.
-    Wrappers are named by position (`_c0_m1`), so no two names of the unit can collide."""
+    Wrappers are named by position (`_c0_m1`), so no two names of the unit can collide. Each type
+    is named with the extension module (`_mojo_x.Name`): under a bare name Python warns that the
+    type has no `__module__`, which `-W error` raises inside the module's init, aborting it."""
     wrappers, registrations, needed = [], [], set()
     for ci, (name, c) in enumerate(classes.items()):
         struct = _mojo(name)  # the struct's name in Mojo; Python still sees the original's
@@ -245,7 +247,7 @@ def bindings(classes: dict) -> tuple[list[str], list[str], set]:
         conv = [f"    var a{i} = {_to_mojo(t, f'args[{i}]')}" for i, t in enumerate(init["types"])]
         wrappers.append(f"def _c{ci}_init(args: PythonObject, kwargs: PythonObject) raises -> port.{struct}:\n" + "\n".join(conv)
                         + f"\n    return port.{struct}({', '.join(f'a{i}' for i in range(len(init['types'])))})\n")
-        reg = [f'            m.add_type[port.{struct}]("{name}")', f"            .def_py_init[_c{ci}_init]()"]
+        reg = [f'            m.add_type[port.{struct}]("{ext}.{name}")', f"            .def_py_init[_c{ci}_init]()"]
         for mi, (mname, m) in enumerate(c["methods"].items()):
             args = "".join(f", p{i}: PythonObject" for i in range(len(m["types"])))
             body = [f"    var s = py_self.downcast_value_ptr[port.{struct}]()"]
@@ -299,10 +301,12 @@ def _ident(name: str) -> str:
     return name.strip("_") + ("_dunder" if name.startswith("__") else "")
 
 
-def shim(classes_spec: dict, typed: dict, signature, module: str) -> list[str]:
-    """The shim's classes (lines of Python)."""
-    lines = []
+def shim(classes_spec: dict, typed: dict, signature, module: str, ext: str) -> list[str]:
+    """The shim's classes (lines of Python). Each Mojo type is registered under its qualified name
+    (`_mojo_x.Name`, see `bindings`), which is also the module attribute Mojo gives it, so the shim
+    fetches each once by that name."""
     names = list(classes_spec)
+    lines = [""] + [f'_mojo_anything_type_{n} = getattr(_mojo_anything_ext, "{ext}.{n}")' for n in names]
     python_name = {_mojo(n): n for n in names}  # an instance's type is the struct's name
     for name, info in classes_spec.items():
         c = typed[name]
@@ -316,7 +320,7 @@ def shim(classes_spec: dict, typed: dict, signature, module: str) -> list[str]:
         init_params = [p["name"] for p in info["init"]["params"]]
         lines.append(f"    def __init__(self{', ' + signature(info['init']) if info['init']['params'] else ''}):")
         lines += _checks(info["init"], c["init"], f"{name}.__init__", 8)
-        lines.append(f"        self._mojo_anything_obj = _mojo_anything_rt.call(_mojo_anything_ext.{name}{''.join(f', _mojo_anything_rt.unwrap({n})' for n in init_params)})")
+        lines.append(f"        self._mojo_anything_obj = _mojo_anything_rt.call(_mojo_anything_type_{name}{''.join(f', _mojo_anything_rt.unwrap({n})' for n in init_params)})")
         for mname, fn in info["methods"].items():
             pnames = [p["name"] for p in fn["params"]]
             lines += ["", f"    def {mname}(self{', ' + signature(fn) if fn['params'] else ''}):"]
@@ -345,18 +349,18 @@ def shim(classes_spec: dict, typed: dict, signature, module: str) -> list[str]:
                 if not isinstance(t, tuple) and t.name != "PythonObject":
                     lines.append(f'        _mojo_anything_rt.check(value, "{t}", "{name}.{f}", "{f}")')
                 lines += ["        state = self._mojo_anything_obj._state()", f'        state["{f}"] = value',
-                          f"        self._mojo_anything_obj = _mojo_anything_ext.{name}._from_state(state)"]
+                          f"        self._mojo_anything_obj = _mojo_anything_type_{name}._from_state(state)"]
         checks = [f'        _mojo_anything_rt.check(state["{f}"], "{c["fields"][f]}", "{name}._from_state", "{f}")'
                   for f in field_names if not isinstance(c["fields"][f], tuple) and c["fields"][f].name != "PythonObject"]
         lines += ["", "    @classmethod", "    def _from_state(cls, state):", *checks, "        obj = cls.__new__(cls)",
-                  f"        obj._mojo_anything_obj = _mojo_anything_rt.call(_mojo_anything_ext.{name}._from_state, state)", "        return obj",
+                  f"        obj._mojo_anything_obj = _mojo_anything_rt.call(_mojo_anything_type_{name}._from_state, state)", "        return obj",
                   "", "    def _state(self):", "        return self._mojo_anything_obj._state()",
                   "", "    def __copy__(self):", "        return type(self)._from_state(self._state())",
                   "", "    def __deepcopy__(self, memo):", "        return type(self)._from_state(self._state())"]
     if names:
         lines += ["", "", "def _mojo_anything_wrap(value):", '    """Mojo instances in a result, as the shim classes that wrap them."""']
         for name in names:
-            lines += [f"    if isinstance(value, _mojo_anything_ext.{name}):", f"        obj = {name}.__new__({name})",
+            lines += [f"    if isinstance(value, _mojo_anything_type_{name}):", f"        obj = {name}.__new__({name})",
                       "        obj._mojo_anything_obj = value", "        return obj"]
         lines += ["    if isinstance(value, list):", "        return [_mojo_anything_wrap(v) for v in value]",
                   "    if isinstance(value, tuple):", "        return tuple(_mojo_anything_wrap(v) for v in value)", "    return value"]

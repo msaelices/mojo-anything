@@ -91,7 +91,7 @@ def PyInit__mojo_edit_distance() abi("C") -> PythonObject:
     try:
         var m = PythonModuleBuilder("_mojo_edit_distance")
         _ = (
-            m.add_type[port.EditDistance]("EditDistance")
+            m.add_type[port.EditDistance]("_mojo_edit_distance.EditDistance")
             .def_py_init[_c0_init]()
             .def_method[_c0_m0]("min_dist_bottom_up")
             .def_method[_c0_m1]("min_dist_top_down")
