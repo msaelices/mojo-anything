@@ -11,6 +11,7 @@ rebuilt from the recorded state (`rerun`): it must do the same, so the fields ar
 from __future__ import annotations
 
 import array
+import ast
 import contextlib
 import inspect
 import io
@@ -85,11 +86,41 @@ def field_kinds(cls: type, module) -> dict[str, str]:
     return dict(class_rules.plan_class(defs[cls.__name__], defs, tree, whole=False).kinds)
 
 
+def members(cls: type) -> dict[str, Any]:
+    """What `cls` defines and inherits from the classes of a hierarchy (docs/hierarchies.md), as
+    `vars` of one class: a base's names first, a subclass's override in place."""
+    out: dict[str, Any] = {}
+    for c in reversed(cls.__mro__[:-1]):
+        out.update(vars(c))
+    return out
+
+
+def unit_base(cls: type) -> type | None:
+    """The class of the unit `cls` derives from (docs/hierarchies.md), or None for a class on its own."""
+    bases = [b for b in cls.__bases__ if b is not object]
+    return bases[0] if len(bases) == 1 and bases[0].__module__ == cls.__module__ else None
+
+
+def family(cls: type) -> list[type]:
+    """`cls` and every class below it, in the order they were defined below each other."""
+    out, todo = [], [cls]
+    while todo:
+        c = todo.pop(0)
+        if c not in out:
+            out.append(c)
+            todo += c.__subclasses__()
+    return out
+
+
+def in_hierarchy(cls: type) -> bool:
+    return unit_base(cls) is not None or bool(cls.__subclasses__())
+
+
 def typed_only(cls: type) -> bool:
     """Whether every parameter of every method of `cls` has a hint the generator draws from
     (never the mixed values, lists among them, it draws for an untyped or `Any` parameter): then
     a scalar field holding a mutable value came from the class's own code, not from a draw."""
-    for name, member in vars(cls).items():
+    for name, member in members(cls).items():
         if not inspect.isfunction(member):
             continue
         try:
@@ -178,6 +209,10 @@ class Classes:
             self.fields[cls] = names
         if set(names) != set(self.fields[cls]):
             raise Unmatchable(f"a {cls.__name__} has fields {sorted(names)}, another had {sorted(self.fields[cls])}: every instance has the same fields")
+        if in_hierarchy(cls) and (names != self.fields[cls] or (set(self.kinds.get(cls, {})) == set(names) and names != list(self.kinds[cls]))):
+            # A union case's struct has its fields in one order, analyze's: the order `vars` has.
+            raise Unmatchable(f"a {cls.__name__} has its fields in the order {names}, not {list(self.kinds.get(cls) or self.fields[cls])}: "
+                              "a class of a hierarchy assigns them in one order (docs/hierarchies.md)")
         rows: set[int] = set()  # no row in two places, in one field or two
         for name in names:
             check_field(cls, name, vars(obj)[name], self.kinds.get(cls, {}).get(name), rows, self.typed.get(cls, False))
@@ -225,13 +260,25 @@ class Classes:
 
 
 def recordable_class(cls: type, module) -> None:
-    """The runtime half of analyze's rules (docs/classes.md): a plain class whose methods pass
-    the rule a function gets."""
-    if cls.__bases__ != (object,):
-        raise NotRecordable(f"has bases {[b.__name__ for b in cls.__bases__]}: inheritance is not ported")
-    if "__slots__" in vars(cls):
+    """The runtime half of analyze's rules (docs/classes.md): a plain class, or one of a closed
+    single-inheritance hierarchy of the unit (docs/hierarchies.md), whose methods, its own and
+    those it inherits, pass the rule a function gets."""
+    if cls.__bases__ != (object,) and unit_base(cls) is None:
+        raise NotRecordable(f"has bases {[b.__name__ for b in cls.__bases__]}: only one base, a class of the unit, is ported")
+    # Closed: after the unit and its tests are imported, every class below it is a class of the
+    # unit's own source (a caller's subclass would be a case the union does not have).
+    source: set[str] = set()
+    if in_hierarchy(cls):
+        try:
+            source = {n.name for n in ast.parse(inspect.getsource(module)).body if isinstance(n, ast.ClassDef)}
+        except (OSError, TypeError, SyntaxError) as e:
+            raise NotRecordable(f"its source cannot be read ({type(e).__name__}), so its hierarchy cannot be judged") from None
+    for sub in family(cls)[1:]:
+        if sub.__module__ != module.__name__ or getattr(module, sub.__name__, None) is not sub or sub.__name__ not in source:
+            raise NotRecordable(f"is subclassed by {sub.__module__}.{sub.__qualname__}, outside the unit's classes: a hierarchy must be closed")
+    if any("__slots__" in vars(c) for c in cls.__mro__[:-1]):
         raise NotRecordable("has __slots__")
-    for name, member in vars(cls).items():
+    for name, member in members(cls).items():
         if isinstance(member, (staticmethod, classmethod, property)):
             raise NotRecordable(f"{name} is a {type(member).__name__}: not in this version")
         if inspect.isfunction(member):
@@ -243,7 +290,7 @@ def recordable_class(cls: type, module) -> None:
 
 def methods_of(cls: type) -> list[str]:
     """The methods callers use: public ones and special ones, not __init__ nor private helpers."""
-    return [n for n, m in vars(cls).items() if inspect.isfunction(m) and n != "__init__" and (not n.startswith("_") or (n.startswith("__") and n.endswith("__")))]
+    return [n for n, m in members(cls).items() if inspect.isfunction(m) and n != "__init__" and (not n.startswith("_") or (n.startswith("__") and n.endswith("__")))]
 
 
 def plan(cls: type, count: int, seed: int) -> dict:
@@ -252,7 +299,7 @@ def plan(cls: type, count: int, seed: int) -> dict:
     by a constructor call of the plan."""
     rng = random.Random(seed)
     unbound = object.__new__(cls)
-    for name in ["__init__", *methods_of(cls)] if "__init__" in vars(cls) else methods_of(cls):
+    for name in ["__init__", *methods_of(cls)] if "__init__" in members(cls) else methods_of(cls):
         try:
             params = generate.params_of(getattr(unbound, name), frozenset(n for _, n, _ in _instance_params(cls, name)))
         except generate.Unrecordable:  # refused below, with its own reason
@@ -260,16 +307,19 @@ def plan(cls: type, count: int, seed: int) -> dict:
         for p in params:
             if generate._holds_array(p.shape):
                 raise generate.Unrecordable(generate.method_array_reason(p.name, p.shape))
-    ctor = generate.calls_for(unbound.__init__, max(count, 1), seed) if "__init__" in vars(cls) else [([], {})] * max(count, 1)
+    ctor = generate.calls_for(unbound.__init__, max(count, 1), seed) if "__init__" in members(cls) else [([], {})] * max(count, 1)
     methods = methods_of(cls)
     instance_params = {m: _instance_params(cls, m) for m in methods}
     per_method = {m: generate.calls_for(getattr(unbound, m), max(count, 1), seed + k + 1, frozenset(n for _, n, _ in instance_params[m]))
                   for k, m in enumerate(methods)}
     partners: dict[type, list] = {cls: ctor}
+    # A parameter hinted with a base takes an instance of any class of its hierarchy
+    # (docs/hierarchies.md), each built by its own constructor.
     for params in instance_params.values():
-        for _, _, other in params:
-            if other not in partners:
-                partners[other] = generate.calls_for(object.__new__(other).__init__, max(count, 1), seed) if "__init__" in vars(other) else [([], {})]
+        for _, _, hinted in params:
+            for other in family(hinted):
+                if other not in partners:
+                    partners[other] = generate.calls_for(object.__new__(other).__init__, max(count, 1), seed) if "__init__" in members(other) else [([], {})]
     sequences = []
     for i in range(max(1, count // 4)):
         steps = []
@@ -277,7 +327,9 @@ def plan(cls: type, count: int, seed: int) -> dict:
             m = rng.choice(methods)
             args, kwargs = rng.choice(per_method[m])
             args = list(args)
-            for index, name, other in instance_params[m]:
+            for index, name, hinted in instance_params[m]:
+                kinds = family(hinted)
+                other = rng.choice(kinds) if len(kinds) > 1 else hinted  # a class on its own draws as before
                 partner = rng.choice(partners[other])
                 value = {"$new": [other.__name__, [encode_value(a) for a in partner[0]], {k: encode_value(v) for k, v in partner[1].items()}]}
                 if index < len(args):
@@ -293,7 +345,7 @@ def plan(cls: type, count: int, seed: int) -> dict:
 
 def _instance_params(cls: type, method: str) -> list[tuple[int, str, type]]:
     """Parameters that take an instance of a class of the unit: (index, name, class)."""
-    fn = vars(cls)[method]
+    fn = members(cls)[method]
     params = list(inspect.signature(fn).parameters.values())[1:]
     try:
         hints = get_type_hints(fn)
@@ -361,7 +413,7 @@ def world(cls: type, module) -> str:
     """The class's attributes and the module's globals that are data, as text: a call that changes
     them keeps state the fields do not hold."""
     out = []
-    for where, names in (("class attribute", vars(cls)), ("module global", vars(module))):
+    for where, names in (("class attribute", members(cls)), ("module global", vars(module))):
         for name, value in names.items():
             if name.startswith("__") or inspect.isroutine(value) or inspect.isclass(value) or inspect.ismodule(value) \
                     or isinstance(value, (staticmethod, classmethod, property)):

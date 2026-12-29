@@ -15,8 +15,8 @@ from dataclasses import dataclass, field
 
 from mojo_anything import hierarchies
 
-# The blocker every class of a hierarchy keeps until record and bridge port them (#85, step 3).
-NOT_BUILT = "record and bridge do not port class hierarchies yet: analyze judges them (docs/hierarchies.md, #85)"
+# The blocker every class of a hierarchy keeps until bridge ports them (#85, step 3).
+NOT_BUILT = "bridge does not port class hierarchies yet: analyze and record judge them (docs/hierarchies.md, #85)"
 
 # Special methods a port may define, with the rules docs/classes.md gives each (the shim defines
 # exactly those the original defines, so Python's own fallbacks stay).

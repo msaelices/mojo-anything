@@ -327,15 +327,34 @@ def handle(state: State, target: str, request) -> object:
         # Classes (docs/classes.md): sequences of calls for each, or why it cannot be recorded.
         _, only, count, seed = request
         module, planned, skipped = state.module, {}, {}
-        for name, obj in vars(module).items():
-            if not (inspect.isclass(obj) and obj.__module__ == module.__name__ and (name in only if only else not name.startswith("_"))):
-                continue
+        mine = {n: o for n, o in vars(module).items() if inspect.isclass(o) and o.__module__ == module.__name__ and o.__name__ == n}
+
+        def root(c: type) -> type:
+            while cw.unit_base(c) is not None:
+                c = cw.unit_base(c)
+            return c
+
+        # A hierarchy is recorded or refused whole (docs/hierarchies.md): naming one class names it all.
+        chosen = [n for n in mine if (n in only if only else not n.startswith("_"))]
+        groups = {n: root(mine[n]) for n in mine if cw.in_hierarchy(mine[n])}
+        chosen = [n for n in mine if n in chosen or n in groups and any(groups.get(c) is groups[n] for c in chosen)]
+        for name in chosen:
+            obj = mine[name]
             try:
                 cw.recordable_class(obj, module)
                 cw.field_kinds(obj, module)  # its fields can be judged: refused here, with the reason, if not
                 planned[name] = cw.plan(obj, count, seed)
+                if name in groups:
+                    base = cw.unit_base(obj)
+                    planned[name]["base"] = base.__name__ if base is not None else None
             except (cw.NotRecordable, generate.Unrecordable) as e:
                 skipped[name] = str(e)
+        for name in list(planned):
+            if name in groups:
+                refused = next((c for c in skipped if groups.get(c) is groups[name]), None)
+                if refused is not None:
+                    del planned[name]
+                    skipped[name] = f"refused with its hierarchy: {refused} {skipped[refused]}"
         return {"module": module.__name__, "classes": planned, "skipped": skipped}
     if kind in ("run_seq", "rerun_step", "register_classes") and state.classes is None:
         state.classes = cw.Classes(state.module)
@@ -418,6 +437,9 @@ def handle(state: State, target: str, request) -> object:
             if obj.__bases__ != (object,):  # exceptions, enums, hierarchies: not ported as structs
                 del classes[name]
                 skipped_classes[name] = f"has bases {[c.__name__ for c in obj.__bases__]}: only classes without a base become structs"
+            elif obj.__subclasses__():  # the root of a hierarchy: bridge does not port one yet (docs/hierarchies.md)
+                del classes[name]
+                skipped_classes[name] = f"is subclassed by {[c.__name__ for c in obj.__subclasses__()]}: bridge does not port class hierarchies yet (#85)"
         structs = {obj: describe.mojo_name(name) for name, obj in classes.items()}  # a struct named like a keyword is renamed
         for name, obj in list(classes.items()):
             try:

@@ -1,8 +1,8 @@
 # Porting class hierarchies and fields holding instances (design, #85)
 
-**Status: being built.** analyze judges part 1's hierarchies (step 3, docs/analyze.md), and
-keeps a blocker on each until record and bridge port them; the order of work at the end says what
-comes next. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
+**Status: being built.** analyze judges part 1's hierarchies and record records them
+(`recording@3`; step 3, docs/analyze.md and docs/record.md); analyze keeps a blocker on each until
+bridge ports them. The order of work at the end says what comes next. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
 S7): **closed hierarchies as tagged unions, instances in an arena with indices, in the Mojo
 spelling that is stable when it is built** (`union` and `match` on Mojo 1.3). classes.md's rules
 hold for each class, except the ones part 2 replaces, listed there.

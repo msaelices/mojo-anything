@@ -533,6 +533,16 @@ def test_a_recording_with_classes_is_recording_2_and_reads_back(tmp_path):
     assert rec.cases[3].self_ == {"items": [4]} and rec.cases[3].self_after == {"items": []} and rec.cases[5].ok is SELF
 
 
+def test_a_recording_with_a_hierarchy_is_recording_3_and_reads_back(tmp_path):
+    from mojo_anything.cases import SCHEMA_HIERARCHIES
+
+    classes = {"Expr": {"qualname": "m.Expr", "fields": ["line"], "base": None}, "Lit": {"qualname": "m.Lit", "fields": ["line", "v"], "base": "Expr"}}
+    cases = [Case("Lit.__init__", [1, 2], {}, [1, 2], {}, ok=None, has_ok=True, self_after={"line": 1, "v": 2})]
+    write_recording(tmp_path, _class_recording(cases=cases, classes=classes))
+    assert json.loads((tmp_path / SIDECAR_FILE).read_text())["schema"] == SCHEMA_HIERARCHIES
+    assert read_recording(tmp_path).unit["classes"]["Lit"]["base"] == "Expr"
+
+
 def test_a_recording_of_functions_stays_recording_1_byte_for_byte(tmp_path):
     write_recording(tmp_path, Recording(cases=[Case("f", [1], {}, [1], {}, ok=2, has_ok=True)], fingerprint={"python": "3"}))
     sidecar = json.loads((tmp_path / SIDECAR_FILE).read_text())
@@ -629,6 +639,11 @@ def test_instances_compare_by_their_encoding_and_stay_out_of_sets():
     {"Stack": {"qualname": "m.Other", "fields": []}},
     {"Stack": {"qualname": "!! ..", "fields": []}},
     {"A": {"qualname": "m.X.A", "fields": []}, "B": {"qualname": "m.X.A", "fields": []}},
+    # recording@3 (docs/hierarchies.md): every class names its base, a class of the table, no cycle.
+    {"A": {"qualname": "m.A", "fields": [], "base": None}, "B": {"qualname": "m.B", "fields": []}},
+    {"A": {"qualname": "m.A", "fields": [], "base": "Z"}},
+    {"A": {"qualname": "m.A", "fields": [], "base": "B"}, "B": {"qualname": "m.B", "fields": [], "base": "A"}},
+    {"A": {"qualname": "m.A", "fields": [], "base": "A"}},
 ])
 def test_a_malformed_class_table_is_refused(tmp_path, classes):
     with pytest.raises(RecordingError, match="unit.classes"):

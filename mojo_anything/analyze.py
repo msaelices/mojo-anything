@@ -780,7 +780,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
 
     per_class, plans = _judge_classes(analysis, source, path, class_names, explicit=bool(functions or class_names))
     for name, why in described.get("skipped_classes", {}).items():
-        if name in per_class:
+        if name in per_class and not plans[name].hierarchy:  # a hierarchy's class: its plan says why
             per_class[name].insert(0, {"kind": "blocks", "what": "record", "path": path.name, "line": plans[name].line, "function": name,
                                        "why": f"record cannot observe it: {why}"})
     chosen_classes = set(class_names) if (functions or class_names) else set(per_class)

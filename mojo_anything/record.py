@@ -445,6 +445,24 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
                 report.skipped[name] = "no calls on it: give a sequence on it in --inputs, or record with --cases above 0"
     finally:
         rerunner.close()
+    # A hierarchy is recorded whole (docs/hierarchies.md): each class names its base, and one
+    # class left out leaves its hierarchy out.
+    bases = {name: planned[name]["base"] for name in planned if "base" in planned[name]}
+
+    def root(name: str) -> str:
+        while bases.get(name) is not None:
+            name = bases[name]
+        return name
+
+    for name in list(kept):
+        if name in bases:
+            gone = next((c for c in bases if root(c) == root(name) and c not in kept), None)
+            if gone is not None:
+                report.skipped[name] = f"refused with its hierarchy: {gone} " + report.skipped.get(gone, "was not recorded")
+                del kept[name], unit[name]
+    if any(name in bases for name in unit):
+        for name, info in unit.items():
+            info["base"] = bases.get(name)
     # A class whose cases hold instances of a class left out cannot be recorded either.
     changed = True
     while changed:
