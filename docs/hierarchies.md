@@ -149,8 +149,8 @@ A field may hold an instance of a class of the unit (its own hierarchy included,
 - **The instances are immutable**: no code of the unit assigns or deletes a field outside
   `__init__`, on any instance (a method's `self.x = ...`, a module function's `node.x = ...`),
   and no method mutates a container field. The shim's properties for these classes are read-only,
-  so a caller's `app.f = y` raises `AttributeError` instead of changing one copy (a documented
-  limit, like classes.md's read-only views).
+  so a caller's `app.f = y` raises `AttributeError` instead of changing a node other objects
+  share (a documented limit, like classes.md's read-only views).
 - **The unit does not use identity**, which the port's objects keep only partly (below): no `is` or
   `is not` between instances (against `None` is fine), no `id()`, no module-level instance
   constant (a sentinel compared by identity), and no dict or set keyed by instances of a class
@@ -179,7 +179,8 @@ append that returns the new index): nothing changes a node once added. Mojo has 
 any mention of the storage field outside the generated `Arena`, and any pointer, `rebind`,
 `bitcast` or origin cast taken from an `Arena` value; each has a selftest row. Whether `arena[i]`
 returns a reference or a copy is settled by step 2's probe.
-This is what the fastest kernels do (indices, no pointers). A node is never copied into another
+
+Indices and no pointers are what the fastest kernels use. A node is never copied into another
 arena, so each node has one index for its whole life, and sharing is exactly what the code built:
 `App(n, App(n, m))` holds `n` once.
 
