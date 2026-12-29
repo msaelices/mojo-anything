@@ -424,8 +424,13 @@ def handle(state: State, target: str, request) -> object:
                 skipped[name] = str(e)
         # Classes (docs/classes.md): each method gets the rule a function gets.
         classes, skipped_classes = {}, {}
+        mine = {n: o for n, o in vars(module).items() if inspect.isclass(o) and o.__module__ == module.__name__ and o.__name__ == n}
+        named = {n for n in mine if (n in (only or []) if only else not n.startswith("_"))}
+        for n in list(named):  # naming one class of a hierarchy names it all (docs/hierarchies.md)
+            if cw.in_hierarchy(mine[n]):
+                named |= {c.__name__ for c in cw.family(_root(mine[n])) if c.__name__ in mine}
         for name, obj in vars(module).items():
-            if not (inspect.isclass(obj) and obj.__module__ == module.__name__ and (name in (only or []) if only else not name.startswith("_"))):
+            if not (inspect.isclass(obj) and obj.__module__ == module.__name__ and name in named):
                 continue
             reason = None
             for member_name, member in vars(obj).items():
@@ -441,19 +446,41 @@ def handle(state: State, target: str, request) -> object:
             else:
                 classes[name] = obj
         for name, obj in list(classes.items()):
-            if obj.__bases__ != (object,):  # exceptions, enums, hierarchies: not ported as structs
+            if obj.__bases__ != (object,) and cw.unit_base(obj) is None:  # exceptions, enums, mixins: not ported as structs
                 del classes[name]
                 skipped_classes[name] = f"has bases {[c.__name__ for c in obj.__bases__]}: only classes without a base become structs"
-            elif obj.__subclasses__():  # the root of a hierarchy: bridge does not port one yet (docs/hierarchies.md)
-                del classes[name]
-                skipped_classes[name] = f"is subclassed by {[c.__name__ for c in obj.__subclasses__()]}: bridge does not port class hierarchies yet (#85)"
-        structs = {obj: describe.mojo_name(name) for name, obj in classes.items()}  # a struct named like a keyword is renamed
+        # A hierarchy (docs/hierarchies.md) becomes a Mojo union: ported whole, or left out whole.
+        roots = {name: _root(obj).__name__ for name, obj in mine.items() if cw.in_hierarchy(obj)}
+        flats: dict[str, object] = {}
+        for root in dict.fromkeys(roots.values()):
+            group = [c.__name__ for c in cw.family(mine[root])]
+            why = next((f"{n} {skipped_classes[n]}" for n in group if n in skipped_classes), None)
+            if why is None and any(mine.get(n) is not c for n, c in zip(group, cw.family(mine[root]))):
+                why = f"{root} is subclassed outside the unit ({', '.join(n for n, c in zip(group, cw.family(mine[root])) if mine.get(n) is not c)}): a union is closed"
+            if why is None and any(n not in classes for n in group):
+                continue  # not asked for
+            if why is None:
+                why, flats = _flatten(module, group, flats)
+            if why is not None:
+                for n in group:
+                    if n in classes or n in skipped_classes:
+                        classes.pop(n, None)
+                        skipped_classes[n] = f"refused with its hierarchy: {why}"
+        structs = {obj: describe.mojo_name(roots.get(name, name)) for name, obj in classes.items()}  # a hierarchy's classes: its union
         for name, obj in list(classes.items()):
             try:
-                classes[name] = describe.describe_class(obj, module, structs)
+                if name in roots:
+                    classes[name] = describe.describe_hierarchy_class(obj, module, structs, flats[name])
+                else:
+                    classes[name] = describe.describe_class(obj, module, structs)
             except Exception as e:  # noqa: BLE001 - a class that cannot be described is left out, with why
                 del classes[name]
                 skipped_classes[name] = str(e) if isinstance(e, generate.Unrecordable) else f"cannot be described: {type(e).__name__}: {e}"
+        for name in list(classes):  # one class left out leaves its hierarchy out
+            gone = next((n for n in skipped_classes if name in roots and roots.get(n) == roots[name]), None)
+            if gone is not None:
+                del classes[name]
+                skipped_classes[name] = f"refused with its hierarchy: {gone} {skipped_classes[gone]}"
         for name in sorted(set(only or []) - set(functions) - set(skipped) - set(classes) - set(skipped_classes)):
             skipped[name] = "is not an exported function of the unit"
         return {"module": module.__name__, "functions": functions, "skipped": skipped, "classes": classes, "skipped_classes": skipped_classes}
@@ -473,6 +500,35 @@ def handle(state: State, target: str, request) -> object:
     if kind == "recheck":
         return recheck(state.module, state.before, request[1])
     raise RuntimeError(f"unknown request {kind!r}")
+
+
+def _root(cls: type) -> type:
+    while cw.unit_base(cls) is not None:
+        cls = cw.unit_base(cls)
+    return cls
+
+
+def _flatten(module, group: list[str], flats: dict) -> tuple[str | None, dict]:
+    """Each class of a hierarchy as one class (hierarchies.flatten, as analyze reads it), or the
+    first reason it cannot be."""
+    import ast
+
+    from mojo_anything import hierarchies
+
+    try:
+        tree = ast.parse(inspect.getsource(module))
+    except (OSError, TypeError, SyntaxError) as e:
+        return f"its source cannot be read: {e}", flats
+    unit = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
+    for n in group:
+        if n not in unit:
+            return f"{n} is not a class at the top level of the unit's source", flats
+        flat, blocks = hierarchies.flatten(n, unit)
+        if blocks:
+            line, what, why = blocks[0]
+            return f"{n} at line {line} ({what}): {why}", flats
+        flats[n] = flat
+    return None, flats
 
 
 class Opened:

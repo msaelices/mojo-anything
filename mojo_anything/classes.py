@@ -15,8 +15,9 @@ from dataclasses import dataclass, field
 
 from mojo_anything import hierarchies
 
-# The blocker every class of a hierarchy keeps until bridge ports them (#85, step 3).
-NOT_BUILT = "bridge does not port class hierarchies yet: analyze and record judge them (docs/hierarchies.md, #85)"
+# The blocker every class of a hierarchy keeps until gate checks their ports (#85, step 3); bridge
+# passes over it, to write the stubs a port starts from.
+NOT_BUILT = "diff, fuzz and gate do not check class hierarchies yet: analyze, record and bridge port them (docs/hierarchies.md, #85)"
 
 # Special methods a port may define, with the rules docs/classes.md gives each (the shim defines
 # exactly those the original defines, so Python's own fallbacks stay).
@@ -127,7 +128,7 @@ def _params(fn: ast.FunctionDef) -> dict[str, ast.expr | None]:
 
 def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: ast.Module | None = None,
                module_values: dict[str, list[ast.expr]] | None = None, module_functions: dict[str, ast.FunctionDef] | None = None,
-               *, whole: bool = True, siblings: dict | None = None) -> ClassPlan:
+               *, whole: bool = True, siblings: dict | None = None, bridging: bool = False) -> ClassPlan:
     """`unit_classes`: every class the unit defines, by name (for subclasses and instance fields);
     `tree`, the unit's module (for changes to the class from elsewhere); `module_values` and
     `module_functions`, its module-level names (for module state a method reaches). `whole`:
@@ -155,7 +156,8 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
                 plan.block(cls, "hierarchy", f"refused with its hierarchy: {other} is refused at line {first[0]} ({first[1]})")
         cls, flat_blocks = hierarchies.flatten(cls.name, unit_classes)
         plan.blocks += flat_blocks
-        plan.block(original, "hierarchy", NOT_BUILT)
+        if not bridging:
+            plan.block(original, "hierarchy", NOT_BUILT)
     else:
         bases = [b for b in cls.bases if not (isinstance(b, ast.Name) and b.id == "object")]
         if bases:

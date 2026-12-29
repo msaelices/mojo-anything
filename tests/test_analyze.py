@@ -272,8 +272,9 @@ def test_cli_exit_code_and_json(capsys):
 
 
 def test_bridge_refuses_what_analyze_judges_not_portable(tmp_path):
-    with pytest.raises(bridge.BridgeFailed, match="not portable today(.|\n)*shapes.py:9"):
-        bridge.new(str(FIXTURES / "shapes.py"), tmp_path / "port")
+    # (shapes.py's hierarchy is bridged now, its stubs written before gate checks it: #85.)
+    with pytest.raises(bridge.BridgeFailed, match="not portable today(.|\n)*animals.py:6"):
+        bridge.new(str(FIXTURES / "star.py"), tmp_path / "port")
     result = bridge.new(str(FIXTURES / "mixed.py"), tmp_path / "mixed")
     assert result["functions"] == ["clamp"] and result["skipped"]["area_of"].startswith("analyze: shapes.py:9")
     assert result["verdict"] == analyze.PORTABLE
