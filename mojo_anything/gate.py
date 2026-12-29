@@ -960,6 +960,13 @@ def loose_fields(port_dir: Path) -> list[str] | None:
             if re.search(r"\bPythonObject\b", t)]
 
 
+def unrecorded_names(port_dir: Path, unit: dict) -> list[str]:
+    """The functions and classes bridge.json binds that the recording has none of: nothing would
+    run them (diff replays recorded calls, fuzz draws for recorded names)."""
+    spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
+    return sorted(set(spec["functions"]) - set(unit.get("functions", {}))) + sorted(set(spec.get("classes", {})) - set(unit.get("classes", {})))
+
+
 def _checked(result: Result, name: str, fix_on_error: str, fn) -> Any:
     """Run one check; a check that cannot run fails, with what went wrong."""
     try:
@@ -1030,6 +1037,13 @@ def gate(
     else:
         groups = "; ".join(f"{fn}: {channel}" for fn, channel in list(verdict.groups)[:5])
         result.checks.append(Check("recording", False, f"{verdict.first_line()}: {groups}", "run diff, and fix the port until every recorded case matches"))
+
+    # recorded: every function and class the port binds was recorded, so diff and fuzz run it (#155).
+    if not c_unit:
+        unrecorded = unrecorded_names(port_dir, rec.unit)
+        result.checks.append(Check("recorded", not unrecorded, "bridged but not recorded: " + ", ".join(unrecorded[:8]),
+                                   "record them too (record --fn, naming every function and class the port binds), "
+                                   "or bridge only what was recorded (bridge new --fn)"))
 
     # recording-pinned: the recording is the one the last pass checked.
     pins = recording_pins(recording_dir)

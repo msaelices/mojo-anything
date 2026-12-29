@@ -32,6 +32,7 @@ gate stops there.
 | --- | --- |
 | `baseline` | `gate.json` is readable and, where the recording is in a git repository, not missing, not lower (tests, assertions), not more lenient (known differences) and not pinning another recording than the one committed at `HEAD` (appended cases may grow) |
 | `recording` | every recorded case matches: `diff`, with its checks (recording verifies, build current, port isolated from the original) |
+| `recorded` | every function and class the port binds (`bridge.json`) was recorded: diff replays only recorded calls and fuzz draws only for recorded names, so one bridged and never recorded would never run (#155); Python units |
 | `recording-pinned` | the recording is the one the last pass checked: recorded cases unchanged, fuzz-appended cases only added to. After recording again, the user passes `--recording-changed` (printed on the first line) |
 | `recording-rerun` | the original, rerun in a fresh process on every recorded call, still does what the recording says (timeouts must time out again); a recording of a Python unit holds no crash. A recording rewritten with fresh hashes, or made stale by the clock, fails here |
 | `known-diffs` | no more known differences (lines of the file) than at the last pass, unless `--accept-known-diffs N` (the user decided) |
