@@ -21,10 +21,11 @@ from typing import Any
 
 SCHEMA = "mojo-anything/recording@1"  # functions only: what every recording without a class is
 SCHEMA_CLASSES = "mojo-anything/recording@2"  # with ported classes: `unit.classes`, `self`, `self_after`
+SCHEMA_HIERARCHIES = "mojo-anything/recording@3"  # and a class hierarchy: each class's `base` in `unit.classes`
 # array.array typecodes a recording holds: the numeric ones (`u` and `w` are characters).
 ARRAY_TYPECODES = "bBhHiIlLqQfd"
 SCHEMA_C = "mojo-anything/recording-c@1"  # a C unit (#19): `unit.functions`, `errno` on each returned call
-SCHEMAS = (SCHEMA, SCHEMA_CLASSES, SCHEMA_C)
+SCHEMAS = (SCHEMA, SCHEMA_CLASSES, SCHEMA_HIERARCHIES, SCHEMA_C)
 CASES_FILE = "cases.jsonl"
 SIDECAR_FILE = "recording.json"
 
@@ -629,10 +630,13 @@ class Recording:
 
 
 def _schema(unit) -> str:
-    """recording@2 when the unit has ported classes, recording@1 otherwise (every recording of
-    functions stays byte for byte what it was)."""
+    """recording@3 when the unit has a class hierarchy (its classes name their bases), recording@2
+    when it has ported classes, recording@1 otherwise (every recording of functions, and of
+    classes on their own, stays byte for byte what it was)."""
     if type(unit) is dict and unit.get("language") == "c":
         return SCHEMA_C
+    if type(unit) is dict and type(unit.get("classes")) is dict and any(type(i) is dict and "base" in i for i in unit["classes"].values()):
+        return SCHEMA_HIERARCHIES
     return SCHEMA_CLASSES if type(unit) is dict and "classes" in unit else SCHEMA
 
 
@@ -650,8 +654,9 @@ def _validate_header(unit, fingerprint, settings) -> None:
         classes = unit["classes"]
         if type(classes) is not dict or not classes:
             raise RecordingError(f"`unit.classes` must be a non-empty object, got {_short(classes)}: {RECORD_AGAIN}")
+        keys = {"qualname", "fields", "base"} if _schema(unit) == SCHEMA_HIERARCHIES else {"qualname", "fields"}
         for name, info in classes.items():
-            if type(name) is not str or not name.isidentifier() or type(info) is not dict or set(info) != {"qualname", "fields"} \
+            if type(name) is not str or not name.isidentifier() or type(info) is not dict or set(info) != keys \
                     or type(info["qualname"]) is not str or not info["qualname"].endswith("." + name) \
                     or not all(part.isidentifier() for part in info["qualname"].split(".")) \
                     or type(info["fields"]) is not list or not all(type(f) is str and f.isidentifier() for f in info["fields"]) \
@@ -660,6 +665,14 @@ def _validate_header(unit, fingerprint, settings) -> None:
         qualnames = [info["qualname"] for info in classes.values()]
         if len(set(qualnames)) != len(qualnames):
             raise RecordingError(f"`unit.classes` names a class twice: {RECORD_AGAIN}")
+        if keys == {"qualname", "fields", "base"}:
+            for name, info in classes.items():
+                seen, up = {name}, info["base"]
+                while up is not None:
+                    if type(up) is not str or up not in classes or up in seen:
+                        raise RecordingError(f"`unit.classes.{name}.base` must be null or another class of `unit.classes`, with no cycle: {RECORD_AGAIN}")
+                    seen.add(up)
+                    up = classes[up]["base"]
     if type(settings) is not dict or set(settings) != set(SETTINGS_KEYS):
         raise RecordingError(f"`settings` must hold exactly {list(SETTINGS_KEYS)}, got {_short(settings)}: {RECORD_AGAIN}")
     if type(settings["compare_messages"]) is not bool:
@@ -799,7 +812,7 @@ def _check_classes(case: Case, classes: dict) -> None:
         if value is SELF:
             raise RecordingError(f"{case.fn}: `$self` is only the whole result of a method that returns the instance itself")
         if value is NotImplemented and not classes:
-            raise RecordingError(f"{case.fn}: `$NotImplemented` belongs to recordings with classes (recording@2)")
+            raise RecordingError(f"{case.fn}: `$NotImplemented` belongs to recordings with classes (recording@2 and @3)")
         if isinstance(value, Obj):
             if in_state:
                 raise RecordingError(f"{case.fn}: a field holds an instance of {value.qualname}; fields cannot (docs/classes.md)")

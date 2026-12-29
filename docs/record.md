@@ -167,7 +167,7 @@ name and fields in `unit.classes`. An argument hinted with the class, or the `ot
 special method (`__eq__`, `__add__`), is an instance made by a constructor call of the plan.
 
 A class is left out, with why, when:
-- it has a base, `__slots__`, a property or a static or class method, or a method fails the rule a
+- it has a base from outside the unit (see hierarchies below), `__slots__`, a property or a static or class method, or a method fails the rule a
   function gets (the environment, the clock, mutable module state, `*args`), or takes an
   `array.array`, a `memoryview` or a NumPy array (its typecode cannot be learnt yet);
 - a state breaks the rule on fields: each holds a deeply immutable value, exactly a list, dict or
@@ -176,6 +176,17 @@ A class is left out, with why, when:
 - a call does something else on an instance rebuilt from its recorded fields (without calling
   `__init__`): its behavior depends on state the fields do not hold;
 - the two runs differ, as for functions.
+
+**Class hierarchies** ([hierarchies.md](hierarchies.md), #85). A class whose one base is a class
+of the unit is recorded with its whole hierarchy, root first: naming one class names all of it,
+and one class left out (for any reason above) leaves the hierarchy out. Each class's calls are
+recorded under it, its inherited methods included; an argument hinted with a base is an instance
+of any class below it, each built by its own constructor. Refused besides: a class whose base is
+from outside the unit or that has several, a hierarchy a class outside the unit's source
+subclasses (checked on `__subclasses__()` after the unit is imported: it must be closed; a
+subclass only the unit's tests define is not seen, and the shim refuses it when defined), and a
+state whose fields come in another order than `vars` gave first (a union case has one). The
+recording is `recording@3`, each class naming its `base` in `unit.classes`.
 
 `--inputs` takes sequences on a class: `{"seq": {"cls": "Stack", "init": [args, kwargs], "steps":
 [["push", [1], {}], ...]}}` (fuzz prints such a line for what it finds); never a bare `self`, so

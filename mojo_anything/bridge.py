@@ -1119,6 +1119,9 @@ def check(out: Path, target: str | None = None, *, load_timeout: float = 60.0) -
         # Its classes too: fields, constructor, methods, constants, which return self (the shim and
         # the bindings are made from them).
         now = {name: info for name, info in answer.get("classes", {}).items() if name in classes}
+        gone = {n: answer.get("skipped_classes", {})[n] for n in classes if n not in now and n in answer.get("skipped_classes", {})}
+        if gone:  # left out now, for a reason a new bridge would not lift (a hierarchy's root, say)
+            return f"{BRIDGE_FILE} ports classes bridge now leaves out: " + "; ".join(f"{n} {why}" for n, why in gone.items())
         if json.loads(json.dumps(now)) != classes:
             differ = sorted(n for n in classes if json.loads(json.dumps(now.get(n))) != classes[n])
             return f"{BRIDGE_FILE} no longer describes the classes of {target} ({', '.join(differ)}): run bridge new again (port.mojo is kept)"

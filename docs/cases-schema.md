@@ -6,7 +6,7 @@ Two files in the unit's directory, read and written by `mojo_anything/cases.py`:
 - `recording.json`: the sidecar: schema, fingerprint of the original, record-time settings, case
   count and hash.
 
-Schema id: `mojo-anything/recording@1` for functions, `mojo-anything/recording@2` for a unit with ported classes (see below), `mojo-anything/recording-c@1` for a C unit (see below), bumped by any change to either file's shape.
+Schema id: `mojo-anything/recording@1` for functions, `mojo-anything/recording@2` for a unit with ported classes (see below), `mojo-anything/recording@3` for one with a class hierarchy (see below), `mojo-anything/recording-c@1` for a C unit (see below), bumped by any change to either file's shape.
 
 ## `cases.jsonl`
 
@@ -129,6 +129,12 @@ An instance is never a field of another (a field cannot hold an instance, docs/c
   have one outcome is `(fn, self, args, kwargs)`: the same method and arguments on two states are
   two calls. A recording without classes is `recording@1`, byte for byte as before; both are
   read, and a schema that does not match the unit is refused.
+- **`recording@3`**, for a unit with a class hierarchy ([hierarchies.md](hierarchies.md), #85):
+  as `recording@2`, and every class of `unit.classes` also names its `base`, another class of
+  the table or `null` (`{"Lit": {"qualname": "m.Lit", "fields": ["line", "v"], "base": "Expr"}}`),
+  with no cycle. A call is recorded under the class of the instance it is made on (`Lit.describe`,
+  even when `describe` is inherited), and a `$obj` names that class. A unit whose classes have no
+  base stays `recording@2`, byte for byte.
 
 **What the hashes do and do not stop.** Plain, unkeyed SHA-256 catches accidental edits and an
 agent editing `cases.jsonl` or a setting, not one that also rewrites the sidecar with fresh hashes. Deliberate tampering is `gate`'s job ([gate.md](gate.md)): it re-runs the

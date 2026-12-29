@@ -849,3 +849,141 @@ def test_an_argument_the_port_gets_as_the_callers_own_object_may_be_returned(tmp
                     "def k(ps: list[tuple[int, int]]) -> list[tuple[int, int]]:\n    return ps\n\n\n"
                     "def u(xs):\n    return xs\n")
     record(str(unit), tmp_path / "rec", count=20, inputs=None)
+
+
+# ---------------------------------------------------------------------------------------------
+# Class hierarchies (docs/hierarchies.md, #85)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_a_hierarchy_is_recorded_whole_each_call_under_the_class_it_is_made_on(tmp_path):
+    from mojo_anything.cases import SCHEMA_HIERARCHIES, read_recording
+
+    out = tmp_path / "rec"
+    record(str(Path(__file__).parent / "fixtures" / "analyze" / "expr_hierarchy.py"), out, functions=["Neg"], count=40)
+    rec = read_recording(out)
+    assert json.loads((out / "recording.json").read_text())["schema"] == SCHEMA_HIERARCHIES
+    classes = rec.unit["classes"]
+    assert {n: c["base"] for n, c in classes.items()} == {"Expr": None, "Lit": "Expr", "Add": "Expr", "Neg": "Lit"}
+    assert classes["Add"]["fields"] == ["a", "line", "b"]  # the order vars(obj) has
+    fns = {c.fn for c in rec.cases}
+    assert {"Neg.__init__", "Neg.describe", "Neg.eval", "Lit.describe", "Add.describe"} <= fns  # inherited methods, per class
+    assert all(c.ok == -c.self_["v"] for c in rec.cases if c.fn == "Neg.eval")  # super().eval(), Lit's
+
+
+def test_a_parameter_hinted_with_the_base_takes_every_class_of_its_hierarchy(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Shape:
+            def __init__(self, n: int):
+                self.n = n
+
+            def plus(self, other: "Shape") -> int:
+                return self.n + other.n
+
+
+        class Square(Shape):
+            pass
+
+
+        class Circle(Shape):
+            def __init__(self, n: int, r: int):
+                super().__init__(n)
+                self.r = r
+        """)
+    out = tmp_path / "rec"
+    record(unit, out, functions=["Shape"], count=60)
+    lines = [json.loads(line) for line in (out / CASES_FILE).read_text().splitlines()]
+    given = {c["args"][0]["$obj"][0] for c in lines if c["fn"].endswith(".plus")}
+    assert given == {"unit.Shape", "unit.Square", "unit.Circle"}, given
+
+
+@pytest.mark.parametrize(("extra", "why"), [
+    # A subclass made outside the unit's source: the hierarchy is not closed.
+    ("Made = type('Made', (Base,), {})\n", "is subclassed by unit.Made, outside the unit's classes"),
+    # One class that cannot be recorded leaves its hierarchy out.
+    ("class Bad(Base):\n    @staticmethod\n    def make() -> int:\n        return 1\n", "refused with its hierarchy: Bad"),
+])
+def test_a_hierarchy_that_is_not_closed_or_not_whole_is_refused(tmp_path, extra, why):
+    unit = _unit(tmp_path, "class Base:\n    def __init__(self, n: int):\n        self.n = n\n\n\nclass Sub(Base):\n    pass\n\n\n")
+    Path(unit).write_text(Path(unit).read_text() + extra)
+    with pytest.raises(RecordFailed, match=why):
+        record(unit, tmp_path / "rec", functions=["Sub"], count=20)
+
+
+def test_a_hierarchy_is_left_out_whole_when_a_class_follows_another_left_out(tmp_path):
+    """Review of #151: Other is refused, Mid takes an Other, so Mid goes, and its hierarchy with it."""
+    unit = _unit(tmp_path, """\
+        class Other:
+            def __init__(self):
+                self.items = []
+
+            def all(self) -> list:
+                return self.items
+
+
+        class Base:
+            def __init__(self, n: int):
+                self.n = n
+
+
+        class Mid(Base):
+            def take(self, o: Other) -> int:
+                return self.n
+
+
+        class Leaf(Mid):
+            def take(self, o: int) -> int:
+                return o
+        """)
+    with pytest.raises(RecordFailed, match="refused with its hierarchy"):
+        record(unit, tmp_path / "rec", functions=["Base", "Other"], count=20)
+
+
+def test_a_class_with_two_bases_of_the_unit_takes_both_hierarchies_along(tmp_path):
+    unit = _unit(tmp_path, """\
+        class A:
+            def __init__(self, n: int):
+                self.n = n
+
+
+        class B:
+            def __init__(self, m: int):
+                self.m = m
+
+
+        class C(A, B):
+            pass
+
+
+        class Plain:
+            def __init__(self, k: int):
+                self.k = k
+        """)
+    out = tmp_path / "rec"
+    rec = record(unit, out, count=20)
+    assert json.loads((out / "recording.json").read_text())["unit"]["classes"].keys() == {"Plain"}
+    assert all("refused with its hierarchy" in rec.skipped[n] for n in ("A", "B")), rec.skipped
+
+
+def test_an_unhinted_other_is_any_class_of_the_hierarchy(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Expr:
+            def __init__(self, n: int):
+                self.n = n
+
+            def __eq__(self, other):
+                return isinstance(other, Expr) and self.n == other.n
+
+
+        class Lit(Expr):
+            pass
+
+
+        class Add(Expr):
+            pass
+        """)
+    out = tmp_path / "rec"
+    record(unit, out, functions=["Expr"], count=60)
+    lines = [json.loads(line) for line in (out / CASES_FILE).read_text().splitlines()]
+    given = {c["args"][0]["$obj"][0] for c in lines if c["fn"] == "Lit.__eq__"}
+    assert "unit.Add" in given, given
