@@ -328,6 +328,6 @@ def test_a_function_bridged_and_not_recorded_fails_the_gate(tmp_path):
     record.record(str(unit), tmp_path / "rec", functions=["f"])
     result = gate.gate(tmp_path / "rec", tmp_path / "port", str(unit), seed=1, update_baseline=False)
     checks = {c.name: c for c in result.checks}
-    assert not result.passed and not checks["recorded"].ok, result.text()
+    assert {c.name for c in result.checks if not c.ok} == {"recorded", "tests"}, result.text()  # tests: the port has none
     assert checks["recorded"].detail == "bridged but not recorded: g", checks["recorded"].detail
     assert checks["held-out-fresh"].ok  # what the check is for: fuzz does not reach g

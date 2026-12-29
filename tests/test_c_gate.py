@@ -46,7 +46,7 @@ def test_a_correct_port_passes_and_sets_the_baseline(recording):
     result = gate.gate(recording, PORT, str(SOURCE), seed=1, held_out=30, isolation=isolate.available())
     assert result.passed, result.text()
     names = set(_checks(result))
-    assert {"recording", "recording-rerun", "held-out-fresh", "held-out-near", "format", "build-warnings", "tests", "port-files",
+    assert {"recording", "recorded", "recording-rerun", "held-out-fresh", "held-out-near", "format", "build-warnings", "tests", "port-files",
             "literals", "original-mention", "self-contained"} <= names
     assert not {"python-calls", "self-contained-run", "class-fields"} & names  # not a bridge port
     baseline = json.loads((recording / gate.BASELINE_FILE).read_text())
@@ -134,3 +134,14 @@ def test_a_constant_spelled_with_a_c_suffix_is_the_original_s(tmp_path):
                                          "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
     result = gate.gate(rec, port, str(src), seed=1, held_out=20, isolation=isolate.available())
     assert result.passed, result.text()
+
+
+def test_an_export_never_recorded_fails(recording, tmp_path):
+    """#155: half is exported, wrong, and not among the recorded functions: nothing runs it, and
+    bridge build would put it in the header."""
+    port = _port(tmp_path)
+    with (port / "port.mojo").open("a") as f:
+        f.write('\n\n@export("half")\ndef half(x: Float64) abi("C") -> Float64:\n    return x\n')
+    result = gate.gate(recording, port, str(SOURCE), seed=1, held_out=30, isolation=isolate.available(), update_baseline=False)
+    failed = {c.name: c.detail for c in result.checks if not c.ok}
+    assert failed == {"recorded": "exported but not recorded: half"}, result.text()
