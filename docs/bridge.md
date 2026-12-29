@@ -368,8 +368,7 @@ inherits too and for each copy `super()` calls, and a `union` of them that takes
 (the root's struct gets a `_`). `refresh` checks the union's cases, as bridge writes them. The
 bindings bind the union as one Python type and generate the dispatch: each call runs the struct
 of the instance's class. The shim keeps each class with its base, so `isinstance` holds, and
-refuses a caller's subclass. Until diff, fuzz and gate check such a port, analyze keeps a
-blocker on each of its classes, and `bridge new` passes over that one.
+refuses a caller's subclass.
 
 ## C units (#18)
 

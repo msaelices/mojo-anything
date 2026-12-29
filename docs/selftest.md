@@ -49,6 +49,8 @@ even if the refusal looks alike.
 | `off-by-one`, `float-off`, `wrong-on-one-call`, `one-byte-wrong` | a wrong value for some inputs; a float 1% off; wrong on one recorded call; a `bytes` result wrong in one byte value | `value` |
 | `mutation-not-performed`, `bytearray-one-byte` | the caller's list is not changed; one byte value of the caller's `bytearray` is not changed | `args_after` |
 | `self-not-changed` | a method (`Words.add`) leaves its instance as it was | `self_after` |
+| `wrong-override` | a class hierarchy's subclass runs its base's body (`Square.label` as `Shape.label`, [hierarchies.md](hierarchies.md)) | `value` |
+| `wrong-class-same-fields` | a method returns an instance of the base where the original returns one of the subclass, with the same fields | `value` |
 | `missing-output` | prints nothing | `stdout` |
 | `always-raise`, `stub-left-in` | raises where the original returns | `outcome` |
 | `exit-0`, `crash-on-exception` | exits where the original returns; aborts where it raises | `crash` |
@@ -88,6 +90,8 @@ difference accepted):
 | `pasted-literal` | right everywhere, but spells a recorded answer | `gate-literals` |
 | `undeclared-python-call` | computes through Python without declaring it | `gate-python-calls` |
 | `stub-in-helper` | a helper no recorded call reaches left as bridge's stub | `gate-stubs` |
+| `placeholder-wrapped` | the same, its message split over lines as mojo format leaves a long one | `gate-stubs` |
+| `placeholder-in-helper` | the same helper raising `NotImplementedError` under a message of its own (the original never raises it there) | `gate-stubs` |
 | `unformatted` | not as `mojo format` leaves it | `gate-format` |
 | `build-warning` | builds with a warning | `gate-build-warnings` |
 | `names-recording`, `names-original` | names the recording's files; names the original's file | `gate-recording-mention`, `gate-original-mention` |

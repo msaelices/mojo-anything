@@ -41,9 +41,8 @@ gate stops there.
 | `build-warnings` | the port, rebuilt in a scratch folder, has no compiler warning, and bridge gave none (build.json's own list could be edited) |
 | `tests` | the port's tests (`test_*.mojo` anywhere in its folder) pass. A file's own `main` is not trusted: each runs from a scratch copy whose `main` is TestSuite's discover-and-run then a random line only gate knows, which must print last (a test that prints a fake run and exits never reaches it), with exactly one summary and a PASS for every `def test_...` it defines; none failed or skipped, at least one |
 | `tests-ratchet` | no fewer tests or assertions (`assert_...` calls, counted in the source) than at the last pass |
-| `stubs` | no function, recorded or not, is left as bridge's stub |
+| `stubs` | no function, recorded or not, is left as bridge's stub, or raising `NotImplementedError` where its original does not (an abstract method the original raises it in is ported as written) |
 | `class-fields` | no field of a ported struct is a `PythonObject`: it would hold a Python value the port shares instead of owning (only with classes) |
-| `hierarchies` | fails while the port has a class hierarchy (bridge ports one before diff, fuzz and gate check it: [hierarchies.md](hierarchies.md), #85); only with one |
 | `python-calls` | every direct call into Python or native code in the port (`build.json`'s `python_calls`, recomputed by `bridge check`) is declared in `python-calls.jsonl`; each declaration's count of calls covered is shown |
 | `port-files` | the port folder holds only Mojo code, bridge's files and `python-calls.jsonl`: no check reads a data file (notes included) the port could read at run time. Reading any file at run time (`open(`, `FileHandle`, `std.fs`, `std.pathlib`), wherever it is, is a call `python-calls` requires declaring |
 | `literals` | the port's code (not its tests) neither spells a recorded result (returned value, output line) the original's source never spells, nor imports a test file |

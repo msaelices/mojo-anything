@@ -19,7 +19,9 @@ and what gate cannot check, analyze refuses.** The first version is narrow on pu
 A class is ported whole, with all its methods, or refused whole (a struct cannot be half
 ported), each reason at `file:line`. It is accepted when:
 
-- **No inheritance**: no base other than `object` (Mojo has traits, not subclassing).
+- **No inheritance from outside the unit**: no base other than `object` or another class of
+  the unit; a closed hierarchy of the unit's classes is ported whole, as a tagged union
+  ([hierarchies.md](hierarchies.md)).
 - **No magic**: no class decorator (`@dataclass` included, for now), metaclass, `__slots__`,
   `__getattr__`, `__setattr__`, `__getattribute__`, `__dict__`, `__class__` or `type(self)` use,
   and no decorated method (`@staticmethod`, `@classmethod`, `@property`, `functools.cache`,
@@ -73,8 +75,8 @@ negative, `bool` requiring a `bool`). The port only has to return the same raw v
 Later: `@dataclass`, properties, static and class methods, `__iter__`/`__next__` (`Iterator`),
 `__enter__`/`__exit__`, `__int__`/`__float__`/`__index__`, `__abs__`/`__round__` and the other
 math traits, mutable fields that escape (with read-only views), `__hash__` reimplementing
-CPython's tuple hash. Class hierarchies and fields holding instances are designed in
-[hierarchies.md](hierarchies.md) (#85).
+CPython's tuple hash. Closed class hierarchies are built ([hierarchies.md](hierarchies.md), part 1); fields holding
+instances are designed there (#85).
 
 ## Recording
 

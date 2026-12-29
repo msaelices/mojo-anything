@@ -1,8 +1,9 @@
 # Porting class hierarchies and fields holding instances (design, #85)
 
-**Status: being built.** analyze judges part 1's hierarchies, record records them
-(`recording@3`) and bridge writes their port (step 3, docs/analyze.md, docs/record.md and
-docs/bridge.md); analyze keeps a blocker on each until diff, fuzz and gate check that port. The order of work at the end says what comes next. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
+**Status: part 1 is built** (step 3): analyze judges closed hierarchies, record records them
+(`recording@3`), bridge writes their port, and diff, fuzz and gate check it, with selftest rows
+for a wrong dispatch and a wrong class (docs/analyze.md, docs/record.md, docs/bridge.md,
+docs/selftest.md). Parts 2 and 3 are not built yet. The order of work at the end says what comes next. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
 S7): **closed hierarchies as tagged unions, instances in an arena with indices, in the Mojo
 spelling that is stable when it is built** (`union` and `match` on Mojo 1.3). classes.md's rules
 hold for each class, except the ones part 2 replaces, listed there.
@@ -148,9 +149,20 @@ classes.md's recording applies per class, and the schema becomes `recording@3`:
 
 ### Checks this part needs
 
-- Selftest rows: a port whose dispatch sends one class to another's version of a method; a port
-  that returns an instance of the wrong class with the same field values; a port that exposes
-  `__eq__` the original lacks (the union's default). diff must refuse each.
+- Selftest rows (docs/selftest.md): `wrong-override`, a subclass's struct running its base's
+  body, and `wrong-class-same-fields`, a method returning an instance of the base where the
+  original returns one of the subclass, with the same fields; diff refuses each, by value (the
+  class is part of an instance's value).
+- The dispatch bridge generates (in the bindings, a case per class) is checked by every call
+  recorded on each class. A dispatch the port writes itself, a union method matching on the
+  case to call through a root-typed argument (`other.area()`), is checked only through the
+  methods that use it: diff on the recorded calls, fuzz on fresh instances of each class.
+  Generating those union methods too, so each class's logic lives once, in its struct, is left
+  for later (#85).
+- A port cannot expose an `__eq__` the original lacks (the union's default, if it declares
+  `Equatable`): the shim is generated and checked, defines exactly the special methods each
+  original class defines, and never hands `==` to the bound type, so a class without `__eq__`
+  compares by identity (`tests/test_bridge.py`).
 
 ## Part 2: fields holding instances, through an arena
 

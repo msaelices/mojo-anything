@@ -420,6 +420,23 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
     return found
 
 
+def _own_chain(source: Source, cls: ast.ClassDef) -> bool:
+    """Whether every base from `cls` up to its root is a class of the unit itself (single
+    inheritance): the hierarchies tools port (docs/hierarchies.md)."""
+    seen = set()
+    while cls.bases:
+        if len(cls.bases) != 1 or not isinstance(cls.bases[0], ast.Name):
+            return False
+        name = cls.bases[0].id
+        if name == "object":
+            return True
+        if name in seen or not isinstance(source.classes.get(name), ast.ClassDef):
+            return False
+        seen.add(name)
+        cls = source.classes[name]
+    return True
+
+
 class Scan:
     """The findings for one function: its body and the project code it reaches."""
 
@@ -536,7 +553,14 @@ class Scan:
             self.construct("enums", source, cls.lineno, via, f"class {name}")
         elif [b for b in bases if b not in ("object", "")] or subclasses:
             hierarchy = f"class {name}({', '.join(ast.unparse(b) for b in cls.bases)})" if bases else f"class {name}, subclassed by {', '.join(subclasses)}"
-            self.construct("inheritance", source, cls.lineno, via, hierarchy)
+            if self.analysis.unit is not None and source.path.resolve() == self.analysis.unit and _own_chain(source, cls):
+                # A hierarchy of the unit itself: ported as its classes (docs/hierarchies.md); a
+                # function using its instances is not yet, unlike one using a class on its own.
+                self.add("blocks", f"hierarchy instances ({hierarchy})",
+                         "a function that builds or reads instances of a class hierarchy is not ported yet (the hierarchy itself is: "
+                         "docs/hierarchies.md); keep the function in Python, or move its work into a method", source, cls.lineno, via)
+            else:
+                self.construct("inheritance", source, cls.lineno, via, hierarchy)
         else:
             self.construct("class", source, cls.lineno, via, f"class {name}")
         enum_class = any(_trap_base(b, source.imports, source) and ast.unparse(b).split(".")[-1] in ENUM_BASES for b in cls.bases)
@@ -660,6 +684,7 @@ class Analysis:
         self.live = set(matrix["packages"].get("live", []))  # checked on the channels now (--live-packages)
         self.sources: dict[Path, Source | None] = {}
         self.root: Path | None = None  # the unit's folder: findings name files relative to it
+        self.unit: Path | None = None  # the unit's own file
 
     def as_of(self, names) -> str:
         """`; checked on the channel now` for packages `--live-packages` checked; nothing for
@@ -707,11 +732,10 @@ def _verdict(findings: list[dict]) -> str:
 
 
 def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dict, described: dict | None = None,
-                 load_timeout: float = 60.0, speed: bool = False, inputs: dict[str, list] | None = None, bridging: bool = False) -> dict:
+                 load_timeout: float = 60.0, speed: bool = False, inputs: dict[str, list] | None = None) -> dict:
     """The verdict for one unit. `described` is `bridge`'s description of it (from the worker),
     when the caller already has one. With `speed`, each function to port is also run on
-    generated calls and timed, to say whether a port of it alone could be faster. `bridging`: for bridge new, which writes a
-    class hierarchy's stubs before gate can check a port of it (#85)."""
+    generated calls and timed, to say whether a port of it alone could be faster."""
     report = {"unit": target, "verdict": BLOCKED, "functions": {}, "left_out": {}, "findings": [], "ported": [], "classes": {}, "ported_classes": []}
 
     def refuse(path: Path, line: int, what: str, why: str) -> dict:
@@ -743,6 +767,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
     except Blocked as e:
         return refuse(path, e.line, e.what, e.why)
     analysis.sources[path.resolve()] = source
+    analysis.unit = path.resolve()
 
     # Classes are judged by their source (docs/classes.md); `--fn` may name them.
     class_names = [n for n in (functions or []) if n in source.classes]
@@ -779,7 +804,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
     for name, finding in unfit.items():
         per_function[name] = [finding]
 
-    per_class, plans = _judge_classes(analysis, source, path, class_names, explicit=bool(functions or class_names), bridging=bridging)
+    per_class, plans = _judge_classes(analysis, source, path, class_names, explicit=bool(functions or class_names))
     for name, why in described.get("skipped_classes", {}).items():
         if name in per_class and not plans[name].hierarchy:  # a hierarchy's class: its plan says why
             per_class[name].insert(0, {"kind": "blocks", "what": "record", "path": path.name, "line": plans[name].line, "function": name,
@@ -826,7 +851,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
     return report
 
 
-def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[str], *, explicit: bool, bridging: bool = False) -> tuple[dict, dict]:
+def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[str], *, explicit: bool) -> tuple[dict, dict]:
     """The findings for each class to judge: the public ones, or those `--fn` names. Structure by
     `classes.plan_class`, each method's body by `Scan`, as a function's."""
     from mojo_anything.classes import plan_class
@@ -842,7 +867,7 @@ def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[s
     per_class, plans, siblings = {}, {}, {}
     for name in names:
         cls = source.classes[name]
-        plan = plans[name] = plan_class(cls, source.classes, source.tree, source.assigned, source.functions, siblings=siblings, bridging=bridging)
+        plan = plans[name] = plan_class(cls, source.classes, source.tree, source.assigned, source.functions, siblings=siblings)
         findings = [{"kind": "blocks", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.blocks]
         findings += [{"kind": "risk", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.risks]
         if not [b for b in plan.blocks if b[1] != "hierarchy"]:  # its own reasons: its hierarchy's are said there
@@ -852,7 +877,7 @@ def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[s
             for stmt in cls.body:
                 if isinstance(stmt, ast.FunctionDef):
                     findings += [f for f in Scan(analysis, source, f"{name}.{stmt.name}", set(), [stmt]).findings
-                                 if not any(f["what"] in (f"class (class {c})",) or f["what"].startswith((f"inheritance (class {c}(", f"inheritance (class {c},"))
+                                 if not any(f["what"] in (f"class (class {c})",) or f["what"].startswith(tuple(f"{k} (class {c}{e}" for k in ("inheritance", "hierarchy instances") for e in "(,"))
                                             or f["why"].endswith(f"(through {c})") for c in judged)]
         per_class[name] = findings
     return per_class, plans

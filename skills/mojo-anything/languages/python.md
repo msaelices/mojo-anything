@@ -478,8 +478,10 @@ ValueError: invalid literal for int() with base 10: 'abc'
 
 Mojo has no classes: a class becomes a `struct` with declared fields, shared behavior a `trait`,
 code over several kinds a function generic over the trait, and a list of mixed types a `List` of
-a `Variant`. (`analyze` refuses inheritance: rewriting a hierarchy is a redesign, decided with the
-user.)
+a `Variant`. (A closed hierarchy of the unit's classes is the exception: bridge writes it as a
+`union` with a struct per class and generates the dispatch (docs/hierarchies.md); write each struct's methods,
+inherited ones included, on that struct's own fields, and `super().m()` as the copy bridge names
+`m__Base`. Any other inheritance is a redesign, decided with the user.)
 
 ```python
 class Square:

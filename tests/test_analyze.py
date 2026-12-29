@@ -24,10 +24,12 @@ def _found(report: dict, kind: str) -> list[tuple[str, int, str]]:
     return [(f["path"], f["line"], f["what"]) for f in report["findings"] if f["kind"] == kind]
 
 
-def test_a_class_hierarchy_is_refused_at_the_class_that_inherits():
+def test_a_function_that_uses_a_class_hierarchy_is_left_out_at_the_class_that_inherits():
+    """The hierarchy itself is ported (docs/hierarchies.md); a function using its instances is not
+    yet, unlike one using a class on its own."""
     report = _run("shapes.py")
-    assert report["verdict"] == analyze.BLOCKED
-    assert ("shapes.py", 9, "inheritance (class Square(Shape))") in _found(report, "blocks")
+    assert report["verdict"] == analyze.PORTABLE and report["ported_classes"] == ["Shape", "Square"]
+    assert report["left_out"]["total_area"].startswith("shapes.py:9: hierarchy instances (class Square(Shape)): a function that builds"), report["left_out"]
 
 
 def test_a_generator_is_refused_at_its_def():
@@ -242,8 +244,8 @@ def test_third_party_packages_are_calls_into_python(tmp_path):
 
 
 def test_units_are_ranked_best_first():
-    reports = analyze.rank([_run(n) for n in ("shapes.py", "words.py", "mixed.py")])
-    assert [Path(r["unit"]).name for r in reports] == ["mixed.py", "words.py", "shapes.py"]
+    reports = analyze.rank([_run(n) for n in ("counting.py", "words.py", "mixed.py")])
+    assert [Path(r["unit"]).name for r in reports] == ["mixed.py", "words.py", "counting.py"]
 
 
 def test_a_mojo_without_a_matrix_is_judged_with_the_newest_older_one():
@@ -264,10 +266,10 @@ def test_cli_exit_code_and_json(capsys):
     assert analyze.main([str(FIXTURES / "mixed.py"), "--version", "1.3.0"]) == 0
     out = capsys.readouterr().out
     assert "mixed.py: portable: 1 function (clamp)" in out and "left out evens" in out
-    assert analyze.main([str(FIXTURES / "shapes.py"), str(FIXTURES / "words.py"), "--version", "1.3.0", "--json"]) == 1
+    assert analyze.main([str(FIXTURES / "counting.py"), str(FIXTURES / "words.py"), "--version", "1.3.0", "--json"]) == 1
     data = json.loads(capsys.readouterr().out)
     assert [u["verdict"] for u in data["units"]] == [analyze.PORTABLE, analyze.BLOCKED]  # re: mojo-regex builds from source
-    assert analyze.main([str(FIXTURES / "shapes.py"), str(FIXTURES / "words.py"), "--fn", "words"]) == 2
+    assert analyze.main([str(FIXTURES / "counting.py"), str(FIXTURES / "words.py"), "--fn", "words"]) == 2
     assert "--fn names functions of one unit" in capsys.readouterr().err
 
 
@@ -407,7 +409,7 @@ def test_every_definition_of_a_name_is_judged(tmp_path):
             def f(x):
                 return B()
         ''')
-    assert report["verdict"] == analyze.BLOCKED
+    assert "f" in report["left_out"] and "hierarchy instances" in report["left_out"]["f"], report["left_out"]
 
 
 def test_an_installed_package_is_scanned_though_it_lives_under_the_stdlib_folder(tmp_path, monkeypatch):
@@ -1177,9 +1179,9 @@ def test_a_closed_hierarchy_is_judged_whole_each_class_with_what_it_inherits():
     assert classes["Neg"]["fields"] == ["line", "v"]  # no __init__ of its own: Lit's
     # Inherited methods are the class's; `super().m()` targets are not listed.
     assert classes["Neg"]["methods"] == ["__init__", "describe", "eval", "same"]
-    # Nothing refuses it but the tools not porting hierarchies yet.
-    blocks = {(f["what"], f["why"]) for f in report["findings"] if f["kind"] == "blocks"}
-    assert blocks == {("hierarchy", classes_mod.NOT_BUILT)}, blocks
+    # Nothing refuses it: the hierarchy is portable (#85).
+    assert not [f for f in report["findings"] if f["kind"] == "blocks"], report["findings"]
+    assert report["verdict"] == analyze.PORTABLE and report["ported_classes"] == ["Add", "Expr", "Lit", "Neg"]
     # Naming one class judges its whole hierarchy.
     named = analyze.analyze_unit(str(FIXTURES / "expr_hierarchy.py"), ["Neg"], matrix=MATRIX)
     assert sorted(named["classes"]) == ["Add", "Expr", "Lit", "Neg"]
@@ -1244,7 +1246,7 @@ def test_a_computed_argument_keeps_the_base_parameters_hint(tmp_path):
                     "class Two(Base):\n    def __init__(self, x: int):\n        super().__init__(x + 1)\n")
     report = analyze.analyze_unit(str(unit), ["Base"], matrix=MATRIX)
     assert report["classes"]["Sub"]["kinds"] == report["classes"]["Two"]["kinds"] == {"n": "scalar", "m": "scalar"}
-    assert {f["what"] for f in report["findings"] if f["kind"] == "blocks"} == {"hierarchy"}
+    assert not [f for f in report["findings"] if f["kind"] == "blocks"], report["findings"]
 
 
 def test_a_wide_hierarchy_is_judged_once_per_class(tmp_path):

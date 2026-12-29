@@ -69,3 +69,30 @@ class Words:
 
     def __eq__(self, other: "Words") -> bool:
         return self.text == other.text
+
+
+class Shape:
+    """A closed hierarchy (docs/hierarchies.md): each call runs the method of its own class."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def label(self) -> str:
+        return "shape " + self.name
+
+    def grown(self) -> "Shape":
+        return Shape(self.name + "+")
+
+    def kind(self) -> str:
+        raise NotImplementedError("kind")
+
+
+class Square(Shape):
+    def label(self) -> str:
+        return "square " + self.name
+
+    def grown(self) -> "Shape":
+        return Square(self.name + "+")
+
+    def kind(self) -> str:
+        return "square"

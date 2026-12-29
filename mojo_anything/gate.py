@@ -44,6 +44,7 @@ from mojo_anything import command
 
 import argparse
 import array
+import ast
 import copy
 import hashlib
 import json
@@ -321,6 +322,88 @@ def mentions(port_dir: Path, words: list[str], patterns: list[re.Pattern]) -> li
         for number, line in enumerate(without_comments(_read(path)).splitlines(), start=1):
             if any(r.search(line) for r in regexes):
                 out.append(f"{path.relative_to(port_dir)}:{number}: {line.strip()[:80]}")
+    return out
+
+
+# `Error(` (or a C port's `abort(`: c_bridge's stubs) and the string literals it starts with, adjacent ones joined: mojo format splits a
+# long one over lines.
+_ERROR_TEXT = re.compile(r'(?:\bError|\babort)\(\s*((?:"(?:[^"\\\n]|\\.)*"\s*)+)')
+_LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+
+
+def _raises_not_implemented(fn: ast.AST) -> bool:
+    """Whether `fn`'s own body (not a nested def's or class's) raises NotImplementedError."""
+    todo = list(ast.iter_child_nodes(fn))
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(n, ast.Raise) and n.exc is not None and ast.unparse(n.exc).split("(")[0] == "NotImplementedError":
+            return True
+        todo.extend(ast.iter_child_nodes(n))
+    return False
+
+
+def faithful_not_implemented(port_dir: Path, target: str) -> set[tuple[str | None, str]]:
+    """The port's definitions that may raise NotImplementedError, as (struct or None, def): those
+    whose original raises it (an abstract method, ported as written: docs/hierarchies.md), each
+    struct's copy of an inherited one included, and a hierarchy's union methods of those names."""
+    from mojo_anything import analyze
+
+    try:
+        tree = ast.parse(analyze.resolve_target(target).read_text("utf-8"))
+        spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
+    except Exception:  # noqa: BLE001 - an original or bridge.json that cannot be read: nothing is allowed
+        return set()
+    defs = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+    out = {(None, bridge.mojo_name(n)) for n, d in defs.items() if isinstance(d, ast.FunctionDef) and n in spec["functions"] and _raises_not_implemented(d)}
+    classes = spec.get("classes", {})
+    lay = bridge.class_layout(spec["functions"], classes)
+
+    def raises(owner: str, method: str) -> bool:
+        cls = defs.get(owner)
+        fn = next((s for s in cls.body if isinstance(s, ast.FunctionDef) and s.name == method), None) if isinstance(cls, ast.ClassDef) else None
+        return fn is not None and _raises_not_implemented(fn)
+
+    for name, info in classes.items():
+        struct = lay[name]["struct"] if name in lay else bridge.mojo_name(name)
+        allowed = {bridge.mojo_name(m) for m in info["methods"] if raises(info.get("defined_in", {}).get(m, name), m)}
+        allowed |= {c for c, fn in info.get("copies", {}).items() if raises(fn["owner"], fn["method"])}
+        out |= {(struct, m) for m in allowed}
+        if name in lay:  # a union method dispatching to one of these may raise it for that case
+            out |= {(lay[name]["union"], m) for m in allowed}
+    return out
+
+
+def _owners(text: str) -> list[tuple[str | None, str | None]]:
+    """For each line of Mojo source, the (struct or union, def) it is in."""
+    out, struct, fn = [], None, None
+    for line in text.splitlines():
+        if m := re.match(r"(?:struct|union)\s+(\w+)", line):
+            struct, fn = m.group(1), None
+        elif m := re.match(r"def\s+(\w+)", line):
+            struct, fn = None, m.group(1)
+        elif m := re.match(r"    def\s+(\w+)", line):
+            fn = m.group(1)
+        elif line[:1].strip():
+            struct = fn = None
+        out.append((struct, fn))
+    return out
+
+
+def stub_lines(port_dir: Path, allowed: set[tuple[str | None, str]]) -> list[str]:
+    """Where the port's own Mojo code (comments not read) raises bridge's stub, or
+    NotImplementedError outside the definitions whose original raises it: a function left
+    unported. A message split over lines (as mojo format leaves a long one) is read whole."""
+    out = []
+    for path in own_mojo_files(port_dir):
+        text = without_comments(_read(path))
+        owners, lines = _owners(text), text.splitlines()
+        for m in _ERROR_TEXT.finditer(text):
+            message = "".join(_LITERAL.findall(m.group(1)))
+            number = text.count("\n", 0, m.start())
+            if STUB_MARK in message or (message.startswith("NotImplementedError") and owners[number] not in allowed):
+                out.append(f"{path.relative_to(port_dir)}:{number + 1}: {lines[number].strip()[:80]}")
     return out
 
 
@@ -877,12 +960,6 @@ def loose_fields(port_dir: Path) -> list[str] | None:
             if re.search(r"\bPythonObject\b", t)]
 
 
-def hierarchy_classes(port_dir: Path) -> list[str]:
-    """The bridged classes of a class hierarchy (docs/hierarchies.md), which gate does not check yet."""
-    spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
-    return sorted(n for n, info in spec.get("classes", {}).items() if "base" in info)
-
-
 def _checked(result: Result, name: str, fix_on_error: str, fn) -> Any:
     """Run one check; a check that cannot run fails, with what went wrong."""
     try:
@@ -1093,21 +1170,16 @@ def gate(
         result.checks.append(Check("tests-ratchet", not fewer, "; ".join(fewer), "tests are never removed to pass: restore them"))
 
     # stubs.
-    stubs = mentions(port_dir, [], [re.compile(re.escape(STUB_MARK)), re.compile(r'Error\(\s*"NotImplementedError')])
-    result.checks.append(Check("stubs", not stubs, "; ".join(stubs[:5]), "port every function: replace bridge's stubs"))
+    stubs = sorted(set(mentions(port_dir, [], [re.compile(re.escape(STUB_MARK))]))
+                   | set(stub_lines(port_dir, set() if c_unit else faithful_not_implemented(port_dir, target))))
+    result.checks.append(Check("stubs", not stubs, "; ".join(stubs[:5]),
+                               "port every function: replace bridge's stubs, and raise NotImplementedError only where the original does"))
 
     # class-fields: a PythonObject field would let a shared, mutable value through (docs/classes.md).
     loose = None if c_unit else loose_fields(port_dir)
     if loose is not None:
         result.checks.append(Check("class-fields", not loose, ", ".join(loose[:6]),
                                    "give each field a Mojo type: a PythonObject field holds a Python value the port shares instead of owning"))
-
-    # hierarchies: bridge ports a class hierarchy before gate checks one (#85, step 3d).
-    if not c_unit:
-        hier = hierarchy_classes(port_dir)
-        if hier:
-            result.checks.append(Check("hierarchies", False, f"the port has a class hierarchy ({', '.join(hier)}): gate does not check one yet",
-                                       "wait for #85 (docs/hierarchies.md, step 3d), or port the unit without its hierarchy"))
 
     if c_unit:
         return _gate_c_rest(result, rec, verdict, port_dir, recording_dir, target, entries, counts, baseline, pins, update_baseline)
