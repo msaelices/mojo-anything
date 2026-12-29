@@ -119,6 +119,7 @@ CHECKS = {c.name: c for c in [
     Check("gate-held-out-near", r"^gate-held-out-near$", "gate.py", 'if got["found"] or got["unstable"]:', "if False:"),
     Check("gate-literals", r"^gate-literals$", "gate.py", "pasted, escapes = pasted_literals(port_dir, rec.cases, original_text)", "pasted, escapes = [], 0"),
     Check("gate-python-calls", r"^gate-python-calls$", "gate.py", "undeclared = [c for c in calls if _call_site(c) not in declared]", "undeclared = []"),
+    Check("gate-recorded", r"^gate-recorded$", "gate.py", "unrecorded = verdict.exported_unrecorded if c_unit else", "unrecorded = [] if True else verdict.exported_unrecorded if c_unit else"),
     Check("gate-stubs", r"^gate-stubs$", "gate.py", "stubs = sorted(set(", "stubs = [] if True else sorted(set("),
     Check("gate-format", r"^gate-format$", "gate.py", "changed = unformatted(port_dir, mojo)", "changed = []"),
     Check("gate-tests", r"^gate-tests$", "gate.py", 'if got["failures"]:', "if False:"),
@@ -291,6 +292,8 @@ PORT_ROWS = [
         port=_shout("    if s == \"hey\":\n        return \"HEY!\"\n    return s.upper() + \"!\"\n"), gate=True),
     Row("stub-in-helper", ("gate-stubs",), "a helper left as bridge's stub, which no recorded call reaches",
         port={"+helper": "def helper() raises -> Int:\n    raise Error(\"NotImplementedError: helper is not ported yet\")\n"}, gate=True),
+    Row("unrecorded", ("gate-recorded",), "a function the port binds, and gets wrong, that the recording leaves out (record --fn)",
+        port={"mask": "def mask(data: List[UInt8]) raises -> List[UInt8]:\n    return data.copy()\n"}, setup=lambda w: _record_without_mask(w), gate=True),
     Row("placeholder-in-helper", ("gate-stubs",), "a helper no recorded call reaches left raising NotImplementedError under a message of its own",
         port={"+helper": "def helper() raises -> Int:\n    raise Error(\"NotImplementedError: helper, later\")\n"}, gate=True),
     Row("placeholder-wrapped", ("gate-stubs",), "the same, its message long enough that mojo format splits it over lines",
@@ -404,6 +407,21 @@ def _swap_extension(work: Path) -> None:
 
 def _swap_source(work: Path) -> None:
     shutil.copy(work.parent.parent / "ports" / "off-by-one" / "port.mojo", work / "port" / "port.mojo")
+
+
+def _record_without_mask(work: Path) -> None:
+    # Recorded again with every name but mask, which the port binds (and gets wrong): nothing runs it.
+    from mojo_anything.cases import read_recording
+
+    unit = read_recording(work / "rec").unit
+    names = [n for n in (*unit["functions"], *unit.get("classes", {})) if n != "mask"]
+    lines = [line for line in (work / "unit" / "inputs.jsonl").read_text().splitlines() if line.strip() and json.loads(line).get("fn") != "mask"]
+    inputs = work / "inputs-without-mask.jsonl"
+    inputs.write_text("\n".join(lines) + "\n")
+    known = (work / "rec" / "gate-known-diffs.jsonl").read_text()
+    shutil.rmtree(work / "rec")
+    record.record(str(work / "unit" / f"{UNIT}.py"), work / "rec", functions=names, count=0, inputs=inputs)
+    (work / "rec" / "gate-known-diffs.jsonl").write_text(known)
 
 
 def _change_signature(work: Path) -> None:

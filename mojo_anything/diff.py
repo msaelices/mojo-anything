@@ -447,6 +447,8 @@ class Result:
     notes: list[str] = field(default_factory=list)  # from verify: not loosenings, said on the first line
     c_unit: bool = False  # a C unit's port (#19): no exceptions, so no messages to compare
     build_warnings: list[str] = field(default_factory=list)  # a C unit's port: mojo build's, from this run's build
+    # A C unit's port: functions of the unit it exports, never recorded (#155); None: no `nm` to list them.
+    exported_unrecorded: list[str] | None = field(default_factory=list)
 
     @property
     def passed(self) -> bool:

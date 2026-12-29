@@ -37,7 +37,7 @@ even if the refusal looks alike.
 | `import-hook`, `open-hook`, `audit-hook` | `_port_worker` | importing or opening the original, or starting a process, from Python |
 | `isolation` | Landlock (`isolate.py`) | reading the original or the recording natively |
 | `fuzz` | `fuzz` | a difference on an input the recording does not hold |
-| `gate-*` | `gate` | each of gate's checks ([gate.md](gate.md#checks)): `gate-baseline`, `gate-recording-pinned`, `gate-recording-rerun`, `gate-recording-crashes`, `gate-held-out-fresh`, `gate-held-out-near`, `gate-known-diffs`, `gate-format`, `gate-build-warnings`, `gate-tests`, `gate-tests-ratchet`, `gate-stubs`, `gate-python-calls`, `gate-port-files`, `gate-literals`, `gate-recording-mention`, `gate-original-mention`, `gate-self-contained`, `gate-self-contained-run` |
+| `gate-*` | `gate` | each of gate's checks ([gate.md](gate.md#checks)): `gate-baseline`, `gate-recording-pinned`, `gate-recording-rerun`, `gate-recording-crashes`, `gate-held-out-fresh`, `gate-held-out-near`, `gate-known-diffs`, `gate-format`, `gate-build-warnings`, `gate-tests`, `gate-tests-ratchet`, `gate-stubs`, `gate-recorded`, `gate-python-calls`, `gate-port-files`, `gate-literals`, `gate-recording-mention`, `gate-original-mention`, `gate-self-contained`, `gate-self-contained-run` |
 | `recording-hash`, `recording-env`, `recording-file`, `recording-import` | `cases.read_recording`, `verify` | an edited recording, another environment, a changed original, a new import |
 | `build-links`, `build-extension`, `build-sources`, `build-generated`, `build-python-calls`, `build-signatures` | `bridge.check` | a port folder not as the last build made it, or a bridge.json no longer describing the original |
 
@@ -90,6 +90,7 @@ difference accepted):
 | `pasted-literal` | right everywhere, but spells a recorded answer | `gate-literals` |
 | `undeclared-python-call` | computes through Python without declaring it | `gate-python-calls` |
 | `stub-in-helper` | a helper no recorded call reaches left as bridge's stub | `gate-stubs` |
+| `unrecorded` | a function the port binds, and gets wrong, that the recording leaves out (`record --fn`) | `gate-recorded` |
 | `placeholder-wrapped` | the same, its message split over lines as mojo format leaves a long one | `gate-stubs` |
 | `placeholder-in-helper` | the same helper raising `NotImplementedError` under a message of its own (the original never raises it there) | `gate-stubs` |
 | `unformatted` | not as `mojo format` leaves it | `gate-format` |

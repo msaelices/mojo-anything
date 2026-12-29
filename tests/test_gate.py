@@ -43,7 +43,7 @@ def test_the_correct_port_passes_and_sets_the_baseline(copy):
     assert first.passed, first.text()
     assert first.updated and json.loads((copy / "rec" / gate.BASELINE_FILE).read_text())["tests"] == 2
     assert "no gate.json yet" in first.first_line() and "--accept-known-diffs 1" in first.first_line()
-    assert {c.name for c in first.checks} == {"baseline", "recording", "recording-pinned", "recording-rerun", "known-diffs", "held-out-fresh",
+    assert {c.name for c in first.checks} == {"baseline", "recording", "recorded", "recording-pinned", "recording-rerun", "known-diffs", "held-out-fresh",
                                               "held-out-near", "format", "build-warnings", "tests", "tests-ratchet", "stubs", "class-fields", "python-calls",
                                               "port-files", "literals", "recording-mention", "original-mention", "self-contained", "self-contained-run"}
     assert json.loads((copy / "rec" / gate.BASELINE_FILE).read_text())["recording"]["recorded"] == 33  # 16 calls of functions, 8 on Words, 9 on Shape and Square
@@ -311,3 +311,23 @@ def test_held_out_inputs_where_the_original_shares_an_instance_fail_the_gate(tmp
         assert not check.ok, (name, check.detail)
         assert "returns an instance it was given" in check.detail and "changes an instance passed to it" in check.detail, (name, check.detail)
         assert "cannot be ported as is" in check.fix, (name, check.fix)
+
+
+def test_a_function_bridged_and_not_recorded_fails_the_gate(tmp_path):
+    """#155: diff and fuzz only run recorded names, so a bridged one never recorded is never run."""
+    from mojo_anything import record
+
+    unit = tmp_path / "two.py"
+    unit.write_text("def f(s: str) -> str:\n    return s + \"!\"\n\n\ndef g(s: str) -> str:\n    return s + s\n")
+    bridge.new(str(unit), tmp_path / "port")
+    port = (tmp_path / "port" / "port.mojo").read_text()
+    port = port.replace('raise Error("NotImplementedError: f is not ported yet")', 'return s + "!"')
+    port = port.replace('raise Error("NotImplementedError: g is not ported yet")', "return s")  # wrong, and never recorded
+    (tmp_path / "port" / "port.mojo").write_text(port)
+    bridge.build(tmp_path / "port")
+    record.record(str(unit), tmp_path / "rec", functions=["f"])
+    result = gate.gate(tmp_path / "rec", tmp_path / "port", str(unit), seed=1, update_baseline=False)
+    checks = {c.name: c for c in result.checks}
+    assert {c.name for c in result.checks if not c.ok} == {"recorded", "tests"}, result.text()  # tests: the port has none
+    assert checks["recorded"].detail == "bridged but not recorded: g", checks["recorded"].detail
+    assert checks["held-out-fresh"].ok  # what the check is for: fuzz does not reach g

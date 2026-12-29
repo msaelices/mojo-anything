@@ -46,7 +46,7 @@ def test_a_correct_port_passes_and_sets_the_baseline(recording):
     result = gate.gate(recording, PORT, str(SOURCE), seed=1, held_out=30, isolation=isolate.available())
     assert result.passed, result.text()
     names = set(_checks(result))
-    assert {"recording", "recording-rerun", "held-out-fresh", "held-out-near", "format", "build-warnings", "tests", "port-files",
+    assert {"recording", "recorded", "recording-rerun", "held-out-fresh", "held-out-near", "format", "build-warnings", "tests", "port-files",
             "literals", "original-mention", "self-contained"} <= names
     assert not {"python-calls", "self-contained-run", "class-fields"} & names  # not a bridge port
     baseline = json.loads((recording / gate.BASELINE_FILE).read_text())
@@ -81,9 +81,11 @@ def test_no_tests_an_unformatted_port_and_a_mention_of_the_original_fail(recordi
 def test_a_unit_of_only_structs_or_writable_buffers_gets_near_calls(tmp_path, fn):
     rec = tmp_path / "rec"
     record_c(str(SOURCE), rec, functions=[fn], count=20)
-    result = gate.gate(rec, PORT, str(SOURCE), seed=1, held_out=20, isolation=isolate.available())
+    result = gate.gate(rec, PORT, str(SOURCE), seed=1, held_out=20, isolation=isolate.available(), update_baseline=False)
     near = _checks(result)["held-out-near"]
-    assert result.passed and int(near.detail.split()[0]) > 0, result.text()  # near calls compared, not none
+    # The port exports the other functions too, which this recording leaves out: only `recorded` fails.
+    assert {c.name for c in result.checks if not c.ok} == {"recorded"}, result.text()
+    assert near.ok and int(near.detail.split()[0]) > 0, result.text()  # near calls compared, not none
 
 
 def test_held_out_near_alone_catches_a_port_wrong_next_to_the_recording(recording, tmp_path):
@@ -134,3 +136,14 @@ def test_a_constant_spelled_with_a_c_suffix_is_the_original_s(tmp_path):
                                          "def main() raises:\n    TestSuite.discover_tests[__functions_in_module()]().run()\n")
     result = gate.gate(rec, port, str(src), seed=1, held_out=20, isolation=isolate.available())
     assert result.passed, result.text()
+
+
+def test_an_export_never_recorded_fails(recording, tmp_path):
+    """#155: half is exported, wrong, and not among the recorded functions: nothing runs it, and
+    bridge build would put it in the header."""
+    port = _port(tmp_path)
+    with (port / "port.mojo").open("a") as f:
+        f.write('\n\n@export("half")\ndef half(x: Float64) abi("C") -> Float64:\n    return x\n')
+    result = gate.gate(recording, port, str(SOURCE), seed=1, held_out=30, isolation=isolate.available(), update_baseline=False)
+    failed = {c.name: c.detail for c in result.checks if not c.ok}
+    assert failed == {"recorded": "exported but not recorded: half"}, result.text()

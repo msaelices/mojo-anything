@@ -960,6 +960,31 @@ def loose_fields(port_dir: Path) -> list[str] | None:
             if re.search(r"\bPythonObject\b", t)]
 
 
+def unrecorded_names(port_dir: Path, unit: dict) -> list[str]:
+    """The functions and classes bridge.json binds that the recording has none of: nothing would
+    run them (diff replays recorded calls, fuzz draws for recorded names)."""
+    spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
+    return sorted(set(spec["functions"]) - set(unit.get("functions", {}))) + \
+        sorted(set(spec.get("classes", {})) - set(unit.get("classes", {})))
+
+
+def _unrecorded_detail(names: list[str], unit: dict, c: bool) -> str:
+    if not names:
+        return ""
+    skipped = unit.get("skipped", {})
+    shown = [f"{n} (record left it out: {skipped[n]})" if n in skipped else n for n in names[:8]]
+    more = f", and {len(names) - 8} more" if len(names) > 8 else ""
+    return ("exported but not recorded: " if c else "bridged but not recorded: ") + ", ".join(shown) + more
+
+
+def _unrecorded_fix(names: list[str], unit: dict, c: bool) -> str:
+    if c:
+        return f"record them too (record without --fn), or do not export them from {bridge.PORT_FILE}: nothing checks them, and bridge build would put them in the header"
+    if any(n in unit.get("skipped", {}) for n in names):
+        return "what record leaves out cannot be checked: bridge without it (bridge new --fn, naming what was recorded)"
+    return "record them too (record without --fn, or with --fn naming each), or bridge only what was recorded (bridge new --fn)"
+
+
 def _checked(result: Result, name: str, fix_on_error: str, fn) -> Any:
     """Run one check; a check that cannot run fails, with what went wrong."""
     try:
@@ -1030,6 +1055,14 @@ def gate(
     else:
         groups = "; ".join(f"{fn}: {channel}" for fn, channel in list(verdict.groups)[:5])
         result.checks.append(Check("recording", False, f"{verdict.first_line()}: {groups}", "run diff, and fix the port until every recorded case matches"))
+
+    # recorded: every function and class the port binds (a C port: exports) was recorded, so diff
+    # and fuzz run it (#155).
+    unrecorded = verdict.exported_unrecorded if c_unit else unrecorded_names(port_dir, rec.unit)
+    if unrecorded is None:  # a check that cannot run fails
+        result.checks.append(Check("recorded", False, "cannot list what the port's library exports: no `nm`", "install binutils (nm), as bridge build needs too"))
+    else:
+        result.checks.append(Check("recorded", not unrecorded, _unrecorded_detail(unrecorded, rec.unit, c_unit), _unrecorded_fix(unrecorded, rec.unit, c_unit)))
 
     # recording-pinned: the recording is the one the last pass checked.
     pins = recording_pins(recording_dir)
