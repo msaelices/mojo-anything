@@ -828,7 +828,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
 def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[str], *, explicit: bool) -> tuple[dict, dict]:
     """The findings for each class to judge: the public ones, or those `--fn` names. Structure by
     `classes.plan_class`, each method's body by `Scan`, as a function's."""
-    from mojo_anything.classes import NOT_BUILT, plan_class
+    from mojo_anything.classes import plan_class
 
     from mojo_anything import hierarchies
 
@@ -838,13 +838,13 @@ def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[s
         names = [n for n in source.classes if not n.startswith("_")]
     # A hierarchy is ported or refused whole (docs/hierarchies.md): naming one class names it all.
     names = list(dict.fromkeys(m for n in names for m in (hierarchies.members(n, source.classes) or [n])))
-    per_class, plans = {}, {}
+    per_class, plans, siblings = {}, {}, {}
     for name in names:
         cls = source.classes[name]
-        plan = plans[name] = plan_class(cls, source.classes, source.tree, source.assigned, source.functions)
+        plan = plans[name] = plan_class(cls, source.classes, source.tree, source.assigned, source.functions, siblings=siblings)
         findings = [{"kind": "blocks", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.blocks]
         findings += [{"kind": "risk", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.risks]
-        if not [b for b in plan.blocks if b[2] != NOT_BUILT]:
+        if not [b for b in plan.blocks if b[1] != "hierarchy"]:  # its own reasons: its hierarchy's are said there
             # The class itself, and the rest of its hierarchy, are judged above: not again as
             # classes a method uses.
             judged = plan.hierarchy or [name]

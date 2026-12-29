@@ -90,8 +90,13 @@ The rule is shared with `bridge` (DECISIONS.md F3):
      of the `super().__init__(...)` call, which must be a statement of its own body, run once, so
      its fields come in the order `vars(obj)` has; its methods are the nearest up the chain, each
      `super().m(...)` the ancestor's; its class attributes the values it sees. Refused: several
-     bases, `__init_subclass__`, `super()` in any other form, a method reading a field the class's
-     `__init__` never assigns, an `isinstance` mixing the hierarchy's classes with others. Until
+     bases, `__init_subclass__`, `super()` in any other form (or inside a lambda or a generator
+     expression), a method reading a field the class's `__init__` never assigns, a name that is a
+     method in one class and a value in another, a private `__x` name (Python mangles it per
+     class, not modelled yet), an `isinstance` mixing the hierarchy's classes with others or naming
+     them through a value. A base's parameter takes the call's argument only when that changes
+     nothing (a name, a constant, or a pure expression used once); any other argument is bound to
+     a local first, so its field is refused rather than misjudged. Until
      record and bridge port hierarchies, every class of one keeps a `hierarchy` blocker saying so.
    - **Fields**: assigned by `__init__` on every path; none added or deleted elsewhere, by the
      class or by code of the unit holding an instance; `__init__` neither calls a method nor lets

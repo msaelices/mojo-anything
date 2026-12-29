@@ -1200,11 +1200,20 @@ _BASE = "class Expr:\n    def __init__(self, n: int):\n        self.n = n\n\n   
     ("class Expr:\n    def __init__(self, n: int):\n        n = n + 1\n        self.n = n\n\n\nclass Lit(Expr):\n    def __init__(self, n: int):\n"
      "        super().__init__(n)\n", 9, "super().__init__"),
     (_BASE + "class Lit(Expr):\n    CACHE = []\n", 10, "class attribute CACHE"),
+    # Review of #150: what the one flattened class would get wrong.
+    (_BASE + "class Lit(Expr):\n    def __init__(self, n: int):\n        super().__init__(n)\n        self.__k = n\n", 12, "private name __k"),
+    ("class A:\n    def __init__(self, n: int):\n        self.n = n\n\n    def m(self) -> int:\n        return 1\n\n\nclass B(A):\n    def m(self) -> int:\n"
+     "        return super().m() + 1\n\n\nclass C(B):\n    def m(self) -> int:\n        return super().m() * 2\n\n    def m__A(self) -> int:\n"
+     "        return 100\n", 11, "method m__A"),
+    ("class A:\n    def __init__(self, n: int):\n        self.n = n\n\n    def kind(self) -> str:\n        return 'a'\n\n\nclass B(A):\n    kind = 'b'\n",
+     9, "class attribute kind"),
+    (_BASE + "class Lit(Expr):\n    def get(self) -> int:\n        f = lambda: super().get()\n        return f()\n", 11, "super()"),
+    (_BASE + "class Lit(Expr):\n    pass\n\n\nKINDS = (Lit,)\n\n\ndef kind(x):\n    return isinstance(x, KINDS + (int,))\n", 17, "isinstance()"),
 ])
 def test_what_keeps_a_hierarchy_out_refuses_every_class_of_it(tmp_path, source, line, what):
     unit = tmp_path / "unit.py"
     unit.write_text(source)
-    report = analyze.analyze_unit(str(unit), ["Expr"], matrix=MATRIX)
+    report = analyze.analyze_unit(str(unit), ["A" if source.startswith("class A") else "Expr"], matrix=MATRIX)
     found = [(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks"]
     assert (line, what) in found, found
     # The class without the reason is refused with it.
@@ -1212,3 +1221,26 @@ def test_what_keeps_a_hierarchy_out_refuses_every_class_of_it(tmp_path, source, 
         assert c["verdict"] == analyze.BLOCKED, name
     reasons = {f["why"] for f in report["findings"] if f["kind"] == "blocks" and f["what"] == "hierarchy"}
     assert any(r.startswith("refused with its hierarchy") for r in reasons), reasons
+
+
+def test_an_argument_the_base_keeps_twice_is_not_judged_as_two_containers(tmp_path):
+    """`super().__init__(list(xs))` into a base keeping `items` in two fields: one list in Python,
+    so not two containers the class owns (review of #150); bound once, the fields are refused."""
+    unit = tmp_path / "unit.py"
+    unit.write_text("class Base:\n    def __init__(self, items):\n        self.a = items\n        self.b = items\n\n\n"
+                    "class Sub(Base):\n    def __init__(self, xs: list):\n        super().__init__(list(xs))\n")
+    report = analyze.analyze_unit(str(unit), ["Sub"], matrix=MATRIX)
+    assert report["classes"]["Sub"]["kinds"].get("a") != "container"
+    assert {(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks"} >= {(9, "field a"), (9, "field b")}
+
+
+def test_a_wide_hierarchy_is_judged_once_per_class(tmp_path):
+    import time
+
+    unit = tmp_path / "unit.py"
+    unit.write_text("class Root:\n    def __init__(self, n: int):\n        self.n = n\n" + "".join(
+        f"\n\nclass C{i}(Root):\n    def get(self) -> int:\n        return self.n + {i}\n" for i in range(40)))
+    start = time.perf_counter()
+    report = analyze.analyze_unit(str(unit), ["Root"], matrix=MATRIX)
+    assert len(report["classes"]) == 41
+    assert time.perf_counter() - start < 6, "each class's plan is built once, not once per sibling"

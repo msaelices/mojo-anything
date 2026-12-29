@@ -82,7 +82,7 @@ def field_kinds(cls: type, module) -> dict[str, str]:
     defs = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
     if cls.__name__ not in defs:
         raise NotRecordable("it is not a class at the top level of the unit's source, so its fields cannot be judged")
-    return dict(class_rules.plan_class(defs[cls.__name__], defs, tree).kinds)
+    return dict(class_rules.plan_class(defs[cls.__name__], defs, tree, whole=False).kinds)
 
 
 def typed_only(cls: type) -> bool:

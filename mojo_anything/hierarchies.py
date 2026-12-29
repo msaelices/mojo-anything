@@ -69,15 +69,38 @@ def structure(names: list[str], classes: dict[str, ast.ClassDef], tree: ast.Modu
         for stmt in cls.body:
             if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init_subclass__":
                 out[n].append((stmt.lineno, "__init_subclass__", "runs for every subclass, callers' included: a union is closed"))
+        # Python mangles `__x` with the class that writes it (`_Base__x`, `_Sub__x`): one class
+        # made of several would key them wrongly, so private names wait for that to be modelled.
+        for node in ast.walk(cls):
+            name = node.attr if isinstance(node, ast.Attribute) else node.name if isinstance(node, ast.FunctionDef) else None
+            if name and _private(name):
+                out[n].append((node.lineno, f"private name {name}", "Python mangles it per class (`_Base__x`), which a class of a hierarchy "
+                                                                    "does not model yet: name it without the leading `__`"))
+                break
     if tree is not None:
         mine = set(names)
+        values = {t.id: stmt.value for stmt in tree.body if isinstance(stmt, ast.Assign) for t in stmt.targets if isinstance(t, ast.Name)}
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("isinstance", "issubclass") and len(node.args) == 2:
-                named = {e.id if isinstance(e, ast.Name) else ast.unparse(e) for e in (node.args[1].elts if isinstance(node.args[1], ast.Tuple) else [node.args[1]])}
-                if named & mine and named - mine:
-                    out[names[0]].append((node.lineno, f"{node.func.id}()", f"`{ast.unparse(node)}` mixes classes of the hierarchy with others: "
-                                                                         "not in this version (docs/hierarchies.md)"))
+                spec = node.args[1]
+                reached, todo = set(), [spec]
+                while todo:  # the names it reaches, through module-level values (`KINDS = (Lit, Add)`)
+                    for x in ast.walk(todo.pop()):
+                        if isinstance(x, ast.Name) and x.id not in reached:
+                            reached.add(x.id)
+                            if x.id in values and x.id not in classes:
+                                todo.append(values[x.id])
+                plain = isinstance(spec, ast.Name) or isinstance(spec, ast.Tuple) and all(isinstance(e, ast.Name) for e in spec.elts)
+                named = {e.id for e in (spec.elts if isinstance(spec, ast.Tuple) else [spec]) if isinstance(e, ast.Name)} if plain else set()
+                if reached & mine and not (plain and named <= mine):
+                    out[names[0]].append((node.lineno, f"{node.func.id}()", f"`{ast.unparse(node)}` mixes classes of the hierarchy with others, "
+                                                                         "or names them through a value: name only its classes, as a tuple "
+                                                                         "(docs/hierarchies.md)"))
     return out
+
+
+def _private(name: str) -> bool:
+    return name.startswith("__") and not name.endswith("__")
 
 
 def _super_call(node: ast.AST, selfname: str, defining: str, classes: dict[str, ast.ClassDef]) -> tuple[str, str] | None:
@@ -117,17 +140,19 @@ def _bind(fn: ast.FunctionDef, call: ast.Call, skip_self: bool) -> dict[str, ast
     a = fn.args
     params = (a.posonlyargs + a.args)[1:]
     args = call.args[1:] if skip_self else call.args
-    if a.vararg or a.kwarg or a.kwonlyargs or any(isinstance(x, ast.Starred) for x in args) or any(k.arg is None for k in call.keywords):
-        return "`*args`, `**kwargs` or keyword-only parameters"
+    if a.vararg or a.kwarg or any(isinstance(x, ast.Starred) for x in args) or any(k.arg is None for k in call.keywords):
+        return "`*args` or `**kwargs`"
     if len(args) > len(params):
         return "more arguments than parameters"
     bound = {p.arg: x for p, x in zip(params, args)}
+    keywords = {p.arg for p in params if p not in a.posonlyargs} | {p.arg for p in a.kwonlyargs}
     for k in call.keywords:
-        if k.arg in bound or k.arg not in {p.arg for p in params} or k.arg in {p.arg for p in a.posonlyargs}:
+        if k.arg in bound or k.arg not in keywords:
             return f"the keyword `{k.arg}=` does not bind one parameter"
         bound[k.arg] = k.value
     defaults = dict(zip([p.arg for p in params][len(params) - len(a.defaults):], a.defaults))
-    for p in params:
+    defaults.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
+    for p in [*params, *a.kwonlyargs]:
         if p.arg not in bound:
             if p.arg not in defaults:
                 return f"no argument for `{p.arg}`"
@@ -148,13 +173,22 @@ class _Rename(ast.NodeTransformer):
         return ast.copy_location(copy.deepcopy(new), node)
 
 
-def _init(name: str, classes: dict[str, ast.ClassDef], blocks: Blocks) -> ast.FunctionDef | None:
+def _pure(e: ast.expr) -> bool:
+    """Evaluating it twice, or later, gives the same value and does nothing else."""
+    return not any(isinstance(n, (ast.Call, ast.Await, ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Lambda, ast.ListComp, ast.SetComp,
+                                  ast.DictComp, ast.GeneratorExp, ast.List, ast.Dict, ast.Set, ast.Subscript, ast.Attribute)) for n in ast.walk(e))
+
+
+def _init(name: str, classes: dict[str, ast.ClassDef], blocks: Blocks, seen: frozenset = frozenset()) -> ast.FunctionDef | None:
     """The `__init__` a `name` runs, with the base's inlined in place of its call; None when
     none up the chain defines one."""
+    if name in seen:  # bases in a cycle: Python cannot define them anyway
+        return None
+    seen = seen | {name}
     own = next((s for s in classes[name].body if isinstance(s, ast.FunctionDef) and s.name == "__init__"), None)
     up = parent(classes[name], classes)
     if own is None:
-        return _init(up, classes, blocks) if up else None
+        return _init(up, classes, blocks, seen) if up else None
     own = copy.deepcopy(own)
     selfname = _selfname(own)
     if selfname is None:
@@ -175,7 +209,7 @@ def _init(name: str, classes: dict[str, ast.ClassDef], blocks: Blocks) -> ast.Fu
     if target != up:
         blocks.append((call.lineno, "super().__init__", f"`{ast.unparse(call)}` skips {up}: call the direct base's __init__"))
         return own
-    base = _init(up, classes, blocks)
+    base = _init(up, classes, blocks, seen)
     if base is None:
         if call.args[int(not isinstance(call.func.value, ast.Call)):] or call.keywords:
             blocks.append((call.lineno, "super().__init__", f"`{ast.unparse(call)}` passes arguments to object.__init__, which raises"))
@@ -195,10 +229,37 @@ def _init(name: str, classes: dict[str, ast.ClassDef], blocks: Blocks) -> ast.Fu
         blocks.append((call.lineno, "super().__init__", f"{up}.__init__ gives its parameter `{sorted(rebound)[0]}` another value: "
                                                          "assign the field from the parameter itself"))
         return own
-    names: dict[str, ast.expr | str] = {**bound, base_self: selfname}
-    names.update({n: f"_super_{up}_{n}" for n in stored if n != base_self})
-    body = [_Rename(names).visit(copy.deepcopy(s)) for s in base.body
-            if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+    taken = {n.id for n in ast.walk(own) if isinstance(n, ast.Name)} | {a.arg for a in ast.walk(own) if isinstance(a, ast.arg)}
+
+    def fresh(n: str) -> str:
+        new = f"_super_{up}_{n}"
+        while new in taken:
+            new += "_"
+        taken.add(new)
+        return new
+
+    # An argument is put in place of its parameter only when that cannot change what runs: a
+    # name or a constant, or an expression free of calls and new containers used once. Any other
+    # is bound to a local first, in the call's order, as Python evaluates it (its field then has
+    # a kind analyze cannot see through, and is refused rather than misjudged).
+    uses = {p: sum(isinstance(n, ast.Name) and n.id == p for n in ast.walk(base)) for p in bound}
+    names: dict[str, ast.expr | str] = {base_self: selfname}
+    first: list[ast.stmt] = []
+    order = [*call.args, *(k.value for k in call.keywords)]
+    for p, arg in sorted(bound.items(), key=lambda kv: next((i for i, x in enumerate(order) if x is kv[1]), len(order))):
+        if isinstance(arg, (ast.Name, ast.Constant)) or (_pure(arg) and uses[p] <= 1):
+            names[p] = arg
+        else:
+            local = fresh(p)
+            first.append(ast.Assign([ast.Name(local, ast.Store())], copy.deepcopy(arg), lineno=call.lineno, col_offset=call.col_offset))
+            names[p] = local
+    names.update({n: fresh(n) for n in stored if n != base_self})
+    body = first + [_Rename(names).visit(copy.deepcopy(s)) for s in base.body
+                    if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+    for stmt in body:  # reported at the call, the line of the class being judged
+        for n in ast.walk(stmt):
+            if hasattr(n, "lineno"):
+                n.lineno = n.end_lineno = call.lineno
     own.body[where:where + 1] = body or [ast.copy_location(ast.Pass(), call)]
     return own
 
@@ -207,8 +268,14 @@ class _Super(ast.NodeTransformer):
     """`super().m(args)` and `Base.m(self, args)` as `self.m__Owner(args)`: the copy of the
     ancestor's method the port gives the class."""
 
-    def __init__(self, selfname: str, defining: str, classes: dict[str, ast.ClassDef], wanted: dict, blocks: Blocks):
-        self.selfname, self.defining, self.classes, self.wanted, self.blocks = selfname, defining, classes, wanted, blocks
+    def __init__(self, selfname: str, defining: str, classes: dict[str, ast.ClassDef], wanted: dict, blocks: Blocks, taken: set[str]):
+        self.selfname, self.defining, self.classes, self.wanted, self.blocks, self.taken = selfname, defining, classes, wanted, blocks, taken
+
+    def visit_Lambda(self, node):  # `super()` with no arguments fails there: left for the magic-call rule
+        return node
+
+    def visit_GeneratorExp(self, node):
+        return node
 
     def visit_Call(self, node: ast.Call):
         self.generic_visit(node)
@@ -219,6 +286,9 @@ class _Super(ast.NodeTransformer):
         owner = _defines(start, method, self.classes)
         if owner is None:
             self.blocks.append((node.lineno, f"super().{method}", f"no class above {self.defining} defines {method}"))
+            return node
+        if f"{method}__{owner}" in self.taken:
+            self.blocks.append((node.lineno, f"method {method}__{owner}", f"the name the port gives {owner}.{method} for `super()` is taken: rename the method"))
             return node
         self.wanted[f"{method}__{owner}"] = (owner, method)
         args = node.args[1:] if not isinstance(node.func.value, ast.Call) else node.args
@@ -233,21 +303,28 @@ def flatten(name: str, classes: dict[str, ast.ClassDef]) -> tuple[ast.ClassDef, 
     attrs: dict[str, ast.stmt] = {}
     other: list[ast.stmt] = []
     methods: dict[str, tuple[str, ast.FunctionDef]] = {}
+    defined_as: dict[str, set[str]] = {}
     for c in chain(name, classes):
         for stmt in classes[c].body:
             if isinstance(stmt, ast.FunctionDef):
+                defined_as.setdefault(stmt.name, set()).add("method")
                 if stmt.name != "__init__":
                     methods[stmt.name] = (c, stmt)
             elif isinstance(stmt, (ast.Assign, ast.AnnAssign)) and all(isinstance(t, ast.Name) for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])):
                 for t in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
-                    attrs[t.id] = stmt
+                    defined_as.setdefault(t.id, set()).add("attribute")
+                    if stmt.value is None and t.id in attrs:
+                        continue  # `c: int` alone keeps the value an ancestor gives
+                    one = ast.Assign([ast.Name(t.id, ast.Store())], stmt.value) if isinstance(stmt, ast.Assign) else stmt
+                    attrs[t.id] = ast.copy_location(one, stmt)
             elif not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)) \
                     and not isinstance(stmt, ast.Pass):
                 other.append(stmt)
-    body: list[ast.stmt] = []
-    for stmt in attrs.values():
-        if stmt not in body:
-            body.append(stmt)
+    for n, kinds in defined_as.items():
+        if kinds == {"method", "attribute"}:
+            blocks.append((line, f"class attribute {n}", f"{n} is a method in one class of {name}'s chain and a value in another: "
+                                                         "a struct member has one kind"))
+    body: list[ast.stmt] = list(attrs.values())
     body += other
     init = _init(name, classes, blocks)
     if init is not None:
@@ -260,7 +337,7 @@ def flatten(name: str, classes: dict[str, ast.ClassDef]) -> tuple[ast.ClassDef, 
         fn.name = fn_name
         selfname = _selfname(fn)
         if selfname is not None:
-            fn = _Super(selfname, owner, classes, wanted, blocks).visit(fn)
+            fn = _Super(selfname, owner, classes, wanted, blocks, set(methods)).visit(fn)
         body.append(fn)
         done.add(fn_name)
 
@@ -269,10 +346,6 @@ def flatten(name: str, classes: dict[str, ast.ClassDef]) -> tuple[ast.ClassDef, 
     while set(wanted) - done:
         copy_name = sorted(set(wanted) - done)[0]
         owner, m = wanted[copy_name]
-        if copy_name in methods:
-            blocks.append((line, f"method {copy_name}", f"the name the port gives {owner}.{m} for `super()` is taken"))
-            done.add(copy_name)
-            continue
         add(copy_name, owner, _method(owner, m, classes))
     flat = ast.ClassDef(name=name, bases=[], keywords=[], body=body or [ast.Pass()], decorator_list=list(classes[name].decorator_list),
                         type_params=[])

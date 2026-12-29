@@ -127,11 +127,12 @@ def _params(fn: ast.FunctionDef) -> dict[str, ast.expr | None]:
 
 def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: ast.Module | None = None,
                module_values: dict[str, list[ast.expr]] | None = None, module_functions: dict[str, ast.FunctionDef] | None = None,
-               *, whole: bool = True) -> ClassPlan:
+               *, whole: bool = True, siblings: dict | None = None) -> ClassPlan:
     """`unit_classes`: every class the unit defines, by name (for subclasses and instance fields);
     `tree`, the unit's module (for changes to the class from elsewhere); `module_values` and
     `module_functions`, its module-level names (for module state a method reaches). `whole`:
-    refuse a class of a hierarchy for its other classes' reasons too (off when judging those)."""
+    refuse a class of a hierarchy for its other classes' reasons too (off when judging those);
+    `siblings` keeps those classes' own plans across calls, so a hierarchy is judged once per class."""
     plan = ClassPlan(cls.name, cls.lineno)
     group = hierarchies.members(cls.name, unit_classes) if cls.name in unit_classes else []
     original = cls
@@ -144,7 +145,11 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
         for other in group if whole else []:
             if other == cls.name:
                 continue
-            theirs = plan_class(unit_classes[other], unit_classes, tree, module_values, module_functions, whole=False)
+            theirs = siblings.get(other) if siblings is not None else None
+            if theirs is None:
+                theirs = plan_class(unit_classes[other], unit_classes, tree, module_values, module_functions, whole=False)
+                if siblings is not None:
+                    siblings[other] = theirs
             first = next(((line, what) for line, what, _ in theirs.blocks if what != "hierarchy"), None)
             if first is not None:
                 plan.block(cls, "hierarchy", f"refused with its hierarchy: {other} is refused at line {first[0]} ({first[1]})")
