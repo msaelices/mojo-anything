@@ -745,6 +745,10 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
 
     # Classes are judged by their source (docs/classes.md); `--fn` may name them.
     class_names = [n for n in (functions or []) if n in source.classes]
+    if class_names:  # a hierarchy is ported or refused whole (docs/hierarchies.md)
+        from mojo_anything import hierarchies
+
+        class_names = list(dict.fromkeys(m for n in class_names for m in (hierarchies.members(n, source.classes) or [n])))
     requested = functions
     functions = [n for n in functions if n not in source.classes] if functions else functions
     # What `record` can observe: the rule bridge applies, run next to the original (methods too).
@@ -787,7 +791,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
             report["left_out"][name] = f"{first['path']}:{first['line']}: {first['what']}: {first['why']}"
             chosen_classes.discard(name)
         report["classes"][name] = {"verdict": verdict, "line": plans[name].line, "fields": plans[name].fields,
-                                   "kinds": plans[name].kinds, "methods": plans[name].methods}
+                                   "kinds": plans[name].kinds, "methods": plans[name].methods, "base": plans[name].base}
 
     chosen = set(functions) if functions else (set() if class_names else set(per_function))
     for name in sorted(per_function):
@@ -824,24 +828,31 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
 def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[str], *, explicit: bool) -> tuple[dict, dict]:
     """The findings for each class to judge: the public ones, or those `--fn` names. Structure by
     `classes.plan_class`, each method's body by `Scan`, as a function's."""
-    from mojo_anything.classes import plan_class
+    from mojo_anything.classes import NOT_BUILT, plan_class
+
+    from mojo_anything import hierarchies
 
     if explicit:
         names = named or []
     else:
         names = [n for n in source.classes if not n.startswith("_")]
+    # A hierarchy is ported or refused whole (docs/hierarchies.md): naming one class names it all.
+    names = list(dict.fromkeys(m for n in names for m in (hierarchies.members(n, source.classes) or [n])))
     per_class, plans = {}, {}
     for name in names:
         cls = source.classes[name]
         plan = plans[name] = plan_class(cls, source.classes, source.tree, source.assigned, source.functions)
         findings = [{"kind": "blocks", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.blocks]
         findings += [{"kind": "risk", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.risks]
-        if not plan.blocks:
+        if not [b for b in plan.blocks if b[2] != NOT_BUILT]:
+            # The class itself, and the rest of its hierarchy, are judged above: not again as
+            # classes a method uses.
+            judged = plan.hierarchy or [name]
             for stmt in cls.body:
                 if isinstance(stmt, ast.FunctionDef):
-                    # The class itself is judged above: not again as a class a method uses.
                     findings += [f for f in Scan(analysis, source, f"{name}.{stmt.name}", set(), [stmt]).findings
-                                 if f["what"] != f"class (class {name})" and not f["why"].endswith(f"(through {name})")]
+                                 if not any(f["what"] in (f"class (class {c})",) or f["what"].startswith((f"inheritance (class {c}(", f"inheritance (class {c},"))
+                                            or f["why"].endswith(f"(through {c})") for c in judged)]
         per_class[name] = findings
     return per_class, plans
 

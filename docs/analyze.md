@@ -80,10 +80,19 @@ The rule is shared with `bridge` (DECISIONS.md F3):
    is judged as a whole by `classes.plan_class`, then each method's body is scanned as a
    function's. What gate cannot check is refused here, by what is allowed rather than by a list
    of what is not:
-   - **Structure**: no inheritance (a base, or a subclass in the unit), class decorator,
-     metaclass, `__slots__`, special name as a class attribute, decorated method, special method
-     outside the design's table, `*args`, mutable default, or function or class defined in a
-     method.
+   - **Structure**: no base from outside the unit, class decorator, metaclass, `__slots__`,
+     special name as a class attribute, decorated method, special method outside the design's
+     table, `*args`, mutable default, or function or class defined in a method.
+   - **Hierarchies** (docs/hierarchies.md, #85): a class with a base or a subclass in the unit is
+     judged with its whole hierarchy, which is ported or refused whole (naming one class with
+     `--fn` names all of it; each class's `base` is in the report). Each class is judged as one
+     class with what it inherits (`hierarchies.flatten`): its `__init__` takes the base's in place
+     of the `super().__init__(...)` call, which must be a statement of its own body, run once, so
+     its fields come in the order `vars(obj)` has; its methods are the nearest up the chain, each
+     `super().m(...)` the ancestor's; its class attributes the values it sees. Refused: several
+     bases, `__init_subclass__`, `super()` in any other form, a method reading a field the class's
+     `__init__` never assigns, an `isinstance` mixing the hierarchy's classes with others. Until
+     record and bridge port hierarchies, every class of one keeps a `hierarchy` blocker saying so.
    - **Fields**: assigned by `__init__` on every path; none added or deleted elsewhere, by the
      class or by code of the unit holding an instance; `__init__` neither calls a method nor lets
      `self` escape. Private names are keyed as Python stores them (`_Bag__n`).

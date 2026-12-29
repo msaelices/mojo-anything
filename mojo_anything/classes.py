@@ -13,6 +13,11 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 
+from mojo_anything import hierarchies
+
+# The blocker every class of a hierarchy keeps until record and bridge port them (#85, step 3).
+NOT_BUILT = "record and bridge do not port class hierarchies yet: analyze judges them (docs/hierarchies.md, #85)"
+
 # Special methods a port may define, with the rules docs/classes.md gives each (the shim defines
 # exactly those the original defines, so Python's own fallbacks stay).
 OPERATORS = {"add", "sub", "mul", "truediv", "floordiv", "mod", "pow", "matmul", "lshift", "rshift", "and", "or", "xor"}
@@ -55,6 +60,8 @@ class ClassPlan:
     # given, which record checks holds an immutable value in every state).
     kinds: dict[str, str] = field(default_factory=dict)
     methods: list[str] = field(default_factory=list)
+    base: str | None = None  # the class of the unit it derives from (docs/hierarchies.md)
+    hierarchy: list[str] = field(default_factory=list)  # its hierarchy, root first; [] for a class on its own
     blocks: list[tuple[int, str, str]] = field(default_factory=list)  # (line, what, why)
     risks: list[tuple[int, str, str]] = field(default_factory=list)
 
@@ -119,17 +126,36 @@ def _params(fn: ast.FunctionDef) -> dict[str, ast.expr | None]:
 
 
 def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: ast.Module | None = None,
-               module_values: dict[str, list[ast.expr]] | None = None, module_functions: dict[str, ast.FunctionDef] | None = None) -> ClassPlan:
+               module_values: dict[str, list[ast.expr]] | None = None, module_functions: dict[str, ast.FunctionDef] | None = None,
+               *, whole: bool = True) -> ClassPlan:
     """`unit_classes`: every class the unit defines, by name (for subclasses and instance fields);
     `tree`, the unit's module (for changes to the class from elsewhere); `module_values` and
-    `module_functions`, its module-level names (for module state a method reaches)."""
+    `module_functions`, its module-level names (for module state a method reaches). `whole`:
+    refuse a class of a hierarchy for its other classes' reasons too (off when judging those)."""
     plan = ClassPlan(cls.name, cls.lineno)
-    bases = [b for b in cls.bases if not (isinstance(b, ast.Name) and b.id == "object")]
-    if bases:
-        plan.block(cls, "inheritance", f"class {cls.name}({', '.join(ast.unparse(b) for b in bases)}): Mojo has traits, not subclassing")
-    subclasses = [n for n, c in unit_classes.items() if any(isinstance(b, ast.Name) and b.id == cls.name for b in c.bases)]
-    if subclasses:
-        plan.block(cls, "inheritance", f"class {cls.name} is subclassed by {', '.join(subclasses)}: Mojo has traits, not subclassing")
+    group = hierarchies.members(cls.name, unit_classes) if cls.name in unit_classes else []
+    original = cls
+    if group:
+        # A class of a hierarchy (docs/hierarchies.md): judged with what it inherits, and refused
+        # whole, so one class's reason refuses every class of it.
+        plan.base = hierarchies.parent(cls, unit_classes)
+        plan.hierarchy = group
+        plan.blocks += hierarchies.structure(group, unit_classes, tree)[cls.name]
+        for other in group if whole else []:
+            if other == cls.name:
+                continue
+            theirs = plan_class(unit_classes[other], unit_classes, tree, module_values, module_functions, whole=False)
+            first = next(((line, what) for line, what, _ in theirs.blocks if what != "hierarchy"), None)
+            if first is not None:
+                plan.block(cls, "hierarchy", f"refused with its hierarchy: {other} is refused at line {first[0]} ({first[1]})")
+        cls, flat_blocks = hierarchies.flatten(cls.name, unit_classes)
+        plan.blocks += flat_blocks
+        plan.block(original, "hierarchy", NOT_BUILT)
+    else:
+        bases = [b for b in cls.bases if not (isinstance(b, ast.Name) and b.id == "object")]
+        if bases:
+            plan.block(cls, "inheritance", f"class {cls.name}({', '.join(ast.unparse(b) for b in bases)}): a base from outside the unit, "
+                                           "which a struct cannot have (docs/hierarchies.md covers bases of the unit)")
     for deco in cls.decorator_list:
         plan.block(deco, "class decorator", f"@{ast.unparse(deco)}: not in this version (docs/classes.md)")
     for kw in cls.keywords:
@@ -154,7 +180,8 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
             pass  # the docstring
         elif not isinstance(stmt, ast.Pass):
             plan.block(stmt, "class body", f"a `{type(stmt).__name__}` statement in the class body: only methods and constants are ported")
-    plan.methods = list(methods)
+    copies = getattr(cls, "copies", set())  # `super()` targets bridge names and generates
+    plan.methods = [m for m in methods if m not in copies]
 
     for name, fn in methods.items():
         for deco in fn.decorator_list:
@@ -167,6 +194,8 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
     init = methods.get("__init__")
     if init is not None:
         _fields_of_init(plan, init)
+    if group:
+        plan.blocks += hierarchies.unassigned_reads(cls, plan.fields)
     selfnames = {name: (fn.args.posonlyargs + fn.args.args)[0].arg for name, fn in methods.items() if fn.args.posonlyargs or fn.args.args}
     for name, fn in methods.items():
         if name in selfnames:

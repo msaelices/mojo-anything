@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from mojo_anything import analyze, bridge, capabilities
+from mojo_anything import classes as classes_mod
 
 FIXTURES = Path(__file__).parent / "fixtures" / "analyze"
 MATRIX = capabilities.load("1.3.0")
@@ -1159,3 +1160,55 @@ def test_rows_of_its_own_and_copies_are_not_refused(tmp_path, body):
         """).replace("BODY", body))
     report = analyze.analyze_unit(str(unit), ["Grid"], matrix=MATRIX)
     assert not any(f["kind"] == "blocks" for f in report["findings"]), report["findings"]
+
+
+# ---------------------------------------------------------------------------------------------
+# Class hierarchies (docs/hierarchies.md, #85)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_a_closed_hierarchy_is_judged_whole_each_class_with_what_it_inherits():
+    report = analyze.analyze_unit(str(FIXTURES / "expr_hierarchy.py"), None, matrix=MATRIX, described={"functions": {}, "skipped": {}})
+    classes = report["classes"]
+    assert {n: c["base"] for n, c in classes.items()} == {"Expr": None, "Lit": "Expr", "Add": "Expr", "Neg": "Lit"}
+    # Fields in the order vars(obj) has: the base's __init__ in place of its call.
+    assert classes["Lit"]["fields"] == ["line", "v"] and classes["Add"]["fields"] == ["a", "line", "b"]
+    assert classes["Neg"]["fields"] == ["line", "v"]  # no __init__ of its own: Lit's
+    # Inherited methods are the class's; `super().m()` targets are not listed.
+    assert classes["Neg"]["methods"] == ["__init__", "describe", "eval"]
+    # Nothing refuses it but the tools not porting hierarchies yet.
+    blocks = {(f["what"], f["why"]) for f in report["findings"] if f["kind"] == "blocks"}
+    assert blocks == {("hierarchy", classes_mod.NOT_BUILT)}, blocks
+    # Naming one class judges its whole hierarchy.
+    named = analyze.analyze_unit(str(FIXTURES / "expr_hierarchy.py"), ["Neg"], matrix=MATRIX)
+    assert sorted(named["classes"]) == ["Add", "Expr", "Lit", "Neg"]
+
+
+_BASE = "class Expr:\n    def __init__(self, n: int):\n        self.n = n\n\n    def get(self) -> int:\n        return self.n\n\n\n"
+
+
+@pytest.mark.parametrize(("source", "line", "what"), [
+    (_BASE + "class Other:\n    pass\n\n\nclass Lit(Expr, Other):\n    pass\n", 13, "multiple inheritance"),
+    ("import abc\n\n\nclass Expr(abc.ABC):\n    pass\n\n\nclass Lit(Expr):\n    pass\n", 4, "inheritance"),
+    (_BASE + "class Lit(Expr):\n    def __init_subclass__(cls):\n        pass\n", 10, "__init_subclass__"),
+    (_BASE + "class Lit(Expr):\n    def __init__(self, n: int):\n        if n:\n            super().__init__(n)\n", 12, "super().__init__"),
+    (_BASE + "class Lit(Expr):\n    def __init__(self, n: int):\n        super().__init__(n)\n        super().__init__(n)\n", 12, "super().__init__"),
+    (_BASE + "class Lit(Expr):\n    def __init__(self, v: int):\n        self.v = v\n", 6, "field n"),
+    (_BASE + "class Lit(Expr):\n    def get(self) -> int:\n        return super().size()\n", 11, "super().size"),
+    (_BASE + "class Lit(Expr):\n    def get(self) -> int:\n        return super(Lit, self).get()\n", 11, "super()"),
+    (_BASE + "class Lit(Expr):\n    pass\n\n\ndef kind(x):\n    return isinstance(x, (Lit, int))\n", 14, "isinstance()"),
+    ("class Expr:\n    def __init__(self, n: int):\n        n = n + 1\n        self.n = n\n\n\nclass Lit(Expr):\n    def __init__(self, n: int):\n"
+     "        super().__init__(n)\n", 9, "super().__init__"),
+    (_BASE + "class Lit(Expr):\n    CACHE = []\n", 10, "class attribute CACHE"),
+])
+def test_what_keeps_a_hierarchy_out_refuses_every_class_of_it(tmp_path, source, line, what):
+    unit = tmp_path / "unit.py"
+    unit.write_text(source)
+    report = analyze.analyze_unit(str(unit), ["Expr"], matrix=MATRIX)
+    found = [(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks"]
+    assert (line, what) in found, found
+    # The class without the reason is refused with it.
+    for name, c in report["classes"].items():
+        assert c["verdict"] == analyze.BLOCKED, name
+    reasons = {f["why"] for f in report["findings"] if f["kind"] == "blocks" and f["what"] == "hierarchy"}
+    assert any(r.startswith("refused with its hierarchy") for r in reasons), reasons
