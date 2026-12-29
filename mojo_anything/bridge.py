@@ -62,6 +62,8 @@ SHIM_PREFIX = "_mojo_anything_"  # every name the shim defines starts so (`_mojo
 
 def shim_owned(name: str) -> bool:
     return name in SHIM_NAMES or name.startswith(SHIM_PREFIX)
+
+
 # Ways Mojo code reaches Python, or native code, other than through a declared PythonObject
 # value. A heuristic: it reads the port's source, so `gate` also runs the port where the
 # original cannot be imported (#8, #11).
