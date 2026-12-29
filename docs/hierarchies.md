@@ -1,10 +1,10 @@
 # Porting class hierarchies and fields holding instances (design, #85)
 
 **Status: design.** Nothing below is built yet; the order of work at the end says what comes
-first. It extends [classes.md](classes.md) (#64), whose rules all still hold, and follows the
-decision on #85 (DECISIONS.md S7): **closed hierarchies as tagged unions, instances in an arena
-with indices, in the Mojo spelling that is stable when it is built** (`union` and `match` on Mojo
-1.3).
+first. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
+S7): **closed hierarchies as tagged unions, instances in an arena with indices, in the Mojo
+spelling that is stable when it is built** (`union` and `match` on Mojo 1.3). classes.md's rules
+hold for each class, except the ones part 2 replaces, listed there.
 
 Why it matters: the code where Mojo would pay off most is often a tree of objects of several
 kinds. A typechecker's expressions (`Expr` with `BVar`, `App`, `Lambda`, ...), where an `App`
@@ -33,142 +33,188 @@ when:
 
 - **Closed.** Every subclass is defined in the unit, and nothing outside subclasses any of them.
   analyze checks the unit's source; record checks `__subclasses__()`, recursively, in the loaded
-  module, and refuses a class that gained one (another module of the program subclassing it at
-  import).
+  module after the unit and its tests are imported, and refuses a class that gained one.
 - **Single inheritance**, any depth: each class has one base, a class of the hierarchy or
-  `object`. No mixins, no multiple bases, no base from outside the unit (a standard-library class
-  included; exceptions and `Enum`s keep their own traps).
+  `object`. No mixins, no multiple bases, no base from outside the unit (`abc.ABC` and other
+  standard-library classes included; exceptions and `Enum`s keep their own traps), no
+  `__init_subclass__`, no class decorator, no metaclass.
 - **Each class is a class of classes.md**, judged with what it inherits: no magic, fields fixed
-  at construction, fields that cannot be aliased (part 2 widens this to instances), immutable
-  class attributes, portable method bodies, the special-methods table.
-- **Constructors.** A class's fields are those its `__init__` assigns, with the base's: an
-  `__init__` that calls `super().__init__(...)` (or `Base.__init__(self, ...)`), once, on every
-  path, before reading `self`, has the base's fields too; one that does not call it has only its
-  own, as in Python. A class without `__init__` inherits its base's. The field rules apply to the
-  whole set.
-- **`super()`** only as `super().__init__(...)` and `super().method(...)` with no arguments to
-  `super` (a call into the next class's version, which the port resolves at compile time).
+  at construction, fields that cannot be aliased (part 2 widens this to instances), portable
+  method bodies, the special-methods table.
+- **Constructors.** A class's fields are those its `__init__` assigns, the base's included when it
+  calls `super().__init__(...)` (or `Base.__init__(self, ...)`): once, on every path, as a
+  statement of `__init__`'s own body (not in a loop, a `try` or a nested function). Passing `self`
+  that way is the one exception to classes.md's rule that `self` does not escape `__init__`. A
+  class without `__init__` inherits its base's. An `__init__` that calls a method of `self` stays
+  refused (classes.md), so an overridden method cannot run on a half-built instance. A class whose
+  `__init__` does not call the base's has only its own fields, as in Python: a method it inherits
+  that reads a base field is refused, since it would raise `AttributeError`.
+- **Field order** is the order in which the fields are first assigned when `__init__` runs, the
+  base's `__init__` taking the place of its call: the order Python's `vars(obj)` has. record checks
+  it on every recorded state.
+- **Class attributes** are immutable values, never assigned (classes.md); one a subclass overrides
+  is read per class (`self.kind` is `"lit"` in a `Lit` and `"expr"` in an `Expr`), so each class
+  has its own constant. Reading it through the class (`Expr.kind`) names one class's value.
+- **`super()`** only as `super().__init__(...)` and `super().method(...)`, with no arguments to
+  `super`: the next class up that defines the method, known when bridge generates the port (single
+  inheritance has one chain).
 - **No class identity**: `type(x)`, `x.__class__` and `type(x).__name__` stay refused (as in
-  classes.md); `isinstance(x, C)` and `issubclass` with a class of the hierarchy are allowed.
-- **Abstract classes.** A class is abstract when the unit never calls its constructor and some
-  method of it only raises `NotImplementedError` (`abc.ABC` is a base from outside the unit, so
-  refused for now). It is not a case of the union, and record refuses an instance of it (a caller
-  building one gets the original's `NotImplementedError` from the shim's method, as in Python).
-  An abstract method that every concrete subclass overrides needs no case; one that some concrete
-  subclass does not override is ported as written: it raises.
+  classes.md). `isinstance(x, C)` and `issubclass(C, D)` are accepted when every class named is a
+  class of the hierarchy, a tuple of them included; mixed with a class from elsewhere (`int`,
+  another hierarchy) they are refused in this version.
 
-An **open** hierarchy (a subclass outside the unit, or one the unit expects callers to write) is
-still refused: a union is closed by construction.
+There are **no abstract classes** in the port: Python lets any caller build the base, so every
+class of the hierarchy is a case of the union, the base too, with its own fields. A method that
+only raises `NotImplementedError` is ported as written: it raises, in the base and in any
+subclass that does not override it. An **open** hierarchy (a subclass outside the unit, or one the
+unit expects callers to write) is still refused: a union is closed by construction.
 
 ### The Mojo shape
 
 | Python | Mojo |
 | --- | --- |
-| the hierarchy's root `Expr` | `union Expr` with one case per concrete class |
-| a concrete class `App` | a struct `App` of its fields (inherited ones first, in `__init__` order), the payload of `case App(App)` |
-| a method defined once, in the base | a method of the union, the body as written |
-| a method overridden in subclasses | a method of the union that matches on the case and calls each class's version (a method of its struct) |
-| `super().method(...)` | a call to the next class's version, resolved when bridge generates the dispatch |
-| `isinstance(x, App)` | a match on the case (`isa`-like helper generated per class) |
-| `isinstance(x, Lambda)` where `Lambda` has subclasses | true for the cases of `Lambda` and every class below it |
+| the hierarchy | `union Expr` with one case per class |
+| each class `App` | a struct of its fields, in the field order above, the payload of `case App(App)`; the root's struct takes another name when it would clash with the union's (bridge adds `_` until the name is free) |
+| a method, defined or inherited | a method of each class's struct: an inherited one is copied onto every class that inherits it, so `self.x` reads that class's field |
+| `super().m(...)` | a call to the ancestor's copy on the same struct (`m__Expr`, named after the class that defines it) |
+| a class attribute | a `comptime` constant per struct, the value that class sees |
+| a call on an instance | a method of the union that only matches on the case and calls the struct's method |
+| `isinstance(x, Lambda)` | a match on the case: true for `Lambda` and every class below it |
 
-A case's payload is one struct, read with field patterns (`case .App(App(f=f, a=a))`): an enum
-case pattern takes one payload subpattern. A missing case in a `match` is a warning in Mojo, not
-an error: gate's `build-warnings` makes it one.
+The case pattern is `case .App(p)`, the struct's fields read through `p` or field patterns
+(`case .App(App(f=f, a=a))`); a struct payload, rather than several, keeps field names and
+methods. A missing case in a `match` is a warning in Mojo, not an error: gate's
+`build-warnings` makes it one. A case with no payload is written `case Nil()`.
 
 Compiler-checked on Mojo 1.3 while writing this page (to become matrix probes, step 2):
 - a `union` with payload cases, methods that `match` on `self`, and trait conformances
   (`Copyable, Movable`) builds, and lives in a `List`;
 - a `union` is bound to Python as **one** type (`add_type[Shape]`), its methods dispatching by
   case: `circle(1.0).area()` and `square(2.0).area()` from Python give 3.0 and 4.0;
-- **trap**: declaring `Writable` on a `union` without writing `write_repr_to` fails to compile
-  deep in the standard library (the default reflects on fields, and a union has cases). Bridge
-  writes both methods.
+- **trap**: `add_type` needs `Writable`, whose default `write_repr_to` reflects into the payloads
+  (or a struct's fields) and fails to compile, deep in the standard library, when one is not
+  `Writable`. Bridge makes every payload struct `Writable`;
+- **trap**: a `union` gets `==` and hashing by case and payload with no method written, as a
+  struct gets field-by-field ones (classes.md): equality the original may not have. The shim never
+  exposes a special method the original lacks;
+- **trap**: `case .X(var p)` on an `ImplicitlyCopyable` payload binds a copy, so a change to `p` is
+  lost (gate's `self_after` catches it); `case .X(ref p)` changes the payload;
+- a case pattern may take several payloads on 1.3 (`case .App(a, b)`); on 1.2 it took one.
 
 ### Recording and comparing
 
-classes.md's recording applies per concrete class, unchanged in shape:
+classes.md's recording applies per class, and the schema becomes `recording@3`:
 
-- A call is recorded under the **concrete** class: `App.__init__`, `App.method`, even when the
-  method is inherited, so each class's behaviour is checked on its own states. `self` and
-  `self_after` hold the class's whole field set.
+- A call is recorded under the class of the instance it is made on: `App.__init__`,
+  `App.method`, even when the method is inherited, so each class's behaviour is checked on its own
+  states. `self` and `self_after` hold the class's whole field set.
 - `$obj` already names the instance's class (`["module.App", {...}]`): an instance argument or
   result of any class of the hierarchy encodes as it does today, and the class is part of the
   value (an `App` where the original gives a `Lambda` differs).
-- `unit.classes` gains, per class, its `base` and whether it is `abstract`, covered by the
-  recording's hash; decoding refuses an `$obj` of an abstract class.
-- A function of the unit whose parameter or result is the base takes or gives any concrete
-  class: generated cases draw instances of each concrete class, built by its constructor.
+- `unit.classes` gains each class's `base` (a class of the unit, or `null`), covered by the
+  recording's hash; `recording@2`'s decoder refuses unknown keys there, so this is the schema
+  bump.
+- A function of the unit whose parameter or result is the base takes or gives any class of the
+  hierarchy: generated cases, fuzz and gate's held-out draws build instances of every class, each
+  by its constructor.
 
 ### What bridge generates
 
-- In `port.mojo`: the union and one struct per concrete class, with stubs; the dispatch methods
-  are generated when every class's version is a method of its struct, so the agent writes
-  bodies, not dispatch.
+- In `port.mojo`: the union and one struct per class, with stubs for each class's methods (the
+  agent writes bodies, copied methods included); the dispatch methods and copies' names are
+  generated, not written.
 - In the bindings: **one Python type for the union** (the probe above), each constructor a
   function returning it, `_state` and `_from_state` dispatching on the case (the state names the
   class).
 - In the shim: one Python class per original class, with the original's names, bases and
   signatures, so `isinstance(x, Expr)` and `issubclass` hold for callers; each wraps the union
-  value and checks, when given one back from Mojo, that its case is its class (a result is
-  wrapped by the class its case names).
+  value, and a value coming back from Mojo is wrapped by the class its case names. A caller's
+  subclass of a shim class is refused when it is defined (the shim's root defines
+  `__init_subclass__` raising for any class but its own).
 
 ### Checks this part needs
 
-- A selftest row: a port whose dispatch sends one subclass to another's version of a method; diff
-  must refuse it (the recorded calls of that subclass differ).
-- A selftest row: a port that returns an instance of the wrong concrete class with the same field
-  values; the `$obj` class differs.
-- held-out draws build instances of every concrete class, so a case the recording missed is drawn.
+- Selftest rows: a port whose dispatch sends one class to another's version of a method; a port
+  that returns an instance of the wrong class with the same field values; a port that exposes
+  `__eq__` the original lacks (the union's default). diff must refuse each.
 
 ## Part 2: fields holding instances, through an arena
 
 ### What analyze accepts
 
-A field may hold an instance of a class of the unit (its own hierarchy included, so a tree), or
-`None`, or a tuple of such (`args: tuple[Expr, ...]`), when:
+A field may hold an instance of a class of the unit (its own hierarchy included, so a tree),
+`None`, or a tuple of such, when:
 
-- **The instances are immutable**: no method of any class in the graph assigns a field after
-  `__init__` or mutates a container field (part 1's rules, with no mutating methods). Sharing a
-  node is then unobservable through values, and copies the bridge makes cannot part ways: the
-  aliasing that classes.md refuses cannot happen.
-- **No cycles.** An instance cannot reach itself (record refuses a case whose graph has one, and
-  fuzz counts a drawn one as a finding). Cycles wait for an encoding of them.
+- **The instances are immutable**: no code of the unit assigns or deletes a field outside
+  `__init__`, on any instance (a method's `self.x = ...`, a module function's `node.x = ...`),
+  and no method mutates a container field. The shim's properties for these classes are read-only,
+  so a caller's `app.f = y` raises `AttributeError` instead of changing one copy (a documented
+  limit, like classes.md's read-only views).
+- **The unit does not use identity**, which the port's objects keep only partly (below): no `is` or
+  `is not` between instances (against `None` is fine), no `id()`, no module-level instance
+  constant (a sentinel compared by identity), and no dict or set keyed by instances of a class
+  without its own `__eq__` and `__hash__`.
+- **No cycles.** An instance cannot reach itself: record refuses a case whose graph has one, and a
+  fresh draw that builds one is a finding. Cycles wait for an encoding of them.
+
+This replaces three rules of classes.md for these classes: a field may hold an instance; a method
+may return an instance it was given (`whnf(e)` returning `e` is common), since immutable instances
+cannot have been changed; and cases-schema.md's "an instance is never a field of another". An
+instance as a set member or a dict key stays refused, as there.
 
 ### The Mojo shape
 
-Instances live in an arena, `List[Expr]` inside a struct the port owns, and a field holding an
-instance holds its index (`Int`), so `App` is `struct App: var f: Int; var a: Int`. This is what
-the fastest kernels do (hash-consing with indices, no pointers). Each Python object the shim hands
-out holds a reference-counted pointer to its arena and an index into it; building an `App` from
-two Python objects in different arenas copies the smaller graph into the larger arena (immutable
-nodes make the copy invisible to values).
+Instances live in **one arena per extension module**, a `List[Expr]` the bindings own, and a field
+holding an instance holds its index (`Int`), so `App` is `struct App: var f: Int; var a: Int`.
+This is what the fastest kernels do (indices, no pointers). A node is never copied into another
+arena, so each node has one index for its whole life, and sharing is exactly what the code built:
+`App(n, App(n, m))` holds `n` once.
+
+The shim keeps **one wrapper per node** (a `WeakValueDictionary` from index to Python object), so
+reading the same field twice gives the same object: `app.f is app.f`, `app.f == app.f` and
+`{app.f: 1}[app.f]` behave as in the original, for classes with identity equality too. Two nodes
+built apart are two objects, as in Python (`App(n, n) == App(n, n)` is `False` without an `__eq__`),
+unless the port shares them, which the recording catches (below).
+
+**Limit**: nodes are not freed before the process ends (an arena with indices does not know which
+are still reachable). A long-running program building many short-lived graphs grows; collecting an
+arena is later work.
 
 ### Recording sharing
 
-Two fields holding one object are a different graph from two fields holding equal copies, and a
-port may legitimately share less (no hash-consing) or more (hash-consing everything). The
-original's sharing is what is recorded and compared, as the issue asks: a port that copies a node
-the original shares, or shares nodes the original keeps apart, differs. (Performance depends on
-it: an unshared DAG can be exponentially larger.)
+Two fields holding one object are a different graph from two fields holding equal copies, and the
+original's sharing is what is recorded and compared: a port that copies a node the original
+shares, or shares nodes the original keeps apart (hash-consing), differs. Performance depends on
+it too: an unshared DAG can be exponentially larger.
 
-- **Encoding.** An instance reachable through instance fields is encoded as a **graph**: within one
-  value (an argument, a result, a `self`), each object gets a number the first time a fixed walk
-  meets it (fields in order, depth first), and later meetings are `{"$ref": n}`. Equal graphs with
-  equal sharing then encode to equal bytes, keeping the schema's rule that each value has exactly
-  one encoding. Across the values of one case (an argument and the result sharing a node), the
-  numbering is per case, so a result that returns a node of an argument shows it.
-- **Comparing**: by encoding, so sharing is compared exactly. A known difference
-  `sharing` (V5, a flag, on the verdict's first line) may loosen it to comparing values only, for
-  a port that hash-conses and the user accepts.
-- The port's `_state` reports its arena indices, so the bindings can number the port's graph the
-  same way.
+- **Numbering is per case.** A fixed walk visits the case's values in this order: `self`, `args`
+  (in order), `kwargs` (by key, as encoded), then `ok` or `err`, `args_after`, `kwargs_after`,
+  `self_after`; inside each value, containers in order and an instance's fields in field order,
+  depth first. The first time the walk meets an instance it is encoded as `$obj` with a number
+  (`{"$obj": [cls, fields], "$n": k}`, `k` counting from 0 in walk order); each later meeting is
+  `{"$ref": k}`. Equal graphs with equal sharing then encode to equal bytes, keeping the schema's
+  rule that each value has exactly one encoding.
+- **Only instances are numbered.** Lists, dicts and other values are copied values, as in
+  classes.md (a field's container is never shared: the no-repeated-row rule stays).
+- **Markers.** A method whose result is `self` is `{"$self": true}`, as today; a result that is a
+  node inside `self` (or inside an argument) is a `$ref` to its number. A case's values are then not
+  self-contained: a case is decoded and compared whole.
+- **Comparing** is by encoding, so sharing is compared exactly; there is no known difference that
+  loosens it. A port whose results the original's identity rules cannot tell apart from a shared
+  one (a unit with its own structural `__eq__` and `__hash__`, no identity use) would be a reason
+  to add one later, bounded as V5 asks.
+- The port's `_state` reports arena indices, so the bindings number the port's graph by the same
+  walk.
 
 ### Checks this part needs
 
 - Selftest rows: a port that copies a node the original shares, and one that shares nodes the
   original keeps apart; diff must refuse both.
-- A port with a mutating method on a graph class is refused by analyze, with the reason.
+- Draws (generated cases, fuzz, gate's held-out checks) build DAGs with repeated nodes and equal
+  but distinct subtrees, each built through the constructors, so a port that breaks or adds
+  sharing only on fresh inputs is caught.
+- analyze refuses a graph class with a field assigned outside `__init__`, and a unit using
+  identity, each with the reason.
 
 ## Part 3: traits for the static part
 
@@ -180,13 +226,12 @@ cheaper (no dispatch); bridge writes the trait.
 
 ## Limits said up front
 
-- Identity across the bridge: `a.fn is f` is `True` in the original and `False` through the shim
-  (each read wraps anew), as `x is y` already is for values; callers comparing nodes with `is`
-  are not supported.
-- Callers subclassing a shim class get a Python subclass the port knows nothing about; the shim
-  refuses to wrap an instance of one (`__init_subclass__` raising), so it fails loudly.
-- `__eq__` and `__hash__` on graph classes follow classes.md (the original's, never Mojo's
-  defaults).
+- Identity across separate calls: the wrapper table keeps `is` true for one node while a caller
+  holds it; part 2's rules keep the unit from depending on identity, and a caller's `is` between
+  objects the port and the original built differently is not checked.
+- Callers subclassing a shim class are refused when they define the subclass.
+- `__eq__` and `__hash__` follow classes.md: the original's, never Mojo's defaults.
+- Arena nodes live until the process ends (part 2).
 
 ## Order of work
 
@@ -194,14 +239,17 @@ Each step is its own pull request, gated by the checks above.
 
 1. This page and S7.
 2. Matrix entries and probes: `union` with methods and traits, bound to Python as one type, in a
-   `List`, the `Writable` trap, a recursive arena (`List[Expr]` with index fields).
-3. Part 1: analyze (closed single-inheritance hierarchies), record (concrete-class calls, `base`
-   and `abstract` in `unit.classes`, the subclass check), bridge (union, structs, dispatch, one
-   bound type, the shim classes), diff, fuzz and gate, the two selftest rows.
+   `List`, the `Writable` and default-equality traps, `var` and `ref` case patterns, payload-less
+   cases, an arena (`List[Expr]` with index fields) behind a bound type.
+3. Part 1: analyze (closed single-inheritance hierarchies), record (calls per class, `base` in
+   `unit.classes`, `recording@3`, the subclass check), bridge (union, structs, copied methods,
+   dispatch, one bound type, the shim classes), diff, fuzz and gate, the selftest rows.
 4. Part 1 demo: a small real hierarchy (shapes or an expression evaluator) under `demo/`.
-5. Part 2: the graph encoding (`$ref`, `recording@3`), analyze's immutability rule, the arena in
-   bridge, the sharing selftest rows.
+5. Part 2: the graph encoding (`$n` and `$ref`, `recording@4`), analyze's immutability and
+   identity rules, the arena and wrapper table in bridge, the sharing draws and selftest rows.
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
-   CPython, the issue's first step toward its motivating target. Its other blockers (Python 2 and
-   RPython, global caches and a mutable environment, big-int literals) stay out of scope.
+   CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2
+   syntax); a leaf that does not run on CPython 3 as is gets a faithful CPython 3 transcription,
+   said in the demo. Its other blockers (`rpython.rlib`, global caches and a mutable environment,
+   big-int literals) stay out of scope.
