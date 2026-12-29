@@ -160,7 +160,8 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
     for deco in cls.decorator_list:
         plan.block(deco, "class decorator", f"@{ast.unparse(deco)}: not in this version (docs/classes.md)")
     for kw in cls.keywords:
-        plan.block(cls, "metaclass", f"class keyword {kw.arg}=: a struct has no metaclass")
+        if not (group and hierarchies.is_abcmeta(kw)):  # an abstract root (docs/hierarchies.md)
+            plan.block(cls, "metaclass", f"class keyword {kw.arg}=: a struct has no metaclass")
 
     methods: dict[str, ast.FunctionDef] = {}
     for stmt in cls.body:

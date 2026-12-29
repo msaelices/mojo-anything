@@ -1517,3 +1517,32 @@ def test_two_hierarchies_whose_roots_clash_when_renamed_get_the_same_names_from_
     bridge.new(str(unit), tmp_path / "port")  # refresh, inside, checks the unions it just wrote
     text = (tmp_path / "port" / "port.mojo").read_text()
     assert "union Foo(Copyable, Movable, Writable):\n    case Foo(Foo__)" in text and "union Foo_(Copyable, Movable, Writable):\n    case Foo_(Foo___)" in text
+
+
+ABSTRACT = FIXTURES / "analyze" / "abstract_shapes.py"
+
+
+def test_an_abstract_root_is_ported_its_struct_refusing_as_python_does(tmp_path):
+    """docs/hierarchies.md: a root deriving from ABC, with an @abstractmethod. Python refuses to
+    build the abstract class, so bridge writes its struct's bodies as that refusal and leaves the
+    abstract method out; the concrete classes are ported as any class of a hierarchy."""
+    from mojo_anything import cases, diff, gate, record
+
+    unit = tmp_path / "abstract_shapes.py"
+    shutil.copy(ABSTRACT, unit)
+    out = tmp_path / "port"
+    bridge.new(str(unit), out)
+    spec = json.loads((out / "bridge.json").read_text())["classes"]
+    assert sorted(spec["Shape"]["methods"]) == ["describe"] and sorted(spec["Square"]["methods"]) == ["area", "describe"]
+    assert spec["Shape"]["abstract"] == "Can't instantiate abstract class Shape without an implementation for abstract method 'area'"
+    stubs = (out / "port.mojo").read_text()
+    shape = stubs[stubs.index("struct Shape_("): stubs.index("struct Rect(")]
+    assert "not ported yet" not in shape and shape.count('raise Error("TypeError: Can\'t instantiate abstract class Shape') == 2, shape
+    shutil.copy(FIXTURES / "hierarchies" / "abstract_shapes_port.mojo", out / "port.mojo")
+    bridge.build(out)
+    record.record(str(unit), tmp_path / "rec", compare_messages=True)
+    shape_inits = [c for c in cases.read_recording(tmp_path / "rec").cases if c.fn == "Shape.__init__"]
+    assert shape_inits and all(c.err is not None and c.err["type"] == "TypeError" for c in shape_inits), shape_inits
+    result = diff.diff(tmp_path / "rec", out, str(unit))
+    assert result.passed, result.text()
+    assert gate.stub_lines(out, gate.faithful_not_implemented(out, str(unit))) == []

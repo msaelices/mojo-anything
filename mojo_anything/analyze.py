@@ -31,7 +31,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
-from mojo_anything import capabilities, sources
+from mojo_anything import capabilities, hierarchies, sources
 from mojo_anything.cases import RecordingError, decode_value
 
 PORTABLE, PYTHON, BLOCKED = "portable", "portable with calls into Python", "not portable today"
@@ -874,8 +874,10 @@ def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[s
             # The class itself, and the rest of its hierarchy, are judged above: not again as
             # classes a method uses.
             judged = plan.hierarchy or [name]
+            abstract = hierarchies.abstract_methods(name, source.classes) if plan.hierarchy else set()
             for stmt in cls.body:
-                if isinstance(stmt, ast.FunctionDef):
+                if isinstance(stmt, ast.FunctionDef) and not (stmt.name in abstract or plan.hierarchy and hierarchies.abstract_root(name, source.classes)
+                                                              and any(hierarchies.is_abstractmethod(d) for d in stmt.decorator_list)):
                     findings += [f for f in Scan(analysis, source, f"{name}.{stmt.name}", set(), [stmt]).findings
                                  if not any(f["what"] in (f"class (class {c})",) or f["what"].startswith(tuple(f"{k} (class {c}{e}" for k in ("inheritance", "hierarchy instances") for e in "(,"))
                                             or f["why"].endswith(f"(through {c})") for c in judged)]
