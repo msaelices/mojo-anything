@@ -7,7 +7,7 @@
   "python_calls": [],
   "sources": {
     "_mojo_edit_distance.mojo": "a073ea6aa01e28e874889157e08b225cb59d19e9d0ac58123f65319d901bc2f6",
-    "_mojo_edit_distance_rt.py": "02fdca14632f1fcb57ebea3f8258fba25b437798af325f04c6c40ef532450eb8",
+    "_mojo_edit_distance_rt.py": "571ca25d2479069d8944ea19c6706c80184daf1cb7ed29e460e7f60e3e322fe5",
     "bridge.json": "ea64cd67e20ca3b2f8862d559005b6708e40612578c981f29b6e2853c9ddafc1",
     "edit_distance_port.py": "d7c6c7cdddac902e5921e436d9be470b9c3d97e4d78f0c57f37afb306e3c619e",
     "port.mojo": "4434a90e899643e28e370fd11f8ce12b261ccc8bfc27225c6eca6cd8f7f8f3e0",

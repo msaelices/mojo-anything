@@ -1,8 +1,8 @@
 # Porting class hierarchies and fields holding instances (design, #85)
 
-**Status: being built.** analyze judges part 1's hierarchies and record records them
-(`recording@3`; step 3, docs/analyze.md and docs/record.md); analyze keeps a blocker on each until
-bridge ports them. The order of work at the end says what comes next. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
+**Status: being built.** analyze judges part 1's hierarchies, record records them
+(`recording@3`) and bridge writes their port (step 3, docs/analyze.md, docs/record.md and
+docs/bridge.md); analyze keeps a blocker on each until diff, fuzz and gate check that port. The order of work at the end says what comes next. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
 S7): **closed hierarchies as tagged unions, instances in an arena with indices, in the Mojo
 spelling that is stable when it is built** (`union` and `match` on Mojo 1.3). classes.md's rules
 hold for each class, except the ones part 2 replaces, listed there.
@@ -121,19 +121,30 @@ classes.md's recording applies per class, and the schema becomes `recording@3`:
 
 ### What bridge generates
 
-- In `port.mojo`: the union and one struct per class (with part 2, each method and function of a
-  graph class also takes the arena: see there), with stubs for each class's methods (the
-  agent writes bodies, copied methods included); the dispatch methods and copies' names are
-  generated, not written.
+- In `port.mojo`: one struct per class (the root's named with a `_` added, the union taking the
+  root's name), each with a stub for every method the class has, inherited ones included, and for
+  each copy `super()` calls (`describe__Expr`); then the union, one case per class, root first and
+  each class before the classes below it (by name among siblings: bridge.json sorts its keys).
+  The agent writes the bodies (with part 2, each method and function of a graph class also takes
+  the arena: see there). `refresh` checks the union's cases are exactly these, in this order; the
+  agent may add methods to it, for calls between instances inside Mojo.
 - In the bindings: **one Python type for the union** (the probe above;
   `tests/test_union_binding.py`), named with its module (`"_mojo_x.Expr"`: a bare name makes Python
-  warn that the type has no `__module__`, an error under `-W error`), each constructor a function
-  returning it, `_state` and `_from_state` dispatching on the case (the state names the class).
+  warn that the type has no `__module__`, an error under `-W error`). The dispatch is generated
+  here, not written: a constructor and a from-state builder per class (static methods building
+  that class's case), and for each method of each class that defines it a wrapper that matches
+  on the case and calls the struct's copy of the instance's class; one for a class that overrides
+  it raises `TypeError`, as does a getter for a field the instance's class does not have
+  (`AttributeError`). `_state` and the case's name match on the case too.
 - In the shim: one Python class per original class, with the original's names, bases and
-  signatures, so `isinstance(x, Expr)` and `issubclass` hold for callers; each wraps the union
-  value, and a value coming back from Mojo is wrapped by the class its case names. A caller's
+  signatures, so `isinstance(x, Expr)` and `issubclass` hold for callers. Each class defines its
+  constructor (built as its own case), the methods it defines itself (it inherits the others from
+  its base's class, and the bindings run each class's copy), its own constants and a property per
+  field; a value coming back from Mojo is wrapped by the class its case names. A caller's
   subclass of a shim class is refused when it is defined (the shim's root defines
-  `__init_subclass__` raising for any class but its own).
+  `__init_subclass__` raising once the shim's own classes are defined).
+- Limit: a base's method called through the class on a subclass's instance that overrides it
+  (`Expr.describe(add)`, rather than `add.describe()`) raises `TypeError` in the port.
 
 ### Checks this part needs
 

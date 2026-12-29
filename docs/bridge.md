@@ -361,6 +361,16 @@ special methods the original defines (`__hash__ = None` after an `__eq__` withou
 and exposes each field as a property whose getter returns a read-only view (of a list, a list
 that refuses changes, its rows too) and whose setter rebuilds the instance from its state.
 
+**Class hierarchies** ([hierarchies.md](hierarchies.md), #85). A class with a base, or a
+subclass, of the unit is bridged with its whole hierarchy (naming one class names all of it; one
+class left out leaves it out, with why): a struct per class, with a stub for each method it
+inherits too and for each copy `super()` calls, and a `union` of them that takes the root's name
+(the root's struct gets a `_`). `refresh` checks the union's cases, as bridge writes them. The
+bindings bind the union as one Python type and generate the dispatch: each call runs the struct
+of the instance's class. The shim keeps each class with its base, so `isinstance` holds, and
+refuses a caller's subclass. Until diff, fuzz and gate check such a port, analyze keeps a
+blocker on each of its classes, and `bridge new` passes over that one.
+
 ## C units (#18)
 
 ```sh

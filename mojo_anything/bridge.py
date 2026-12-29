@@ -165,8 +165,23 @@ def port_template(module: str, functions: dict, classes: dict | None = None) -> 
     body = "".join("\n\n" + stub(name, fn) for name, fn in functions.items())
     if classes:
         body += "\n\n" + bridge_classes.MARKER_STRUCT
-        body += "".join("\n\n" + bridge_classes.struct_stub(name, info, stub) for name, info in classes.items())
+        lay = class_layout(functions, classes)
+        names = bridge_classes.ordered(classes)
+        for i, name in enumerate(names):
+            info = classes[name]
+            body += "\n\n" + bridge_classes.struct_stub(name, info, stub, lay[name]["struct"] if name in lay else None)
+            root = lay.get(name, {}).get("root")
+            if root is not None and not any(lay.get(n, {}).get("root") == root for n in names[i + 1:]):  # its hierarchy's last class
+                cases = [(e["case"], e["struct"]) for e in lay.values() if e["root"] == root]
+                body += "\n\n" + bridge_classes.union_stub(cases, lay[name]["union"], root)
     return head + body
+
+
+def class_layout(functions: dict, classes: dict) -> dict[str, dict]:
+    """The Mojo names of each class of a hierarchy (bridge_classes.layout)."""
+    from mojo_anything import bridge_classes
+
+    return bridge_classes.layout(classes, {bridge_classes.MARKER, *(mojo_name(n) for n in [*functions, *classes])})
 
 
 def describe_unit(target: str, functions: list[str] | None, load_timeout: float) -> dict:
@@ -192,7 +207,8 @@ def judge(target: str, functions: list[str] | None, answer: dict, load_timeout: 
 
     try:
         matrix, _ = analyze.load_matrix()
-        report = analyze.analyze_unit(target, functions, matrix=matrix, described=answer, load_timeout=load_timeout)
+        # bridging: a class hierarchy's stubs are written while gate cannot check them yet (#85).
+        report = analyze.analyze_unit(target, functions, matrix=matrix, described=answer, load_timeout=load_timeout, bridging=True)
     except analyze.AnalyzeFailed as e:
         raise BridgeFailed(f"analyze could not judge {target}: {e}") from None
     if report["verdict"] == analyze.BLOCKED:
@@ -217,8 +233,11 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
     out = Path(out)
     with unit_lock(out):
         answer = describe_unit(target, functions, load_timeout)
-        if functions:  # only the classes asked for
-            answer["classes"] = {n: c for n, c in answer.get("classes", {}).items() if n in functions}
+        if functions:  # only the classes asked for, each with its hierarchy (docs/hierarchies.md)
+            classes = answer.get("classes", {})
+            lay = class_layout({}, classes)
+            roots = {lay[n]["root"] for n in functions if n in lay}
+            answer["classes"] = {n: c for n, c in classes.items() if n in functions or n in lay and lay[n]["root"] in roots}
         lost = {fn: why for fn, why in {**answer["skipped"], **answer.get("skipped_classes", {})}.items() if functions and fn in functions}
         if lost:
             raise BridgeFailed("cannot bridge the functions asked for: " + "; ".join(f"{fn} {why}" for fn, why in lost.items()))
@@ -348,6 +367,26 @@ def _check_spec(spec: dict) -> None:
 
         names = [cname, *(f for f, _ in info["fields"]), *info["methods"], *info["returns_self"], *info.get("constants", {})]
         params = [p for fn in [info["init"], *info["methods"].values()] for p in fn["params"]]
+        if "base" in info:  # a class of a hierarchy (docs/hierarchies.md)
+            classes = spec["classes"]
+            up, seen_up = info["base"], {cname}
+            while up is not None:
+                if type(up) is not str or up not in classes or up in seen_up or "base" not in classes[up]:
+                    raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r}: its base must be another class of the hierarchy, with no cycle")
+                seen_up.add(up)
+                up = classes[up]["base"]
+            defined_in = info.get("defined_in")
+            if type(defined_in) is not dict or set(defined_in) != set(info["methods"]) or not all(type(o) is str and o in seen_up for o in defined_in.values()) \
+                    or not all(type(classes[o].get("defined_in")) is dict and classes[o]["defined_in"].get(m) == o for m, o in defined_in.items()):
+                raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r}: `defined_in` must name, for each method, the class or a base that defines it")
+            copies = info.get("copies", {})
+            if type(copies) is not dict:
+                raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r}: `copies` must be an object")
+            for copy_name, fn in copies.items():
+                if type(copy_name) is not str or not copy_name.isidentifier() or keyword.iskeyword(copy_name) or type(fn) is not dict \
+                        or type(fn.get("params")) is not list or fn.get("owner") not in seen_up:
+                    raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r}: a copy for `super()` has a name or a class that cannot be used")
+                params += fn["params"]
         if cname == "self" or not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) and n not in RESERVED and not shim_owned(n) for n in names) \
                 or not all(type(p["name"]) is str and p["name"].isidentifier() and not keyword.iskeyword(p["name"])
                            and p["name"] not in RESERVED and not shim_owned(p["name"]) for p in params):
@@ -619,14 +658,20 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
     if spec.get("classes"):
         code = _code_only(raw)
         structs = bridge_classes.parse_structs(code, lambda text: parse_port(text))
-        names = {mojo_name(n) for n in spec["classes"]}  # the structs' names, as types write them
+        lay = class_layout(spec["functions"], spec["classes"])
+        # The types an instance takes, as types write them: a struct's name, a hierarchy's union's.
+        names = {mojo_name(n) for n in spec["classes"] if n not in lay or lay[n]["root"] == n}
         problems = []
         if not bridge_classes.marker_ok(code):
             problems.append(f"the `{bridge_classes.MARKER}` struct must be exactly, once:\n" + bridge_classes.MARKER_STRUCT)
-        for name, info in spec["classes"].items():
-            struct = structs.get(mojo_name(name))
+        problems += bridge_classes.check_unions(lay, code)
+        for ci, (name, info) in enumerate(spec["classes"].items()):
+            struct_name = lay[name]["struct"] if name in lay else mojo_name(name)
+            struct = structs.get(struct_name)
             raw_body = code[struct["span"][0]:struct["span"][1]] if struct else None  # comments and strings blanked
-            classes_typed[name], more, warn = bridge_classes.check_class(name, info, struct, raw_body, _check_method, names)
+            classes_typed[name], more, warn = bridge_classes.check_class(name, info, struct, raw_body, _check_method, names, struct_name)
+            if name in lay and classes_typed[name]:
+                classes_typed[name]["hierarchy"] = {**lay[name], "index": ci, "base": info["base"], "defined_in": info["defined_in"]}
             problems += more
             warnings += warn
         if problems:

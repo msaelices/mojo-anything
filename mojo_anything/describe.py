@@ -189,6 +189,77 @@ def describe_class(cls, module, classes: dict[type, str]) -> dict:
     return out
 
 
+def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.ClassDef) -> dict:
+    """A class of a hierarchy (docs/hierarchies.md), as `describe_class` describes a class on its
+    own, with what it inherits: every method it has (`defined_in` names the class each comes
+    from), the copies `super()` calls need (`copies`, each with the class that defines it), its
+    fields as its flattened `__init__` assigns them, and its `base`."""
+    unbound = object.__new__(cls)
+    chain = [c for c in reversed(cls.__mro__[:-1])]  # the root first
+    init_owner = next((c for c in reversed(chain) if "__init__" in vars(c)), None)
+    out = {"init": describe(unbound.__init__, module, classes, method=True) if init_owner is not None else
+           {"params": [], "returns": "NoneType", "mutates": [], "doc": "", "signature": f"{cls.__name__}()"},
+           "methods": {}, "fields": {}, "returns_self": [], "doc": (cls.__doc__ or "").strip().splitlines()[:1] if "__doc__" in vars(cls) else [],
+           "constants": {}, "defined_in": {}, "copies": {}}
+    out["doc"] = out["doc"][0] if out["doc"] else ""
+    if init_owner is not None:
+        out["init"]["doc"] = ((vars(init_owner)["__init__"].__doc__ or "").strip().splitlines() or [""])[0]
+    base = [b for b in cls.__bases__ if b is not object]
+    out["base"] = base[0].__name__ if base else None
+    for name, value in vars(cls).items():  # its own constants: the shim's class inherits the rest
+        if not name.startswith("__") and not inspect.isroutine(value) and not isinstance(value, (staticmethod, classmethod, property)):
+            literal = _literal(value)
+            if literal is not None:
+                out["constants"][name] = literal
+    for owner in chain:
+        for name, member in vars(owner).items():
+            if inspect.isfunction(member) and name != "__init__" and (not name.startswith("_") or (name.startswith("__") and name.endswith("__"))):
+                out["defined_in"][name] = owner.__name__
+    for name, owner_name in out["defined_in"].items():
+        member = vars(next(c for c in chain if c.__name__ == owner_name))[name]
+        out["methods"][name] = _method_info(out, name, member, getattr(unbound, name), cls, module, classes)
+    for copy_name, (owner_name, name) in sorted(flat.copies.items()):
+        owner = next(c for c in chain if c.__name__ == owner_name)
+        member = vars(owner)[name]
+        info = describe(member.__get__(unbound, cls), module, classes, method=True)
+        info["owner"], info["method"] = owner_name, name
+        out["copies"][copy_name] = info
+    init = next((stmt for stmt in flat.body if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init__"), None)
+    if init is not None:
+        hints = {}
+        for c in chain:  # each `__init__`'s hints, a subclass's over its base's
+            if "__init__" in vars(c):
+                try:
+                    hints.update(typing.get_type_hints(vars(c)["__init__"]))
+                except Exception:  # noqa: BLE001
+                    pass
+        selfname = init.args.args[0].arg if init.args.args else "self"
+        for stmt in init.body:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and getattr(stmt, "value", None) is not None:
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                for t in targets:
+                    if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == selfname and t.attr not in out["fields"]:
+                        out["fields"][t.attr] = _field_type(stmt, hints)
+    out["fields"] = [[name, t] for name, t in out["fields"].items()]
+    return out
+
+
+def _method_info(out: dict, name: str, member, bound, cls, module, classes: dict[type, str]) -> dict:
+    """A method's description, as `describe_class` gives it (an untyped `other` of a binary special
+    method takes an instance; a special method's result the type Python requires; `Self` for one
+    that returns the instance itself)."""
+    info = describe(bound, module, classes, method=True)
+    params = info["params"]
+    if name in BINARY_SPECIAL and params and params[0]["name"] == "other" and params[0]["mojo"] == "PythonObject":
+        params[0]["mojo"] = classes[cls]
+    if info["returns"] == "PythonObject" and name in SPECIAL_RESULTS:
+        info["returns"] = SPECIAL_RESULTS[name]
+    if _returns_self(member):
+        out["returns_self"].append(name)
+        info["returns"] = "Self"
+    return info
+
+
 def _mangle(name: str, cls: str) -> str:
     return f"_{cls.lstrip('_')}{name}" if name.startswith("__") and not name.endswith("__") and cls.strip("_") else name
 

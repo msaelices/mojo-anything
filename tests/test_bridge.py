@@ -1312,16 +1312,17 @@ def test_the_from_state_initializer_and_its_marker_cannot_be_changed(tmp_path, t
 
 
 def test_a_ported_class_that_gains_a_subclass_is_said_to_be_left_out(tmp_path):
-    """Review of #151: a hierarchy's root is not bridged; a port of it says why, not "run new again"."""
+    """Review of #151: a class bridge now leaves out says why, not "run new again"."""
     unit = tmp_path / "stack.py"
     shutil.copy(STACK, unit)
     out = tmp_path / "port"
     bridge.new(str(unit), out, functions=["Stack"])
     shutil.copy(FIXTURES / "classes" / "stack_port.mojo", out / "port.mojo")
     bridge.build(out)
-    unit.write_text(unit.read_text() + "\n\nclass Sub(Stack):\n    pass\n")
+    # A subclass bridge cannot port leaves Stack's hierarchy out (a portable one would be bridged).
+    unit.write_text(unit.read_text() + "\n\nclass Sub(Stack):\n    def f(self, *sides):\n        pass\n")
     why = bridge.check(out, target=str(unit))
-    assert why is not None and "bridge now leaves out" in why and "is subclassed by" in why, why
+    assert why is not None and "bridge now leaves out" in why and "refused with its hierarchy: Sub" in why, why
 
 
 def test_the_shim_class_keeps_the_originals_name_constants_and_copies_by_state(tmp_path):
@@ -1404,3 +1405,116 @@ def test_the_imports_of_port_are_renamed_and_messages_name_port_mojo(tmp_path):
     bridge.build(out)
     warnings = gate.fresh_build_warnings(out)
     assert warnings and all(w.startswith("port.mojo:") for w in warnings), warnings
+
+
+HIERARCHY = FIXTURES / "analyze" / "expr_hierarchy.py"
+
+_HIERARCHY_CALLS = """\
+import copy, sys
+sys.path[:0] = sys.argv[1:]
+import expr_hierarchy_port as P
+l, a, n, e = P.Lit(1, 2), P.Add(3, 4), P.Neg(5, 6), P.Expr(9)
+print([x.describe() for x in (l, a, n, e)], [x.eval() for x in (l, a, n)])
+print(isinstance(n, P.Lit), isinstance(a, P.Lit), issubclass(P.Neg, P.Expr), type(n).__name__, P.Neg.__mro__[1].__name__)
+print(n.v, a.line, a._state(), P.Lit.kind, P.Add.kind, P.Neg.kind)
+try:
+    e.eval()
+except NotImplementedError:
+    print("raises")
+c = copy.deepcopy(n)
+print(type(c).__name__, c._state(), P.Neg._from_state({"line": 1, "v": 3}).eval())
+n.v = 10
+print(n.eval(), type(n).__name__)
+try:
+    a.v
+except AttributeError as x:
+    print(x)
+try:
+    class Mine(P.Lit):
+        pass
+except TypeError as x:
+    print("sealed")
+print(P.Lit(1, 2).same(P.Neg(1, 3)), P.Add(1, 2).same(P.Lit(3, 0)), P.Neg(1, 2).same(P.Expr(2)), type(P.Neg(1, 2).same(n)).__name__)
+"""
+
+
+def test_a_class_hierarchy_is_bridged_as_one_union_and_each_class_keeps_its_behaviour(tmp_path):
+    """docs/hierarchies.md: one struct per class, the union of them bound as one Python type, a shim
+    class per original class with its base; each call runs the struct of the instance's class."""
+    unit = tmp_path / "expr_hierarchy.py"
+    shutil.copy(HIERARCHY, unit)
+    out = tmp_path / "port"
+    result = bridge.new(str(unit), out)
+    assert result["classes"] == ["Add", "Expr", "Lit", "Neg"], result
+    stubs = (out / "port.mojo").read_text()
+    assert "union Expr(Copyable, Movable, Writable):\n    case Expr(Expr_)\n    case Add(Add)\n    case Lit(Lit)\n    case Neg(Neg)\n" in stubs, stubs
+    assert "def describe__Expr(mut self) raises -> String:" in stubs and "def eval__Lit(mut self) raises -> Int:" in stubs
+    shutil.copy(FIXTURES / "hierarchies" / "expr_hierarchy_port.mojo", out / "port.mojo")
+    bridge.build(out)
+    run = subprocess.run([sys.executable, "-W", "error", "-c", _HIERARCHY_CALLS, str(out)], capture_output=True, text=True, timeout=120)
+    assert run.stdout.splitlines() == [
+        "['lit1', 'add expr7', 'lit5', 'expr9'] [2, 7, -6]",
+        "True False True Neg Lit",
+        "6 7 {'a': 3, 'line': 7, 'b': 4} lit expr lit",
+        "raises",
+        "Neg {'line': 5, 'v': 6} -3",
+        "-10 Neg",
+        "'Add' object has no attribute 'v'",
+        "sealed",
+        "True True False bool",
+    ], run.stdout + run.stderr
+    assert bridge.check(out, target=str(unit)) is None
+    from mojo_anything import gate
+
+    assert gate.hierarchy_classes(out) == ["Add", "Expr", "Lit", "Neg"]  # gate fails such a port, for now
+    assert gate.loose_fields(out) == []
+    (out / "port.mojo").write_text((out / "port.mojo").read_text().replace("    var line: Int\n\n    def __init__(out self, line: Int)",
+                                                                           "    var line: PythonObject\n\n    def __init__(out self, line: Int)", 1))
+    assert gate.loose_fields(out) == ["Expr.line"]  # the root's struct, renamed, is read too
+
+
+def test_a_union_whose_cases_are_changed_is_refused(tmp_path):
+    out = tmp_path / "port"
+    bridge.new(str(HIERARCHY), out, functions=["Lit"])  # one class names its hierarchy
+    assert sorted(json.loads((out / "bridge.json").read_text())["classes"]) == ["Add", "Expr", "Lit", "Neg"]
+    _edit(out / "port.mojo", "    case Lit(Lit)\n    case Neg(Neg)\n", "    case Neg(Neg)\n    case Lit(Lit)\n")
+    with pytest.raises(BridgeFailed, match="must define `union Expr` once, with exactly these cases"):
+        bridge.refresh(out)
+
+
+def test_a_hierarchy_is_left_out_whole_when_one_class_cannot_be_bridged(tmp_path):
+    unit = tmp_path / "shapes.py"
+    unit.write_text("class Shape:\n    def __init__(self, n: int):\n        self.n = n\n\n\n"
+                    "class Square(Shape):\n    def area(self, *sides) -> int:\n        return self.n\n\n\n"
+                    "class Box:\n    def __init__(self, n: int):\n        self.n = n\n")
+    result = bridge.new(str(unit), tmp_path / "port")
+    assert result["classes"] == ["Box"], result
+    assert "refused with its hierarchy: Square" in result["skipped"]["Shape"], result["skipped"]
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda c: c["Lit"].update(base="Neg"),  # a cycle
+    lambda c: c["Lit"].update(base="Nope"),
+    lambda c: c["Neg"]["defined_in"].update(eval="Add"),  # not a class it derives from
+    lambda c: c["Add"]["copies"]["describe__Expr"].update(owner="Lit"),
+    lambda c: c["Add"]["copies"].update(x="not an object"),
+    lambda c: (c["Lit"]["methods"].update(extra=c["Lit"]["methods"]["eval"]), c["Lit"]["defined_in"].update(extra="Expr")),  # Expr has no `extra`
+])
+def test_a_tampered_hierarchy_in_bridge_json_is_refused(tmp_path, tamper):
+    out = tmp_path / "port"
+    bridge.new(str(HIERARCHY), out)
+    spec = json.loads((out / "bridge.json").read_text())
+    tamper(spec["classes"])
+    (out / "bridge.json").write_text(json.dumps(spec))
+    with pytest.raises(BridgeFailed, match="bridge.json: class"):
+        bridge.refresh(out)
+
+
+def test_two_hierarchies_whose_roots_clash_when_renamed_get_the_same_names_from_new_and_refresh(tmp_path):
+    """Review of #153: the root structs' names do not hang on the order the classes come in."""
+    unit = tmp_path / "two.py"
+    unit.write_text("class Foo_:\n    def __init__(self, n: int):\n        self.n = n\n\n\nclass SubB(Foo_):\n    pass\n\n\n"
+                    "class Foo:\n    def __init__(self, n: int):\n        self.n = n\n\n\nclass SubA(Foo):\n    pass\n")
+    bridge.new(str(unit), tmp_path / "port")  # refresh, inside, checks the unions it just wrote
+    text = (tmp_path / "port" / "port.mojo").read_text()
+    assert "union Foo(Copyable, Movable, Writable):\n    case Foo(Foo__)" in text and "union Foo_(Copyable, Movable, Writable):\n    case Foo_(Foo___)" in text

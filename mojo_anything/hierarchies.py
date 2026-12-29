@@ -365,7 +365,7 @@ def flatten(name: str, classes: dict[str, ast.ClassDef]) -> tuple[ast.ClassDef, 
                         type_params=[])
     flat.lineno, flat.col_offset = line, classes[name].col_offset
     flat.keywords = list(classes[name].keywords)
-    flat.copies = set(wanted)
+    flat.copies = dict(wanted)  # copy name -> (the class that defines it, the method)
     return flat, blocks
 
 

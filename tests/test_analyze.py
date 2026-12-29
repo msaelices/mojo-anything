@@ -272,8 +272,9 @@ def test_cli_exit_code_and_json(capsys):
 
 
 def test_bridge_refuses_what_analyze_judges_not_portable(tmp_path):
-    with pytest.raises(bridge.BridgeFailed, match="not portable today(.|\n)*shapes.py:9"):
-        bridge.new(str(FIXTURES / "shapes.py"), tmp_path / "port")
+    # (shapes.py's hierarchy is bridged now, its stubs written before gate checks it: #85.)
+    with pytest.raises(bridge.BridgeFailed, match="not portable today(.|\n)*animals.py:6"):
+        bridge.new(str(FIXTURES / "star.py"), tmp_path / "port")
     result = bridge.new(str(FIXTURES / "mixed.py"), tmp_path / "mixed")
     assert result["functions"] == ["clamp"] and result["skipped"]["area_of"].startswith("analyze: shapes.py:9")
     assert result["verdict"] == analyze.PORTABLE
@@ -1175,7 +1176,7 @@ def test_a_closed_hierarchy_is_judged_whole_each_class_with_what_it_inherits():
     assert classes["Lit"]["fields"] == ["line", "v"] and classes["Add"]["fields"] == ["a", "line", "b"]
     assert classes["Neg"]["fields"] == ["line", "v"]  # no __init__ of its own: Lit's
     # Inherited methods are the class's; `super().m()` targets are not listed.
-    assert classes["Neg"]["methods"] == ["__init__", "describe", "eval"]
+    assert classes["Neg"]["methods"] == ["__init__", "describe", "eval", "same"]
     # Nothing refuses it but the tools not porting hierarchies yet.
     blocks = {(f["what"], f["why"]) for f in report["findings"] if f["kind"] == "blocks"}
     assert blocks == {("hierarchy", classes_mod.NOT_BUILT)}, blocks

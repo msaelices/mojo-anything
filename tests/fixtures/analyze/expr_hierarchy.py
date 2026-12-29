@@ -10,6 +10,9 @@ class Expr:
     def eval(self) -> int:
         raise NotImplementedError
 
+    def same(self, other: "Expr") -> bool:
+        return self.line == other.line
+
 
 class Lit(Expr):
     kind = "lit"
