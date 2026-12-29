@@ -707,11 +707,10 @@ def _verdict(findings: list[dict]) -> str:
 
 
 def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dict, described: dict | None = None,
-                 load_timeout: float = 60.0, speed: bool = False, inputs: dict[str, list] | None = None, bridging: bool = False) -> dict:
+                 load_timeout: float = 60.0, speed: bool = False, inputs: dict[str, list] | None = None) -> dict:
     """The verdict for one unit. `described` is `bridge`'s description of it (from the worker),
     when the caller already has one. With `speed`, each function to port is also run on
-    generated calls and timed, to say whether a port of it alone could be faster. `bridging`: for bridge new, which writes a
-    class hierarchy's stubs before gate can check a port of it (#85)."""
+    generated calls and timed, to say whether a port of it alone could be faster."""
     report = {"unit": target, "verdict": BLOCKED, "functions": {}, "left_out": {}, "findings": [], "ported": [], "classes": {}, "ported_classes": []}
 
     def refuse(path: Path, line: int, what: str, why: str) -> dict:
@@ -779,7 +778,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
     for name, finding in unfit.items():
         per_function[name] = [finding]
 
-    per_class, plans = _judge_classes(analysis, source, path, class_names, explicit=bool(functions or class_names), bridging=bridging)
+    per_class, plans = _judge_classes(analysis, source, path, class_names, explicit=bool(functions or class_names))
     for name, why in described.get("skipped_classes", {}).items():
         if name in per_class and not plans[name].hierarchy:  # a hierarchy's class: its plan says why
             per_class[name].insert(0, {"kind": "blocks", "what": "record", "path": path.name, "line": plans[name].line, "function": name,
@@ -826,7 +825,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
     return report
 
 
-def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[str], *, explicit: bool, bridging: bool = False) -> tuple[dict, dict]:
+def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[str], *, explicit: bool) -> tuple[dict, dict]:
     """The findings for each class to judge: the public ones, or those `--fn` names. Structure by
     `classes.plan_class`, each method's body by `Scan`, as a function's."""
     from mojo_anything.classes import plan_class
@@ -842,7 +841,7 @@ def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[s
     per_class, plans, siblings = {}, {}, {}
     for name in names:
         cls = source.classes[name]
-        plan = plans[name] = plan_class(cls, source.classes, source.tree, source.assigned, source.functions, siblings=siblings, bridging=bridging)
+        plan = plans[name] = plan_class(cls, source.classes, source.tree, source.assigned, source.functions, siblings=siblings)
         findings = [{"kind": "blocks", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.blocks]
         findings += [{"kind": "risk", "what": what, "why": why, "path": path.name, "line": line, "function": name} for line, what, why in plan.risks]
         if not [b for b in plan.blocks if b[1] != "hierarchy"]:  # its own reasons: its hierarchy's are said there

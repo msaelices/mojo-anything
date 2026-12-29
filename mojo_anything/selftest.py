@@ -208,6 +208,11 @@ PORT_ROWS = [
                         "            buf[i] = 255 - buf[i]\n"}),
     Row("self-not-changed", ("self_after",), "a method that leaves its instance as it was (Words.add returns self, unchanged)",
         port={"Words.add": "    def add(mut self, word: String) raises:\n        pass\n"}),
+    # A class hierarchy (docs/hierarchies.md): the case decides which struct runs.
+    Row("wrong-dispatch", ("value",), "runs Shape's body for a Square (Square.label as Shape.label)",
+        port={"Square.label": "    def label(mut self) raises -> String:\n        return \"shape \" + self.name\n"}),
+    Row("wrong-class-same-fields", ("value",), "returns a Shape where the original returns a Square, with the same fields",
+        port={"Square.grown": "    def grown(mut self) raises -> Shape:\n        return Shape.Shape(Shape_(self.name + \"+\"))\n"}),
     Row("always-raise", ("outcome",), "raises for every input",
         port={n: f"def {sig}:\n    raise Error(\"ValueError: always\")\n" for n, sig in SIGNATURES.items()}),
     Row("wrong-exception", ("exception-type",), "raises another exception class",

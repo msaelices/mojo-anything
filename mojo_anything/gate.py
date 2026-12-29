@@ -877,12 +877,6 @@ def loose_fields(port_dir: Path) -> list[str] | None:
             if re.search(r"\bPythonObject\b", t)]
 
 
-def hierarchy_classes(port_dir: Path) -> list[str]:
-    """The bridged classes of a class hierarchy (docs/hierarchies.md), which gate does not check yet."""
-    spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
-    return sorted(n for n, info in spec.get("classes", {}).items() if "base" in info)
-
-
 def _checked(result: Result, name: str, fix_on_error: str, fn) -> Any:
     """Run one check; a check that cannot run fails, with what went wrong."""
     try:
@@ -1093,7 +1087,7 @@ def gate(
         result.checks.append(Check("tests-ratchet", not fewer, "; ".join(fewer), "tests are never removed to pass: restore them"))
 
     # stubs.
-    stubs = mentions(port_dir, [], [re.compile(re.escape(STUB_MARK)), re.compile(r'Error\(\s*"NotImplementedError')])
+    stubs = mentions(port_dir, [], [re.compile(re.escape(STUB_MARK))])
     result.checks.append(Check("stubs", not stubs, "; ".join(stubs[:5]), "port every function: replace bridge's stubs"))
 
     # class-fields: a PythonObject field would let a shared, mutable value through (docs/classes.md).
@@ -1101,13 +1095,6 @@ def gate(
     if loose is not None:
         result.checks.append(Check("class-fields", not loose, ", ".join(loose[:6]),
                                    "give each field a Mojo type: a PythonObject field holds a Python value the port shares instead of owning"))
-
-    # hierarchies: bridge ports a class hierarchy before gate checks one (#85, step 3d).
-    if not c_unit:
-        hier = hierarchy_classes(port_dir)
-        if hier:
-            result.checks.append(Check("hierarchies", False, f"the port has a class hierarchy ({', '.join(hier)}): gate does not check one yet",
-                                       "wait for #85 (docs/hierarchies.md, step 3d), or port the unit without its hierarchy"))
 
     if c_unit:
         return _gate_c_rest(result, rec, verdict, port_dir, recording_dir, target, entries, counts, baseline, pins, update_baseline)

@@ -268,8 +268,9 @@ class ShimClasses:
 
     def __init__(self, shim):
         self.refused = _refused(shim)
+        # A shim class: its own slot, or its root's for a class of a hierarchy (docs/hierarchies.md).
         self.by_name = {name: cls for name, cls in vars(shim).items()
-                        if isinstance(cls, type) and "_mojo_anything_obj" in getattr(cls, "__slots__", ())}
+                        if isinstance(cls, type) and any("_mojo_anything_obj" in vars(c).get("__slots__", ()) for c in cls.__mro__)}
         self.by_qualname = {f"{cls.__module__}.{cls.__qualname__}": cls for cls in self.by_name.values()}
 
     def to_value(self, value, me=None, top=True):

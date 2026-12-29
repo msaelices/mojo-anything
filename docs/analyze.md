@@ -96,9 +96,9 @@ The rule is shared with `bridge` (DECISIONS.md F3):
      class, not modelled yet), an `isinstance` mixing the hierarchy's classes with others or naming
      them through a value or a parameter. A base's parameter takes the call's argument only when
      that changes nothing (a name, a constant, or a pure expression used once); any other is the
-     value the base receives, judged by the base parameter's hint as the base on its own is. Until
-     diff, fuzz and gate check a port of one, every class of a hierarchy keeps a `hierarchy`
-     blocker saying so; `bridge new` passes over that one blocker, to write the stubs.
+     value the base receives, judged by the base parameter's hint as the base on its own is. A
+     function of the unit that builds or reads a hierarchy's instances stays unported, as one
+     using any class does (`inheritance`).
    - **Fields**: assigned by `__init__` on every path; none added or deleted elsewhere, by the
      class or by code of the unit holding an instance; `__init__` neither calls a method nor lets
      `self` escape. Private names are keyed as Python stores them (`_Bag__n`).

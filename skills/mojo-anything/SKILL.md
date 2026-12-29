@@ -70,8 +70,9 @@ Module-level functions and classes are ported. A class is ported whole, as a str
 methods, or refused whole, each reason at `file:line`: it needs no base class, no decorator (on the
 class, `@dataclass` included, or on a method: `@property`, `@staticmethod`, ...), no field that
 holds another instance, and no list or dict field the caller passed in or the class hands out
-(`docs/classes.md` has the full list). A class hierarchy or a generator stays in Python: tell the
-user which.
+(`docs/classes.md` has the full list). A closed hierarchy of the unit's own classes (single
+inheritance, no base from outside) is ported whole as a Mojo `union`, a struct per class
+(`docs/hierarchies.md`); a generator stays in Python: tell the user which.
 
 When the user wants speed, ask whether analyze may run the functions (`--speed`, with real calls
 in `--inputs` when you have them); like record, it runs the original's code. A `speed` line

@@ -1434,7 +1434,7 @@ try:
         pass
 except TypeError as x:
     print("sealed")
-print(P.Lit(1, 2).same(P.Neg(1, 3)), P.Add(1, 2).same(P.Lit(3, 0)), P.Neg(1, 2).same(P.Expr(2)), type(P.Neg(1, 2).same(n)).__name__)
+print(P.Lit(1, 2) == P.Lit(1, 2), P.Lit(1, 2).same(P.Neg(1, 3)), P.Add(1, 2).same(P.Lit(3, 0)), P.Neg(1, 2).same(P.Expr(2)), type(P.Neg(1, 2).same(n)).__name__)
 """
 
 
@@ -1461,12 +1461,11 @@ def test_a_class_hierarchy_is_bridged_as_one_union_and_each_class_keeps_its_beha
         "-10 Neg",
         "'Add' object has no attribute 'v'",
         "sealed",
-        "True True False bool",
+        "False True True False bool",  # no __eq__ in the original: identity, whatever the union conforms to
     ], run.stdout + run.stderr
     assert bridge.check(out, target=str(unit)) is None
     from mojo_anything import gate
 
-    assert gate.hierarchy_classes(out) == ["Add", "Expr", "Lit", "Neg"]  # gate fails such a port, for now
     assert gate.loose_fields(out) == []
     (out / "port.mojo").write_text((out / "port.mojo").read_text().replace("    var line: Int\n\n    def __init__(out self, line: Int)",
                                                                            "    var line: PythonObject\n\n    def __init__(out self, line: Int)", 1))

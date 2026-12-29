@@ -207,8 +207,7 @@ def judge(target: str, functions: list[str] | None, answer: dict, load_timeout: 
 
     try:
         matrix, _ = analyze.load_matrix()
-        # bridging: a class hierarchy's stubs are written while gate cannot check them yet (#85).
-        report = analyze.analyze_unit(target, functions, matrix=matrix, described=answer, load_timeout=load_timeout, bridging=True)
+        report = analyze.analyze_unit(target, functions, matrix=matrix, described=answer, load_timeout=load_timeout)
     except analyze.AnalyzeFailed as e:
         raise BridgeFailed(f"analyze could not judge {target}: {e}") from None
     if report["verdict"] == analyze.BLOCKED:
