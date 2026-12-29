@@ -72,8 +72,9 @@ negative, `bool` requiring a `bool`). The port only has to return the same raw v
 
 Later: `@dataclass`, properties, static and class methods, `__iter__`/`__next__` (`Iterator`),
 `__enter__`/`__exit__`, `__int__`/`__float__`/`__index__`, `__abs__`/`__round__` and the other
-math traits, fields holding instances, mutable fields that escape (with read-only views),
-`__hash__` reimplementing CPython's tuple hash.
+math traits, mutable fields that escape (with read-only views), `__hash__` reimplementing
+CPython's tuple hash. Class hierarchies and fields holding instances are designed in
+[hierarchies.md](hierarchies.md) (#85).
 
 ## Recording
 
