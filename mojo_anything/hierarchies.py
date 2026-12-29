@@ -103,8 +103,8 @@ def structure(names: list[str], classes: dict[str, ast.ClassDef], tree: ast.Modu
                 unknown = (reached & params) - set(classes)
                 if (reached & mine or unknown) and not (plain and named <= mine) or reached & mine and unknown:
                     out[names[0]].append((node.lineno, f"{node.func.id}()", f"`{ast.unparse(node)}` mixes classes of the hierarchy with others, "
-                                                                         "or names them through a value: name only its classes, as a tuple "
-                                                                         "(docs/hierarchies.md)"))
+                                                                         "or names them through a value or a parameter (whose value a caller "
+                                                                         "picks): name only its classes, as a tuple (docs/hierarchies.md)"))
     return out
 
 
@@ -251,16 +251,18 @@ def _init(name: str, classes: dict[str, ast.ClassDef], blocks: Blocks, seen: fro
     # a name or a constant, or an expression free of calls and new containers used once. Any other
     # becomes a parameter of the flattened __init__ with the base parameter's annotation: the value
     # the base receives, judged by its hint as the base on its own is (an untyped one is checked
-    # by record), and evaluated once, as Python does. The argument itself is judged where it is
-    # written, in the class's own __init__.
+    # by record); the argument stays as a statement at the call, in the order Python evaluates
+    # it, so every rule on __init__'s body (a method called, `self` escaping) still sees it.
     uses = {p: sum(isinstance(n, ast.Name) and n.id == p for n in ast.walk(base)) for p in bound}
     names: dict[str, ast.expr | str] = {base_self: selfname}
     first: list[ast.stmt] = []
     hints = {a.arg: a.annotation for a in [*base.args.posonlyargs, *base.args.args, *base.args.kwonlyargs]}
-    for p, arg in bound.items():
+    order = [*call.args, *(k.value for k in call.keywords)]
+    for p, arg in sorted(bound.items(), key=lambda kv: next((i for i, x in enumerate(order) if x is kv[1]), len(order))):
         if isinstance(arg, (ast.Name, ast.Constant)) or (_pure(arg) and uses[p] <= 1):
             names[p] = arg
         else:
+            first.append(ast.Expr(copy.deepcopy(arg), lineno=call.lineno, col_offset=call.col_offset))
             local = fresh(p)
             own.args.kwonlyargs.append(ast.arg(local, copy.deepcopy(hints.get(p)), lineno=call.lineno, col_offset=call.col_offset))
             own.args.kw_defaults.append(None)

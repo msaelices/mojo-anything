@@ -1256,3 +1256,12 @@ def test_a_wide_hierarchy_is_judged_once_per_class(tmp_path):
     report = analyze.analyze_unit(str(unit), ["Root"], matrix=MATRIX)
     assert len(report["classes"]) == 41
     assert time.perf_counter() - start < 6, "each class's plan is built once, not once per sibling"
+
+
+@pytest.mark.parametrize(("arg", "what"), [("self.twice()", "__init__ calls a method"), ("len(str(self))", "self escapes __init__")])
+def test_a_computed_argument_to_the_base_is_still_judged_in_init(tmp_path, arg, what):
+    unit = tmp_path / "unit.py"
+    unit.write_text("class A:\n    def __init__(self, n: int):\n        self.n = n\n\n    def twice(self) -> int:\n        return 2\n\n\n"
+                    f"class B(A):\n    def __init__(self):\n        super().__init__({arg})\n")
+    report = analyze.analyze_unit(str(unit), ["A"], matrix=MATRIX)
+    assert (11, what) in {(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks"}, report["findings"]
