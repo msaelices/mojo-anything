@@ -1059,7 +1059,10 @@ def gate(
     # recorded: every function and class the port binds (a C port: exports) was recorded, so diff
     # and fuzz run it (#155).
     unrecorded = verdict.exported_unrecorded if c_unit else unrecorded_names(port_dir, rec.unit)
-    result.checks.append(Check("recorded", not unrecorded, _unrecorded_detail(unrecorded, rec.unit, c_unit), _unrecorded_fix(unrecorded, rec.unit, c_unit)))
+    if unrecorded is None:  # a check that cannot run fails
+        result.checks.append(Check("recorded", False, "cannot list what the port's library exports: no `nm`", "install binutils (nm), as bridge build needs too"))
+    else:
+        result.checks.append(Check("recorded", not unrecorded, _unrecorded_detail(unrecorded, rec.unit, c_unit), _unrecorded_fix(unrecorded, rec.unit, c_unit)))
 
     # recording-pinned: the recording is the one the last pass checked.
     pins = recording_pins(recording_dir)

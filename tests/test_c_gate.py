@@ -81,9 +81,11 @@ def test_no_tests_an_unformatted_port_and_a_mention_of_the_original_fail(recordi
 def test_a_unit_of_only_structs_or_writable_buffers_gets_near_calls(tmp_path, fn):
     rec = tmp_path / "rec"
     record_c(str(SOURCE), rec, functions=[fn], count=20)
-    result = gate.gate(rec, PORT, str(SOURCE), seed=1, held_out=20, isolation=isolate.available())
+    result = gate.gate(rec, PORT, str(SOURCE), seed=1, held_out=20, isolation=isolate.available(), update_baseline=False)
     near = _checks(result)["held-out-near"]
-    assert result.passed and int(near.detail.split()[0]) > 0, result.text()  # near calls compared, not none
+    # The port exports the other functions too, which this recording leaves out: only `recorded` fails.
+    assert {c.name for c in result.checks if not c.ok} == {"recorded"}, result.text()
+    assert near.ok and int(near.detail.split()[0]) > 0, result.text()  # near calls compared, not none
 
 
 def test_held_out_near_alone_catches_a_port_wrong_next_to_the_recording(recording, tmp_path):

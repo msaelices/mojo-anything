@@ -125,7 +125,9 @@ def diff_c(verified: Verified, recording_dir: Path, port_dir: Path, *, known_dif
         result.warnings += [f"mojo build: {w}" for w in warnings]
         result.build_warnings = list(warnings)
         exports = c_unit.exported_functions(library)  # what bridge build puts in the header (c_bridge.build)
-        if exports is not None:
+        if exports is None:
+            result.exported_unrecorded = None
+        else:
             ours = set(c_unit.read_unit(source).functions)
             result.exported_unrecorded = sorted((exports & ours) - set(rec.unit.get("functions", {})))
         description = {**rec.unit, "allow_missing": True}
