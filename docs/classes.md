@@ -170,6 +170,11 @@ selftest row plants a port that returns a copy.
   (reading one field converts that field only, not the whole state), and `_from_state` and
   `_state`. These are generated, never written by the agent: `bridge check` already refuses a
   folder whose bindings differ from what bridge generates, and gate runs it.
+  The type is registered with its module (`add_type[port.Box]("_mojo_x.Box")`): under a bare
+  name Python warns that it has no `__module__`, and `-W error` turns that into an abort inside
+  the module's init. Mojo then puts the type on the module under that whole dotted name, so the
+  shim fetches it once by it (`_mojo_anything_type_Box`); bridge refuses any name of the unit
+  starting `_mojo_anything_`.
 - In the shim: a Python class with the original's name, `__module__`, `__qualname__` and
   signatures, wrapping the Mojo value; each field a property that reads it (an immutable value, or
   a read-only view of a container, inner lists included: a `tuple` for a list, `frozenset`,

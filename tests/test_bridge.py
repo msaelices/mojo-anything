@@ -1210,6 +1210,20 @@ def test_a_class_named_self_is_refused_and_a_function_named_fromstate_is_not(tmp
     assert bridge.new(str(unit), tmp_path / "b")["functions"] == ["FromState"]
 
 
+@pytest.mark.parametrize("source", [
+    "class Box:\n    def __init__(self, _mojo_anything_type_Box: int):\n        self.n: int = _mojo_anything_type_Box\n",
+    "def _mojo_anything_type_Box(n: int) -> int:\n    return n\n",
+    "class _mojo_anything_type_Box:\n    def __init__(self, n: int):\n        self.n: int = n\n",
+])
+def test_a_name_with_the_shims_prefix_is_refused(tmp_path, source):
+    """The shim's own names all start with `_mojo_anything_` (`_mojo_anything_type_Box` holds the
+    Mojo type): a parameter so named would shadow it and a function or class would overwrite it."""
+    unit = tmp_path / "pre.py"
+    unit.write_text(source)
+    with pytest.raises(BridgeFailed, match="cannot be used|the shim uses the name"):
+        bridge.new(str(unit), tmp_path / "out", functions=None if source.startswith("class Box") else ["_mojo_anything_type_Box"])
+
+
 def test_match_and_case_are_renamed_in_the_port():
     assert bridge.mojo_name("match") == "match_" and bridge.mojo_name("case") == "case_"
 
