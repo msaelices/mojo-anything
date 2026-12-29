@@ -1209,6 +1209,8 @@ _BASE = "class Expr:\n    def __init__(self, n: int):\n        self.n = n\n\n   
      9, "class attribute kind"),
     (_BASE + "class Lit(Expr):\n    def get(self) -> int:\n        f = lambda: super().get()\n        return f()\n", 11, "super()"),
     (_BASE + "class Lit(Expr):\n    pass\n\n\nKINDS = (Lit,)\n\n\ndef kind(x):\n    return isinstance(x, KINDS + (int,))\n", 17, "isinstance()"),
+    (_BASE + "class Lit(Expr):\n    def same(self, o) -> bool:\n        kinds = (Lit, int)\n        return isinstance(o, kinds)\n", 12, "isinstance()"),
+    (_BASE + "class Lit(Expr):\n    pass\n\n\ndef kind(x, cls):\n    return isinstance(x, cls)\n", 14, "isinstance()"),
 ])
 def test_what_keeps_a_hierarchy_out_refuses_every_class_of_it(tmp_path, source, line, what):
     unit = tmp_path / "unit.py"
@@ -1225,13 +1227,23 @@ def test_what_keeps_a_hierarchy_out_refuses_every_class_of_it(tmp_path, source, 
 
 def test_an_argument_the_base_keeps_twice_is_not_judged_as_two_containers(tmp_path):
     """`super().__init__(list(xs))` into a base keeping `items` in two fields: one list in Python,
-    so not two containers the class owns (review of #150); bound once, the fields are refused."""
+    so not two containers the class owns (review of #150). Bound once, it is what the base
+    receives: untyped, as the base on its own judges it (record checks it holds immutable values)."""
     unit = tmp_path / "unit.py"
     unit.write_text("class Base:\n    def __init__(self, items):\n        self.a = items\n        self.b = items\n\n\n"
                     "class Sub(Base):\n    def __init__(self, xs: list):\n        super().__init__(list(xs))\n")
     report = analyze.analyze_unit(str(unit), ["Sub"], matrix=MATRIX)
-    assert report["classes"]["Sub"]["kinds"].get("a") != "container"
-    assert {(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks"} >= {(9, "field a"), (9, "field b")}
+    assert report["classes"]["Sub"]["kinds"] == report["classes"]["Base"]["kinds"] == {"a": "untyped", "b": "untyped"}
+
+
+def test_a_computed_argument_keeps_the_base_parameters_hint(tmp_path):
+    unit = tmp_path / "unit.py"
+    unit.write_text("def width(s: str) -> int:\n    return len(s)\n\n\nclass Base:\n    def __init__(self, n: int):\n        self.n = n\n        self.m = n\n\n\n"
+                    "class Sub(Base):\n    def __init__(self, s: str):\n        super().__init__(width(s))\n\n\n"
+                    "class Two(Base):\n    def __init__(self, x: int):\n        super().__init__(x + 1)\n")
+    report = analyze.analyze_unit(str(unit), ["Base"], matrix=MATRIX)
+    assert report["classes"]["Sub"]["kinds"] == report["classes"]["Two"]["kinds"] == {"n": "scalar", "m": "scalar"}
+    assert {f["what"] for f in report["findings"] if f["kind"] == "blocks"} == {"hierarchy"}
 
 
 def test_a_wide_hierarchy_is_judged_once_per_class(tmp_path):

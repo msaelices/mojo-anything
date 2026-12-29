@@ -79,20 +79,29 @@ def structure(names: list[str], classes: dict[str, ast.ClassDef], tree: ast.Modu
                 break
     if tree is not None:
         mine = set(names)
-        values = {t.id: stmt.value for stmt in tree.body if isinstance(stmt, ast.Assign) for t in stmt.targets if isinstance(t, ast.Name)}
+        # Every value a name is given, in any scope (a tuple in a local, `kinds = (Lit, int)`), and
+        # every parameter, whose value cannot be known here.
+        values: dict[str, list[ast.expr]] = {}
+        for stmt in ast.walk(tree):
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and getattr(stmt, "value", None) is not None:
+                for t in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
+                    if isinstance(t, ast.Name):
+                        values.setdefault(t.id, []).append(stmt.value)
+        params = {a.arg for a in ast.walk(tree) if isinstance(a, ast.arg)}
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("isinstance", "issubclass") and len(node.args) == 2:
                 spec = node.args[1]
                 reached, todo = set(), [spec]
-                while todo:  # the names it reaches, through module-level values (`KINDS = (Lit, Add)`)
+                while todo:  # the names it reaches, through the values they are given (`KINDS = (Lit, Add)`)
                     for x in ast.walk(todo.pop()):
                         if isinstance(x, ast.Name) and x.id not in reached:
                             reached.add(x.id)
                             if x.id in values and x.id not in classes:
-                                todo.append(values[x.id])
+                                todo += values[x.id]
                 plain = isinstance(spec, ast.Name) or isinstance(spec, ast.Tuple) and all(isinstance(e, ast.Name) for e in spec.elts)
                 named = {e.id for e in (spec.elts if isinstance(spec, ast.Tuple) else [spec]) if isinstance(e, ast.Name)} if plain else set()
-                if reached & mine and not (plain and named <= mine):
+                unknown = (reached & params) - set(classes)
+                if (reached & mine or unknown) and not (plain and named <= mine) or reached & mine and unknown:
                     out[names[0]].append((node.lineno, f"{node.func.id}()", f"`{ast.unparse(node)}` mixes classes of the hierarchy with others, "
                                                                          "or names them through a value: name only its classes, as a tuple "
                                                                          "(docs/hierarchies.md)"))
@@ -238,20 +247,23 @@ def _init(name: str, classes: dict[str, ast.ClassDef], blocks: Blocks, seen: fro
         taken.add(new)
         return new
 
-    # An argument is put in place of its parameter only when that cannot change what runs: a
-    # name or a constant, or an expression free of calls and new containers used once. Any other
-    # is bound to a local first, in the call's order, as Python evaluates it (its field then has
-    # a kind analyze cannot see through, and is refused rather than misjudged).
+    # An argument is put in place of its parameter only when that cannot change what is judged:
+    # a name or a constant, or an expression free of calls and new containers used once. Any other
+    # becomes a parameter of the flattened __init__ with the base parameter's annotation: the value
+    # the base receives, judged by its hint as the base on its own is (an untyped one is checked
+    # by record), and evaluated once, as Python does. The argument itself is judged where it is
+    # written, in the class's own __init__.
     uses = {p: sum(isinstance(n, ast.Name) and n.id == p for n in ast.walk(base)) for p in bound}
     names: dict[str, ast.expr | str] = {base_self: selfname}
     first: list[ast.stmt] = []
-    order = [*call.args, *(k.value for k in call.keywords)]
-    for p, arg in sorted(bound.items(), key=lambda kv: next((i for i, x in enumerate(order) if x is kv[1]), len(order))):
+    hints = {a.arg: a.annotation for a in [*base.args.posonlyargs, *base.args.args, *base.args.kwonlyargs]}
+    for p, arg in bound.items():
         if isinstance(arg, (ast.Name, ast.Constant)) or (_pure(arg) and uses[p] <= 1):
             names[p] = arg
         else:
             local = fresh(p)
-            first.append(ast.Assign([ast.Name(local, ast.Store())], copy.deepcopy(arg), lineno=call.lineno, col_offset=call.col_offset))
+            own.args.kwonlyargs.append(ast.arg(local, copy.deepcopy(hints.get(p)), lineno=call.lineno, col_offset=call.col_offset))
+            own.args.kw_defaults.append(None)
             names[p] = local
     names.update({n: fresh(n) for n in stored if n != base_self})
     body = first + [_Rename(names).visit(copy.deepcopy(s)) for s in base.body
