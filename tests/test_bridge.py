@@ -1311,6 +1311,19 @@ def test_the_from_state_initializer_and_its_marker_cannot_be_changed(tmp_path, t
         bridge.refresh(tmp_path)
 
 
+def test_a_ported_class_that_gains_a_subclass_is_said_to_be_left_out(tmp_path):
+    """Review of #151: a hierarchy's root is not bridged; a port of it says why, not "run new again"."""
+    unit = tmp_path / "stack.py"
+    shutil.copy(STACK, unit)
+    out = tmp_path / "port"
+    bridge.new(str(unit), out, functions=["Stack"])
+    shutil.copy(FIXTURES / "classes" / "stack_port.mojo", out / "port.mojo")
+    bridge.build(out)
+    unit.write_text(unit.read_text() + "\n\nclass Sub(Stack):\n    pass\n")
+    why = bridge.check(out, target=str(unit))
+    assert why is not None and "bridge now leaves out" in why and "is subclassed by" in why, why
+
+
 def test_the_shim_class_keeps_the_originals_name_constants_and_copies_by_state(tmp_path):
     bridge.new(str(STACK), tmp_path, functions=["Counter"])
     text = (tmp_path / "stack_port.py").read_text()

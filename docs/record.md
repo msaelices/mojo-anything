@@ -183,7 +183,8 @@ and one class left out (for any reason above) leaves the hierarchy out. Each cla
 recorded under it, its inherited methods included; an argument hinted with a base is an instance
 of any class below it, each built by its own constructor. Refused besides: a class whose base is
 from outside the unit or that has several, a hierarchy a class outside the unit's source
-subclasses (checked on `__subclasses__()` after the unit is imported: it must be closed), and a
+subclasses (checked on `__subclasses__()` after the unit is imported: it must be closed; a
+subclass only the unit's tests define is not seen, and the shim refuses it when defined), and a
 state whose fields come in another order than `vars` gave first (a union case has one). The
 recording is `recording@3`, each class naming its `base` in `unit.classes`.
 

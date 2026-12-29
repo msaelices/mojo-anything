@@ -908,3 +908,82 @@ def test_a_hierarchy_that_is_not_closed_or_not_whole_is_refused(tmp_path, extra,
     Path(unit).write_text(Path(unit).read_text() + extra)
     with pytest.raises(RecordFailed, match=why):
         record(unit, tmp_path / "rec", functions=["Sub"], count=20)
+
+
+def test_a_hierarchy_is_left_out_whole_when_a_class_follows_another_left_out(tmp_path):
+    """Review of #151: Other is refused, Mid takes an Other, so Mid goes, and its hierarchy with it."""
+    unit = _unit(tmp_path, """\
+        class Other:
+            def __init__(self):
+                self.items = []
+
+            def all(self) -> list:
+                return self.items
+
+
+        class Base:
+            def __init__(self, n: int):
+                self.n = n
+
+
+        class Mid(Base):
+            def take(self, o: Other) -> int:
+                return self.n
+
+
+        class Leaf(Mid):
+            def take(self, o: int) -> int:
+                return o
+        """)
+    with pytest.raises(RecordFailed, match="refused with its hierarchy"):
+        record(unit, tmp_path / "rec", functions=["Base", "Other"], count=20)
+
+
+def test_a_class_with_two_bases_of_the_unit_takes_both_hierarchies_along(tmp_path):
+    unit = _unit(tmp_path, """\
+        class A:
+            def __init__(self, n: int):
+                self.n = n
+
+
+        class B:
+            def __init__(self, m: int):
+                self.m = m
+
+
+        class C(A, B):
+            pass
+
+
+        class Plain:
+            def __init__(self, k: int):
+                self.k = k
+        """)
+    out = tmp_path / "rec"
+    rec = record(unit, out, count=20)
+    assert json.loads((out / "recording.json").read_text())["unit"]["classes"].keys() == {"Plain"}
+    assert all("refused with its hierarchy" in rec.skipped[n] for n in ("A", "B")), rec.skipped
+
+
+def test_an_unhinted_other_is_any_class_of_the_hierarchy(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Expr:
+            def __init__(self, n: int):
+                self.n = n
+
+            def __eq__(self, other):
+                return isinstance(other, Expr) and self.n == other.n
+
+
+        class Lit(Expr):
+            pass
+
+
+        class Add(Expr):
+            pass
+        """)
+    out = tmp_path / "rec"
+    record(unit, out, functions=["Expr"], count=60)
+    lines = [json.loads(line) for line in (out / CASES_FILE).read_text().splitlines()]
+    given = {c["args"][0]["$obj"][0] for c in lines if c["fn"] == "Lit.__eq__"}
+    assert "unit.Add" in given, given

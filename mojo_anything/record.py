@@ -454,16 +454,8 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
             name = bases[name]
         return name
 
-    for name in list(kept):
-        if name in bases:
-            gone = next((c for c in bases if root(c) == root(name) and c not in kept), None)
-            if gone is not None:
-                report.skipped[name] = f"refused with its hierarchy: {gone} " + report.skipped.get(gone, "was not recorded")
-                del kept[name], unit[name]
-    if any(name in bases for name in unit):
-        for name, info in unit.items():
-            info["base"] = bases.get(name)
-    # A class whose cases hold instances of a class left out cannot be recorded either.
+    # A class whose cases hold instances of a class left out cannot be recorded either; each
+    # rule can leave out a class the other then follows, so both run until nothing changes.
     changed = True
     while changed:
         changed = False
@@ -473,6 +465,16 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
                 report.skipped[name] = "its calls take or return instances of a class that could not be recorded"
                 del kept[name], unit[name]
                 changed = True
+        for name in list(kept):
+            if name in bases:
+                gone = next((c for c in bases if root(c) == root(name) and c not in kept), None)
+                if gone is not None:
+                    report.skipped[name] = f"refused with its hierarchy: {gone} " + report.skipped.get(gone, "was not recorded")
+                    del kept[name], unit[name]
+                    changed = True
+    if any(name in bases for name in unit):
+        for name, info in unit.items():
+            info["base"] = bases.get(name)
     return [c for cases in kept.values() for c in cases], unit, opened
 
 

@@ -97,7 +97,7 @@ The rule is shared with `bridge` (DECISIONS.md F3):
      them through a value or a parameter. A base's parameter takes the call's argument only when
      that changes nothing (a name, a constant, or a pure expression used once); any other is the
      value the base receives, judged by the base parameter's hint as the base on its own is. Until
-     record and bridge port hierarchies, every class of one keeps a `hierarchy` blocker saying so.
+     bridge ports hierarchies, every class of one keeps a `hierarchy` blocker saying so.
    - **Fields**: assigned by `__init__` on every path; none added or deleted elsewhere, by the
      class or by code of the unit holding an instance; `__init__` neither calls a method nor lets
      `self` escape. Private names are keyed as Python stores them (`_Bag__n`).

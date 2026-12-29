@@ -211,7 +211,8 @@ class Classes:
             raise Unmatchable(f"a {cls.__name__} has fields {sorted(names)}, another had {sorted(self.fields[cls])}: every instance has the same fields")
         if in_hierarchy(cls) and (names != self.fields[cls] or (set(self.kinds.get(cls, {})) == set(names) and names != list(self.kinds[cls]))):
             # A union case's struct has its fields in one order, analyze's: the order `vars` has.
-            raise Unmatchable(f"a {cls.__name__} has its fields in the order {names}, not {list(self.kinds.get(cls) or self.fields[cls])}: "
+            expected = self.fields[cls] if names != self.fields[cls] else list(self.kinds[cls])
+            raise Unmatchable(f"a {cls.__name__} has its fields in the order {names}, not {expected}: "
                               "a class of a hierarchy assigns them in one order (docs/hierarchies.md)")
         rows: set[int] = set()  # no row in two places, in one field or two
         for name in names:
@@ -264,9 +265,10 @@ def recordable_class(cls: type, module) -> None:
     single-inheritance hierarchy of the unit (docs/hierarchies.md), whose methods, its own and
     those it inherits, pass the rule a function gets."""
     if cls.__bases__ != (object,) and unit_base(cls) is None:
-        raise NotRecordable(f"has bases {[b.__name__ for b in cls.__bases__]}: only one base, a class of the unit, is ported")
-    # Closed: after the unit and its tests are imported, every class below it is a class of the
-    # unit's own source (a caller's subclass would be a case the union does not have).
+        raise NotRecordable(f"has bases {[b.__name__ for b in cls.__bases__]}: inheritance is not ported")
+    # Closed: once the unit is imported, every class below it is a class of the unit's own source
+    # (a caller's subclass would be a case the union does not have). A subclass defined only in
+    # the unit's tests is not seen here: the shim refuses it when it is defined.
     source: set[str] = set()
     if in_hierarchy(cls):
         try:
@@ -359,7 +361,11 @@ def _instance_params(cls: type, method: str) -> list[tuple[int, str, type]]:
         if named:
             out.append((index, p.name, named[0]))
         elif method in BINARY and index == 0 and p.name == "other":
-            out.append((index, p.name, cls))
+            # Any class of its hierarchy (`Lit == Add`), so a dispatch that tells them apart is tested.
+            top = cls
+            while unit_base(top) is not None:
+                top = unit_base(top)
+            out.append((index, p.name, top))
     return out
 
 

@@ -329,15 +329,22 @@ def handle(state: State, target: str, request) -> object:
         module, planned, skipped = state.module, {}, {}
         mine = {n: o for n, o in vars(module).items() if inspect.isclass(o) and o.__module__ == module.__name__ and o.__name__ == n}
 
-        def root(c: type) -> type:
-            while cw.unit_base(c) is not None:
-                c = cw.unit_base(c)
-            return c
-
-        # A hierarchy is recorded or refused whole (docs/hierarchies.md): naming one class names it all.
+        # A hierarchy is recorded or refused whole (docs/hierarchies.md): the classes linked through
+        # bases of the unit (several bases included, so a class refused for them takes the rest
+        # along), and naming one class names it all.
+        linked = {n: {b.__name__ for b in o.__bases__ if mine.get(b.__name__) is b} for n, o in mine.items()}
+        groups: dict[str, str] = {}
+        for start in mine:
+            if start in groups or not (linked[start] or any(start in bs for bs in linked.values())):
+                continue
+            todo = [start]
+            while todo:
+                c = todo.pop()
+                if c not in groups:
+                    groups[c] = start  # the component, named by its first class
+                    todo += [*linked[c], *(n for n, bs in linked.items() if c in bs)]
         chosen = [n for n in mine if (n in only if only else not n.startswith("_"))]
-        groups = {n: root(mine[n]) for n in mine if cw.in_hierarchy(mine[n])}
-        chosen = [n for n in mine if n in chosen or n in groups and any(groups.get(c) is groups[n] for c in chosen)]
+        chosen = [n for n in mine if n in chosen or n in groups and any(groups.get(c) == groups[n] for c in chosen)]
         for name in chosen:
             obj = mine[name]
             try:
@@ -351,7 +358,7 @@ def handle(state: State, target: str, request) -> object:
                 skipped[name] = str(e)
         for name in list(planned):
             if name in groups:
-                refused = next((c for c in skipped if groups.get(c) is groups[name]), None)
+                refused = next((c for c in skipped if groups.get(c) == groups[name]), None)
                 if refused is not None:
                     del planned[name]
                     skipped[name] = f"refused with its hierarchy: {refused} {skipped[refused]}"
