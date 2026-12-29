@@ -57,6 +57,13 @@ BUILD_TIMEOUT = 600.0
 FP_MODE = ("--fp-mode", "contract=off")
 # Names the shim uses itself; a parameter cannot take them.
 SHIM_NAMES = {"_mojo_anything_rt", "_mojo_anything_ext"}
+SHIM_PREFIX = "_mojo_anything_"  # every name the shim defines starts so (`_mojo_anything_type_Box`): reserved whole
+
+
+def shim_owned(name: str) -> bool:
+    return name in SHIM_NAMES or name.startswith(SHIM_PREFIX)
+
+
 # Ways Mojo code reaches Python, or native code, other than through a declared PythonObject
 # value. A heuristic: it reads the port's source, so `gate` also runs the port where the
 # original cannot be imported (#8, #11).
@@ -215,7 +222,7 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
         lost = {fn: why for fn, why in {**answer["skipped"], **answer.get("skipped_classes", {})}.items() if functions and fn in functions}
         if lost:
             raise BridgeFailed("cannot bridge the functions asked for: " + "; ".join(f"{fn} {why}" for fn, why in lost.items()))
-        clash = [fn for fn in answer["functions"] if fn in SHIM_NAMES or (fn.startswith("__") and fn.endswith("__"))]
+        clash = [fn for fn in [*answer["functions"], *answer.get("classes", {})] if shim_owned(fn) or (fn.startswith("__") and fn.endswith("__"))]
         if clash:
             raise BridgeFailed(f"cannot bridge {', '.join(clash)}: the shim uses the name itself, or a module-level dunder would change how Python treats the shim")
         if not answer["functions"] and not answer.get("classes"):
@@ -341,9 +348,9 @@ def _check_spec(spec: dict) -> None:
 
         names = [cname, *(f for f, _ in info["fields"]), *info["methods"], *info["returns_self"], *info.get("constants", {})]
         params = [p for fn in [info["init"], *info["methods"].values()] for p in fn["params"]]
-        if cname == "self" or not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) and n not in RESERVED for n in names) \
+        if cname == "self" or not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) and n not in RESERVED and not shim_owned(n) for n in names) \
                 or not all(type(p["name"]) is str and p["name"].isidentifier() and not keyword.iskeyword(p["name"])
-                           and p["name"] not in SHIM_NAMES | RESERVED for p in params):
+                           and p["name"] not in RESERVED and not shim_owned(p["name"]) for p in params):
             raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r} has a name that cannot be used (or one the shim uses itself)")
         for literal in info.get("constants", {}).values():
             try:
@@ -361,7 +368,7 @@ def _check_spec(spec: dict) -> None:
         if not name.isidentifier() or keyword.iskeyword(name):
             raise BridgeFailed(f"{BRIDGE_FILE}: {name!r} is not a function name")
         for p in fn["params"]:
-            if not p["name"].isidentifier() or keyword.iskeyword(p["name"]) or p["name"] in SHIM_NAMES:
+            if not p["name"].isidentifier() or keyword.iskeyword(p["name"]) or shim_owned(p["name"]):
                 raise BridgeFailed(f"{BRIDGE_FILE}: {name}: parameter name {p['name']!r} cannot be used")
             if p["kind"] not in ("positional_only", "positional", "keyword"):
                 raise BridgeFailed(f"{BRIDGE_FILE}: {name}: unknown parameter kind {p['kind']!r}")
@@ -464,7 +471,7 @@ def bindings(module: str, typed: dict, classes: dict | None = None) -> str:
     needed: set[MojoType] = set()
     wrappers, registrations = [], []
     if classes:
-        class_wrappers, class_regs, class_needed = bridge_classes.bindings(classes)
+        class_wrappers, class_regs, class_needed = bridge_classes.bindings(classes, ext_name(module))
         wrappers += class_wrappers
         needed |= class_needed
     for name, fn in typed.items():
@@ -595,7 +602,7 @@ def shim(spec: dict, typed: dict, classes: dict | None = None) -> str:
     if classes:
         from mojo_anything import bridge_classes
 
-        lines += bridge_classes.shim(spec["classes"], classes, _python_signature, spec["module"])
+        lines += bridge_classes.shim(spec["classes"], classes, _python_signature, spec["module"], ext)
     return "\n".join(lines) + "\n"
 
 

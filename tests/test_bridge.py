@@ -1210,6 +1210,20 @@ def test_a_class_named_self_is_refused_and_a_function_named_fromstate_is_not(tmp
     assert bridge.new(str(unit), tmp_path / "b")["functions"] == ["FromState"]
 
 
+@pytest.mark.parametrize("source", [
+    "class Box:\n    def __init__(self, _mojo_anything_type_Box: int):\n        self.n: int = _mojo_anything_type_Box\n",
+    "def _mojo_anything_type_Box(n: int) -> int:\n    return n\n",
+    "class _mojo_anything_type_Box:\n    def __init__(self, n: int):\n        self.n: int = n\n",
+])
+def test_a_name_with_the_shims_prefix_is_refused(tmp_path, source):
+    """The shim's own names all start with `_mojo_anything_` (`_mojo_anything_type_Box` holds the
+    Mojo type): a parameter so named would shadow it and a function or class would overwrite it."""
+    unit = tmp_path / "pre.py"
+    unit.write_text(source)
+    with pytest.raises(BridgeFailed, match="cannot be used|the shim uses the name"):
+        bridge.new(str(unit), tmp_path / "out", functions=None if source.startswith("class Box") else ["_mojo_anything_type_Box"])
+
+
 def test_match_and_case_are_renamed_in_the_port():
     assert bridge.mojo_name("match") == "match_" and bridge.mojo_name("case") == "case_"
 
@@ -1333,7 +1347,8 @@ _BOX = "class Box:\n    def __init__(self, n: int):\n        self.n = n\n\n    d
 
 def test_two_ports_with_a_class_of_the_same_name_load_in_one_process(tmp_path, monkeypatch):
     """Each port's port.mojo is compiled under its own module name (#129): two `Box` types are
-    two Mojo types, not one registered twice (which aborts the process)."""
+    two Mojo types, not one registered twice (which aborts the process). Under `-W error` too: each
+    type is named with its module, so Python has no warning to raise inside the module's init."""
     for unit in ("boxone", "boxtwo"):
         (tmp_path / f"{unit}.py").write_text(_BOX)
         out = tmp_path / unit
@@ -1342,7 +1357,7 @@ def test_two_ports_with_a_class_of_the_same_name_load_in_one_process(tmp_path, m
         _edit(out / "port.mojo", 'raise Error("NotImplementedError: Box.get is not ported yet")', "return self.n")
         bridge.build(out)
     code = "import sys; sys.path[:0] = sys.argv[1:]\nimport boxone_port, boxtwo_port\nprint(boxone_port.Box(3).get() + boxtwo_port.Box(4).get())"
-    run = subprocess.run([sys.executable, "-c", code, str(tmp_path / "boxone"), str(tmp_path / "boxtwo")], capture_output=True, text=True, timeout=120)
+    run = subprocess.run([sys.executable, "-W", "error", "-c", code, str(tmp_path / "boxone"), str(tmp_path / "boxtwo")], capture_output=True, text=True, timeout=120)
     assert run.stdout.strip() == "7", run.stdout + run.stderr
     # Built again from a relative path, the extension is the same (the copy compiled is at a fixed place).
     before = (tmp_path / "boxone" / "build.json").read_text()
