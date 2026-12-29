@@ -94,8 +94,9 @@ Compiler-checked on Mojo 1.3 while writing this page (to become matrix probes, s
 - **trap**: `add_type` needs `Writable`, whose default `write_repr_to` reflects into the payloads
   (or a struct's fields) and fails to compile, deep in the standard library, when one is not
   `Writable`. Bridge makes every payload struct `Writable`;
-- **trap**: a `union` gets `==` and hashing by case and payload with no method written, as a
-  struct gets field-by-field ones (classes.md): equality the original may not have. The shim never
+- **trap**: a `union` that declares `Equatable` or `Hashable` gets `==` and hashing by case and
+  payload with no method written, as a struct gets field-by-field ones (classes.md): equality the
+  original may not have. The shim never
   exposes a special method the original lacks;
 - **trap**: `case .X(var p)` on an `ImplicitlyCopyable` payload binds a copy, so a change to `p` is
   lost (gate's `self_after` catches it); `case .X(ref p)` changes the payload;
@@ -120,7 +121,8 @@ classes.md's recording applies per class, and the schema becomes `recording@3`:
 
 ### What bridge generates
 
-- In `port.mojo`: the union and one struct per class, with stubs for each class's methods (the
+- In `port.mojo`: the union and one struct per class (with part 2, each method and function of a
+  graph class also takes the arena: see there), with stubs for each class's methods (the
   agent writes bodies, copied methods included); the dispatch methods and copies' names are
   generated, not written.
 - In the bindings: **one Python type for the union** (the probe above), each constructor a
@@ -164,8 +166,17 @@ instance as a set member or a dict key stays refused, as there.
 
 ### The Mojo shape
 
-Instances live in **one arena per extension module**, a `List[Expr]` the bindings own, and a field
-holding an instance holds its index (`Int`), so `App` is `struct App: var f: Int; var a: Int`.
+Instances live in **one arena per extension module**, and a field holding an instance holds its
+index (`Int`), so `App` is `struct App: var f: Int; var a: Int`. Mojo has no global variables
+(the matrix's `global-variables`), so the arena is a value of a generated `Arena` type that the
+bindings create once, inside a Python object the shim module holds, and pass to the port: every
+method and function of a graph class takes it as its first parameter (`arena: Arena` to read
+nodes, `mut arena: Arena` to build them), and bridge generates those signatures. Each wrapper
+holds its index; the arena outlives every wrapper, since the module holds it.
+
+The generated `Arena` gives the port only `arena[i]` (a read) and `arena.add(node) -> Int` (an
+append that returns the new index): nothing changes a node once added, and gate refuses port code
+that reaches the arena's storage (as `python-calls` refuses an undeclared call).
 This is what the fastest kernels do (indices, no pointers). A node is never copied into another
 arena, so each node has one index for its whole life, and sharing is exactly what the code built:
 `App(n, App(n, m))` holds `n` once.
@@ -188,10 +199,11 @@ shares, or shares nodes the original keeps apart (hash-consing), differs. Perfor
 it too: an unshared DAG can be exponentially larger.
 
 - **Numbering is per case.** A fixed walk visits the case's values in this order: `self`, `args`
-  (in order), `kwargs` (by key, as encoded), then `ok` or `err`, `args_after`, `kwargs_after`,
+  (in order), `kwargs` (in the order the case holds them), then `ok` or `err`, `args_after`, `kwargs_after`,
   `self_after`; inside each value, containers in order and an instance's fields in field order,
   depth first. The first time the walk meets an instance it is encoded as `$obj` with a number
-  (`{"$obj": [cls, fields], "$n": k}`, `k` counting from 0 in walk order); each later meeting is
+  (`{"$obj": [cls, fields, k]}`, `k` counting from 0 in walk order: a third element, so markers keep
+  one key); each later meeting is
   `{"$ref": k}`. Equal graphs with equal sharing then encode to equal bytes, keeping the schema's
   rule that each value has exactly one encoding.
 - **Only instances are numbered.** Lists, dicts and other values are copied values, as in
@@ -205,11 +217,19 @@ it too: an unshared DAG can be exponentially larger.
   to add one later, bounded as V5 asks.
 - The port's `_state` reports arena indices, so the bindings number the port's graph by the same
   walk.
+- **Nodes from earlier calls.** With one arena for the process, a port could return a node an
+  earlier call built (hash-consing across calls), and per-case numbering would not show it, while a
+  caller would (`mk(x) == mk(x)` is `False` in the original, `True` in the port). The original
+  cannot (module-level instance constants and mutable module state are refused), so the bindings
+  note the arena's length before each call, and every node in `ok`, `err`, `args_after` and
+  `self_after` must either be met by the walk of `self`, `args` and `kwargs` or have an index at
+  or above that length. Anything else is a difference, reported as the port's.
 
 ### Checks this part needs
 
-- Selftest rows: a port that copies a node the original shares, and one that shares nodes the
-  original keeps apart; diff must refuse both.
+- Selftest rows: a port that copies a node the original shares, one that shares nodes the
+  original keeps apart, and one that returns a node an earlier call built; diff must refuse each.
+  A port that reaches the arena's storage is refused by gate.
 - Draws (generated cases, fuzz, gate's held-out checks) build DAGs with repeated nodes and equal
   but distinct subtrees, each built through the constructors, so a port that breaks or adds
   sharing only on fresh inputs is caught.
