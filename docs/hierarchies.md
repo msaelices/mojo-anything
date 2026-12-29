@@ -96,8 +96,7 @@ Compiler-checked on Mojo 1.3 while writing this page (to become matrix probes, s
   `Writable`. Bridge makes every payload struct `Writable`;
 - **trap**: a `union` that declares `Equatable` or `Hashable` gets `==` and hashing by case and
   payload with no method written, as a struct gets field-by-field ones (classes.md): equality the
-  original may not have. The shim never
-  exposes a special method the original lacks;
+  original may not have. The shim never exposes a special method the original lacks;
 - **trap**: `case .X(var p)` on an `ImplicitlyCopyable` payload binds a copy, so a change to `p` is
   lost (gate's `self_after` catches it); `case .X(ref p)` changes the payload;
 - a case pattern may take several payloads on 1.3 (`case .App(a, b)`); on 1.2 it took one.
@@ -175,8 +174,11 @@ nodes, `mut arena: Arena` to build them), and bridge generates those signatures.
 holds its index; the arena outlives every wrapper, since the module holds it.
 
 The generated `Arena` gives the port only `arena[i]` (a read) and `arena.add(node) -> Int` (an
-append that returns the new index): nothing changes a node once added, and gate refuses port code
-that reaches the arena's storage (as `python-calls` refuses an undeclared call).
+append that returns the new index): nothing changes a node once added. Mojo has no private fields
+(a struct's storage field can be assigned from anywhere), so gate refuses, in the port's files,
+any mention of the storage field outside the generated `Arena`, and any pointer, `rebind`,
+`bitcast` or origin cast taken from an `Arena` value; each has a selftest row. Whether `arena[i]`
+returns a reference or a copy is settled by step 2's probe.
 This is what the fastest kernels do (indices, no pointers). A node is never copied into another
 arena, so each node has one index for its whole life, and sharing is exactly what the code built:
 `App(n, App(n, m))` holds `n` once.
@@ -199,8 +201,8 @@ shares, or shares nodes the original keeps apart (hash-consing), differs. Perfor
 it too: an unshared DAG can be exponentially larger.
 
 - **Numbering is per case.** A fixed walk visits the case's values in this order: `self`, `args`
-  (in order), `kwargs` (in the order the case holds them), then `ok` or `err`, `args_after`, `kwargs_after`,
-  `self_after`; inside each value, containers in order and an instance's fields in field order,
+  (in order), `kwargs` (in the order the case holds them), then `ok` or `err`, `args_after`,
+  `kwargs_after`, `self_after`; inside each value, containers in order and an instance's fields in field order,
   depth first. The first time the walk meets an instance it is encoded as `$obj` with a number
   (`{"$obj": [cls, fields, k]}`, `k` counting from 0 in walk order: a third element, so markers keep
   one key); each later meeting is
@@ -221,8 +223,8 @@ it too: an unshared DAG can be exponentially larger.
   earlier call built (hash-consing across calls), and per-case numbering would not show it, while a
   caller would (`mk(x) == mk(x)` is `False` in the original, `True` in the port). The original
   cannot (module-level instance constants and mutable module state are refused), so the bindings
-  note the arena's length before each call, and every node in `ok`, `err`, `args_after` and
-  `self_after` must either be met by the walk of `self`, `args` and `kwargs` or have an index at
+  note the arena's length before each call, and every node in `ok`, `args_after`, `kwargs_after`
+  and `self_after` must either be met by the walk of `self`, `args` and `kwargs` or have an index at
   or above that length. Anything else is a difference, reported as the port's.
 
 ### Checks this part needs
