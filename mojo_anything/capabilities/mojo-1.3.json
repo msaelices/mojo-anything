@@ -2511,7 +2511,7 @@
       "id": "tagged-union",
       "python": "a closed class hierarchy matched by kind (design: docs/hierarchies.md, #85)",
       "status": "supported",
-      "note": "`union` with one payload struct per case (`case Lit(Lit)`), methods that `match` on `self`, trait conformances, and values in a `List`: an arena of nodes whose fields are indices. A case without a payload is written `case Nil()`; `case Nil` is refused. A case pattern may take several payloads on 1.3 (on 1.2, one). A missing case in a `match` is a warning, not an error.",
+      "note": "`union` with one payload struct per case (`case Lit(Lit)`), methods that `match` on `self`, trait conformances, and values in a `List`: an arena of nodes whose fields are indices. A case without a payload is written `case Nil()`; `case Nil` is refused. A case pattern may take several payloads. A `match` missing a case is only a warning: where nothing follows it (no result to return) the unmatched value silently runs no branch; in a function with a result it is refused (`return expected at end of function`).",
       "probes": [
         {
           "code": [
@@ -2577,6 +2577,47 @@
           ],
           "builds": true,
           "stdout": "3 5"
+        },
+        {
+          "code": [
+            "union U(Copyable, Movable):",
+            "    case A(Int)",
+            "    case B(Int)",
+            "",
+            "",
+            "def show(u: U):",
+            "    match u:",
+            "        case .A(x):",
+            "            print(\"A\", x)",
+            "",
+            "",
+            "def main() raises:",
+            "    show(U.A(3))",
+            "    show(U.B(4))",
+            "    print(\"end\")"
+          ],
+          "builds": true,
+          "stdout": "A 3\nend"
+        },
+        {
+          "code": [
+            "union U(Copyable, Movable):",
+            "    case A(Int)",
+            "    case B(Int)",
+            "",
+            "",
+            "def get(u: U) -> Int:",
+            "    match u:",
+            "        case .A(x):",
+            "            return x",
+            "",
+            "",
+            "def main() raises:",
+            "    print(get(U.A(3)))"
+          ],
+          "builds": false,
+          "error": "return expected at end of function",
+          "line": 6
         }
       ]
     },
@@ -2584,7 +2625,7 @@
       "id": "union-writable",
       "python": "repr of a class in a hierarchy",
       "status": "trap",
-      "note": "`Writable` on a `union` (and `add_type`, which binds it to Python, needs it) uses a default `write_repr_to` that reflects into the payloads, and is refused, deep in the standard library, when one payload is not `Writable`. Declare every payload struct `Writable` (or write `write_to` and `write_repr_to`).",
+      "note": "A `union` declared `Writable` gets a default `write_to` and `write_repr_to` that reflect into the payloads; where the union is written (`print`, `repr`, and `add_type`, which needs `Writable` to bind it to Python) that default is refused, deep in the standard library, when one payload is not `Writable`. Declare every payload struct `Writable`, or write both `write_to` and `write_repr_to` (with only `write_to`, `repr` and `add_type` are still refused).",
       "probes": [
         {
           "code": [
@@ -2608,41 +2649,55 @@
         },
         {
           "code": [
+            "from std.python.bindings import PythonModuleBuilder",
+            "",
+            "",
             "@fieldwise_init",
-            "struct Lit(Copyable, Movable, Writable):",
+            "struct P(Copyable, Movable):",
             "    var v: Int",
             "",
             "",
-            "@fieldwise_init",
-            "struct Add(Copyable, Movable, Writable):",
-            "    var l: Int",
-            "    var r: Int",
-            "",
-            "",
-            "union Expr(Copyable, Movable, Writable):",
-            "    case Lit(Lit)",
-            "    case Add(Add)",
-            "    case Nil()",
-            "",
-            "    def eval(self, arena: List[Expr]) -> Int:",
-            "        match self:",
-            "            case .Lit(p):",
-            "                return p.v",
-            "            case .Add(p):",
-            "                return arena[p.l].eval(arena) + arena[p.r].eval(arena)",
-            "            case .Nil():",
-            "                return 0",
+            "union U(Copyable, Movable):",
+            "    case A(P)",
             "",
             "",
             "def main() raises:",
-            "    var arena: List[Expr] = [Expr.Lit(Lit(2)), Expr.Lit(Lit(3))]",
-            "    arena.append(Expr.Add(Add(0, 1)))",
-            "    arena.append(Expr.Add(Add(2, 2)))",
-            "    arena.append(Expr.Nil())",
-            "    print(arena[3].eval(arena), arena[4].eval(arena), arena[0])"
+            "    var m = PythonModuleBuilder(\"x\")",
+            "    _ = m.add_type[U](\"x.U\")"
+          ],
+          "builds": false,
+          "error": "_tp_repr_wrapper requires conformance to Writable",
+          "line": 13
+        },
+        {
+          "code": [
+            "from std.python.bindings import PythonModuleBuilder",
+            "",
+            "",
+            "@fieldwise_init",
+            "struct P(Copyable, Movable):",
+            "    var v: Int",
+            "",
+            "",
+            "union U(Copyable, Movable, Writable):",
+            "    case A(P)",
+            "",
+            "    def write_to(self, mut writer: Some[Writer]):",
+            "        match self:",
+            "            case .A(p):",
+            "                writer.write(\"A(\", p.v, \")\")",
+            "",
+            "    def write_repr_to(self, mut writer: Some[Writer]):",
+            "        self.write_to(writer)",
+            "",
+            "",
+            "def main() raises:",
+            "    var m = PythonModuleBuilder(\"x\")",
+            "    _ = m.add_type[U](\"x.U\")",
+            "    print(U.A(P(7)), repr(U.A(P(8))))"
           ],
           "builds": true,
-          "stdout": "10 0 Expr.Lit(Lit(v=2))"
+          "stdout": "A(7) A(8)"
         }
       ]
     },
@@ -2687,6 +2742,24 @@
           "builds": false,
           "error": "does not implement the '__eq__' method",
           "line": 11
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct P(Copyable, Equatable, Hashable, Movable):",
+            "    var v: Int",
+            "",
+            "",
+            "union U(Copyable, Equatable, Hashable, Movable):",
+            "    case A(P)",
+            "    case B(P)",
+            "",
+            "",
+            "def main() raises:",
+            "    print(hash(U.A(P(1))) == hash(U.A(P(1))), hash(U.A(P(1))) == hash(U.B(P(1))))"
+          ],
+          "builds": true,
+          "stdout": "True False"
         }
       ]
     },
@@ -2694,7 +2767,7 @@
       "id": "case-var-binding",
       "python": "a method changing a field of self, in a hierarchy",
       "status": "trap",
-      "note": "`case .A(var p)` binds a copy of the payload, so a change to `p` is lost without a word; `case .A(ref p)` binds the payload itself and changes it. Write `ref` in a method that changes `self`.",
+      "note": "With an `ImplicitlyCopyable` payload, `case .A(var p)` binds a copy, so a change to `p` is lost without a word; `case .A(ref p)` binds the payload itself and changes it. Write `ref` in a method that changes `self`. (With a payload that is not `ImplicitlyCopyable`, `var p` is refused; changing a plain `p` is refused too.)",
       "probes": [
         {
           "code": [
@@ -2731,6 +2804,54 @@
           ],
           "builds": true,
           "stdout": "1 2"
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct P(Copyable, Movable):",
+            "    var v: Int",
+            "",
+            "",
+            "union U(Copyable, Movable):",
+            "    case A(P)",
+            "",
+            "    def bump_copy(mut self):",
+            "        match self:",
+            "            case .A(var p):",
+            "                p.v += 1",
+            "",
+            "",
+            "def main() raises:",
+            "    var u = U.A(P(1))",
+            "    u.bump_copy()"
+          ],
+          "builds": false,
+          "error": "cannot be implicitly copied",
+          "line": 11
+        },
+        {
+          "code": [
+            "@fieldwise_init",
+            "struct P(Copyable, ImplicitlyCopyable, Movable):",
+            "    var v: Int",
+            "",
+            "",
+            "union U(Copyable, Movable):",
+            "    case A(P)",
+            "",
+            "    def bump(mut self):",
+            "        match self:",
+            "            case .A(p):",
+            "                p.v += 1",
+            "",
+            "",
+            "def main() raises:",
+            "    var u = U.A(P(1))",
+            "    u.bump()"
+          ],
+          "builds": false,
+          "error": "expression must be mutable for in-place operator destination",
+          "line": 12
         }
       ]
     },
@@ -2738,7 +2859,7 @@
       "id": "no-private-fields",
       "python": "a field only the class's own methods change",
       "status": "trap",
-      "note": "Mojo has no private fields: a leading underscore is a name, and any code can assign a struct's field (`arena._nodes[0] = 99`). A read-only view is a getter taking `self` without `mut`, through which assignment is refused; keeping a field unchanged is a check on the source (gate's, for the arena of docs/hierarchies.md).",
+      "note": "Mojo has no private fields: a leading underscore is a name, and any code can assign a struct's field (`arena._nodes[0] = 99`). A getter that returns a copy (by value) refuses assignment through it, whether it takes `self` or `mut self`; keeping a field unchanged is a check on the source (gate's, for the arena of docs/hierarchies.md).",
       "probes": [
         {
           "code": [
@@ -2778,6 +2899,31 @@
             "        return len(self._nodes) - 1",
             "",
             "    def __getitem__(self, i: Int) -> Int:",
+            "        return self._nodes[i]",
+            "",
+            "",
+            "def main() raises:",
+            "    var arena = Arena()",
+            "    _ = arena.add(1)",
+            "    arena[0] = 99"
+          ],
+          "builds": false,
+          "error": "expression must be mutable in assignment",
+          "line": 18
+        },
+        {
+          "code": [
+            "struct Arena(Movable):",
+            "    var _nodes: List[Int]",
+            "",
+            "    def __init__(out self):",
+            "        self._nodes = List[Int]()",
+            "",
+            "    def add(mut self, v: Int) -> Int:",
+            "        self._nodes.append(v)",
+            "        return len(self._nodes) - 1",
+            "",
+            "    def __getitem__(mut self, i: Int) -> Int:",
             "        return self._nodes[i]",
             "",
             "",

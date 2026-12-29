@@ -79,10 +79,14 @@ def _arena() raises -> PythonObject:
 
 
 def _lit(py_self: PythonObject, v: PythonObject) raises -> PythonObject:
-    return PythonObject(py_self.downcast_value_ptr[Arena]()[].add(Expr.Lit(Lit(Int(py=v)))))
+    return PythonObject(
+        py_self.downcast_value_ptr[Arena]()[].add(Expr.Lit(Lit(Int(py=v))))
+    )
 
 
-def _add(py_self: PythonObject, l: PythonObject, r: PythonObject) raises -> PythonObject:
+def _add(
+    py_self: PythonObject, l: PythonObject, r: PythonObject
+) raises -> PythonObject:
     var a = py_self.downcast_value_ptr[Arena]()
     return PythonObject(a[].add(Expr.Add(Add(Int(py=l), Int(py=r)))))
 
