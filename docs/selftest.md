@@ -90,6 +90,7 @@ difference accepted):
 | `pasted-literal` | right everywhere, but spells a recorded answer | `gate-literals` |
 | `undeclared-python-call` | computes through Python without declaring it | `gate-python-calls` |
 | `stub-in-helper` | a helper no recorded call reaches left as bridge's stub | `gate-stubs` |
+| `placeholder-wrapped` | the same, its message split over lines as mojo format leaves a long one | `gate-stubs` |
 | `placeholder-in-helper` | the same helper raising `NotImplementedError` under a message of its own (the original never raises it there) | `gate-stubs` |
 | `unformatted` | not as `mojo format` leaves it | `gate-format` |
 | `build-warning` | builds with a warning | `gate-build-warnings` |

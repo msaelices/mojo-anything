@@ -148,3 +148,12 @@ struct Square(Copyable, Movable, Writable):
 union Shape(Copyable, Movable, Writable):
     case Shape(Shape_)
     case Square(Square)
+
+    def kind(mut self) raises -> String:
+        """A dispatch of the port's own: Shape.kind raises, as the original's does.
+        """
+        match self:
+            case .Shape(_):
+                raise Error("NotImplementedError: kind")
+            case .Square(ref p):
+                return p.kind()

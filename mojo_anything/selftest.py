@@ -119,7 +119,7 @@ CHECKS = {c.name: c for c in [
     Check("gate-held-out-near", r"^gate-held-out-near$", "gate.py", 'if got["found"] or got["unstable"]:', "if False:"),
     Check("gate-literals", r"^gate-literals$", "gate.py", "pasted, escapes = pasted_literals(port_dir, rec.cases, original_text)", "pasted, escapes = [], 0"),
     Check("gate-python-calls", r"^gate-python-calls$", "gate.py", "undeclared = [c for c in calls if _call_site(c) not in declared]", "undeclared = []"),
-    Check("gate-stubs", r"^gate-stubs$", "gate.py", "stubs = mentions(", "stubs = [] if True else mentions("),
+    Check("gate-stubs", r"^gate-stubs$", "gate.py", "stubs = sorted(set(", "stubs = [] if True else sorted(set("),
     Check("gate-format", r"^gate-format$", "gate.py", "changed = unformatted(port_dir, mojo)", "changed = []"),
     Check("gate-tests", r"^gate-tests$", "gate.py", 'if got["failures"]:', "if False:"),
     Check("gate-tests-ratchet", r"^gate-tests-ratchet$", "gate.py", "fewer = [", "fewer = [] if True else ["),
@@ -293,6 +293,9 @@ PORT_ROWS = [
         port={"+helper": "def helper() raises -> Int:\n    raise Error(\"NotImplementedError: helper is not ported yet\")\n"}, gate=True),
     Row("placeholder-in-helper", ("gate-stubs",), "a helper no recorded call reaches left raising NotImplementedError under a message of its own",
         port={"+helper": "def helper() raises -> Int:\n    raise Error(\"NotImplementedError: helper, later\")\n"}, gate=True),
+    Row("placeholder-wrapped", ("gate-stubs",), "the same, its message long enough that mojo format splits it over lines",
+        port={"+helper": "def helper() raises -> Int:\n    raise Error(\n        \"NotImplementedError: helper is a placeholder that I will write once the\"\n"
+                         "        \" rest of the port is done\"\n    )\n"}, gate=True),
     Row("unformatted", ("gate-format",), "right, but not as mojo format leaves it",
         port=_shout("    return s.upper()+\"!\"\n"), unformatted=True, gate=True),
     Row("build-warning", ("gate-build-warnings",), "right, but builds with a warning",

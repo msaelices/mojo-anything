@@ -420,6 +420,23 @@ def _constructs(node: ast.AST, string_params: set[str], names: dict[str, str] | 
     return found
 
 
+def _own_chain(source: Source, cls: ast.ClassDef) -> bool:
+    """Whether every base from `cls` up to its root is a class of the unit itself (single
+    inheritance): the hierarchies tools port (docs/hierarchies.md)."""
+    seen = set()
+    while cls.bases:
+        if len(cls.bases) != 1 or not isinstance(cls.bases[0], ast.Name):
+            return False
+        name = cls.bases[0].id
+        if name == "object":
+            return True
+        if name in seen or not isinstance(source.classes.get(name), ast.ClassDef):
+            return False
+        seen.add(name)
+        cls = source.classes[name]
+    return True
+
+
 class Scan:
     """The findings for one function: its body and the project code it reaches."""
 
@@ -536,7 +553,7 @@ class Scan:
             self.construct("enums", source, cls.lineno, via, f"class {name}")
         elif [b for b in bases if b not in ("object", "")] or subclasses:
             hierarchy = f"class {name}({', '.join(ast.unparse(b) for b in cls.bases)})" if bases else f"class {name}, subclassed by {', '.join(subclasses)}"
-            if self.analysis.unit is not None and source.path.resolve() == self.analysis.unit and all(b in source.classes for b in bases if b not in ("object", "")):
+            if self.analysis.unit is not None and source.path.resolve() == self.analysis.unit and _own_chain(source, cls):
                 # A hierarchy of the unit itself: ported as its classes (docs/hierarchies.md); a
                 # function using its instances is not yet, unlike one using a class on its own.
                 self.add("blocks", f"hierarchy instances ({hierarchy})",
