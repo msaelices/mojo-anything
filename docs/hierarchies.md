@@ -124,9 +124,10 @@ classes.md's recording applies per class, and the schema becomes `recording@3`:
   graph class also takes the arena: see there), with stubs for each class's methods (the
   agent writes bodies, copied methods included); the dispatch methods and copies' names are
   generated, not written.
-- In the bindings: **one Python type for the union** (the probe above), each constructor a
-  function returning it, `_state` and `_from_state` dispatching on the case (the state names the
-  class).
+- In the bindings: **one Python type for the union** (the probe above;
+  `tests/test_union_binding.py`), named with its module (`"_mojo_x.Expr"`: a bare name makes Python
+  warn that the type has no `__module__`, an error under `-W error`), each constructor a function
+  returning it, `_state` and `_from_state` dispatching on the case (the state names the class).
 - In the shim: one Python class per original class, with the original's names, bases and
   signatures, so `isinstance(x, Expr)` and `issubclass` hold for callers; each wraps the union
   value, and a value coming back from Mojo is wrapped by the class its case names. A caller's
