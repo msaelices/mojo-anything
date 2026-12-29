@@ -325,9 +325,9 @@ def mentions(port_dir: Path, words: list[str], patterns: list[re.Pattern]) -> li
     return out
 
 
-# `Error(` and the string literals it starts with, adjacent ones joined: mojo format splits a
+# `Error(` (or a C port's `abort(`: c_bridge's stubs) and the string literals it starts with, adjacent ones joined: mojo format splits a
 # long one over lines.
-_ERROR_TEXT = re.compile(r'Error\(\s*((?:"(?:[^"\\\n]|\\.)*"\s*)+)')
+_ERROR_TEXT = re.compile(r'(?:\bError|\babort)\(\s*((?:"(?:[^"\\\n]|\\.)*"\s*)+)')
 _LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 
 
