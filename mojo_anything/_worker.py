@@ -463,8 +463,8 @@ def handle(state: State, target: str, request) -> object:
                 why, flats = _flatten(module, group, flats)
             if why is not None:
                 for n in group:
-                    if n in classes or n in skipped_classes:
-                        classes.pop(n, None)
+                    if n in classes:  # one left out for its own reason keeps it
+                        del classes[n]
                         skipped_classes[n] = f"refused with its hierarchy: {why}"
         structs = {obj: describe.mojo_name(roots.get(name, name)) for name, obj in classes.items()}  # a hierarchy's classes: its union
         for name, obj in list(classes.items()):

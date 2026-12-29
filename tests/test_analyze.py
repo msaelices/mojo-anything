@@ -1176,7 +1176,7 @@ def test_a_closed_hierarchy_is_judged_whole_each_class_with_what_it_inherits():
     assert classes["Lit"]["fields"] == ["line", "v"] and classes["Add"]["fields"] == ["a", "line", "b"]
     assert classes["Neg"]["fields"] == ["line", "v"]  # no __init__ of its own: Lit's
     # Inherited methods are the class's; `super().m()` targets are not listed.
-    assert classes["Neg"]["methods"] == ["__init__", "describe", "eval"]
+    assert classes["Neg"]["methods"] == ["__init__", "describe", "eval", "same"]
     # Nothing refuses it but the tools not porting hierarchies yet.
     blocks = {(f["what"], f["why"]) for f in report["findings"] if f["kind"] == "blocks"}
     assert blocks == {("hierarchy", classes_mod.NOT_BUILT)}, blocks

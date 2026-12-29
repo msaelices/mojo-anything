@@ -1434,6 +1434,7 @@ try:
         pass
 except TypeError as x:
     print("sealed")
+print(P.Lit(1, 2).same(P.Neg(1, 3)), P.Add(1, 2).same(P.Lit(3, 0)), P.Neg(1, 2).same(P.Expr(2)), type(P.Neg(1, 2).same(n)).__name__)
 """
 
 
@@ -1460,8 +1461,16 @@ def test_a_class_hierarchy_is_bridged_as_one_union_and_each_class_keeps_its_beha
         "-10 Neg",
         "'Add' object has no attribute 'v'",
         "sealed",
+        "True True False bool",
     ], run.stdout + run.stderr
     assert bridge.check(out, target=str(unit)) is None
+    from mojo_anything import gate
+
+    assert gate.hierarchy_classes(out) == ["Add", "Expr", "Lit", "Neg"]  # gate fails such a port, for now
+    assert gate.loose_fields(out) == []
+    (out / "port.mojo").write_text((out / "port.mojo").read_text().replace("    var line: Int\n\n    def __init__(out self, line: Int)",
+                                                                           "    var line: PythonObject\n\n    def __init__(out self, line: Int)", 1))
+    assert gate.loose_fields(out) == ["Expr.line"]  # the root's struct, renamed, is read too
 
 
 def test_a_union_whose_cases_are_changed_is_refused(tmp_path):
@@ -1488,6 +1497,8 @@ def test_a_hierarchy_is_left_out_whole_when_one_class_cannot_be_bridged(tmp_path
     lambda c: c["Lit"].update(base="Nope"),
     lambda c: c["Neg"]["defined_in"].update(eval="Add"),  # not a class it derives from
     lambda c: c["Add"]["copies"]["describe__Expr"].update(owner="Lit"),
+    lambda c: c["Add"]["copies"].update(x="not an object"),
+    lambda c: (c["Lit"]["methods"].update(extra=c["Lit"]["methods"]["eval"]), c["Lit"]["defined_in"].update(extra="Expr")),  # Expr has no `extra`
 ])
 def test_a_tampered_hierarchy_in_bridge_json_is_refused(tmp_path, tamper):
     out = tmp_path / "port"
@@ -1497,3 +1508,13 @@ def test_a_tampered_hierarchy_in_bridge_json_is_refused(tmp_path, tamper):
     (out / "bridge.json").write_text(json.dumps(spec))
     with pytest.raises(BridgeFailed, match="bridge.json: class"):
         bridge.refresh(out)
+
+
+def test_two_hierarchies_whose_roots_clash_when_renamed_get_the_same_names_from_new_and_refresh(tmp_path):
+    """Review of #153: the root structs' names do not hang on the order the classes come in."""
+    unit = tmp_path / "two.py"
+    unit.write_text("class Foo_:\n    def __init__(self, n: int):\n        self.n = n\n\n\nclass SubB(Foo_):\n    pass\n\n\n"
+                    "class Foo:\n    def __init__(self, n: int):\n        self.n = n\n\n\nclass SubA(Foo):\n    pass\n")
+    bridge.new(str(unit), tmp_path / "port")  # refresh, inside, checks the unions it just wrote
+    text = (tmp_path / "port" / "port.mojo").read_text()
+    assert "union Foo(Copyable, Movable, Writable):\n    case Foo(Foo__)" in text and "union Foo_(Copyable, Movable, Writable):\n    case Foo_(Foo___)" in text

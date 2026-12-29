@@ -376,10 +376,15 @@ def _check_spec(spec: dict) -> None:
                 seen_up.add(up)
                 up = classes[up]["base"]
             defined_in = info.get("defined_in")
-            if type(defined_in) is not dict or set(defined_in) != set(info["methods"]) or not all(o in seen_up for o in defined_in.values()):
-                raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r}: `defined_in` must name, for each method, the class or a base it comes from")
-            for copy_name, fn in info.get("copies", {}).items():
-                if type(copy_name) is not str or not copy_name.isidentifier() or keyword.iskeyword(copy_name) or fn.get("owner") not in seen_up:
+            if type(defined_in) is not dict or set(defined_in) != set(info["methods"]) or not all(type(o) is str and o in seen_up for o in defined_in.values()) \
+                    or not all(type(classes[o].get("defined_in")) is dict and classes[o]["defined_in"].get(m) == o for m, o in defined_in.items()):
+                raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r}: `defined_in` must name, for each method, the class or a base that defines it")
+            copies = info.get("copies", {})
+            if type(copies) is not dict:
+                raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r}: `copies` must be an object")
+            for copy_name, fn in copies.items():
+                if type(copy_name) is not str or not copy_name.isidentifier() or keyword.iskeyword(copy_name) or type(fn) is not dict \
+                        or type(fn.get("params")) is not list or fn.get("owner") not in seen_up:
                     raise BridgeFailed(f"{BRIDGE_FILE}: class {cname!r}: a copy for `super()` has a name or a class that cannot be used")
                 params += fn["params"]
         if cname == "self" or not all(type(n) is str and n.isidentifier() and not keyword.iskeyword(n) and n not in RESERVED and not shim_owned(n) for n in names) \

@@ -34,6 +34,10 @@ struct Expr_(Copyable, Movable, Writable):
         """Original: eval() -> int."""
         raise Error("NotImplementedError")
 
+    def same(mut self, other: Expr) raises -> Bool:
+        """Original: same(other: 'Expr') -> bool."""
+        return self.line == other.line_of()
+
     def write_to(self, mut writer: Some[Writer]):
         writer.write("Expr")
 
@@ -78,6 +82,10 @@ struct Add(Copyable, Movable, Writable):
         """Original: describe() -> str."""
         return String(Self.kind) + String(self.line)
 
+    def same(mut self, other: Expr) raises -> Bool:
+        """Original: same(other: 'Expr') -> bool."""
+        return self.line == other.line_of()
+
     def write_to(self, mut writer: Some[Writer]):
         writer.write("Add")
 
@@ -107,6 +115,10 @@ struct Lit(Copyable, Movable, Writable):
     def eval(mut self) raises -> Int:
         """Original: eval() -> int."""
         return self.v
+
+    def same(mut self, other: Expr) raises -> Bool:
+        """Original: same(other: 'Expr') -> bool."""
+        return self.line == other.line_of()
 
     def write_to(self, mut writer: Some[Writer]):
         writer.write("Lit")
@@ -143,6 +155,10 @@ struct Neg(Copyable, Movable, Writable):
         """Original: eval() -> int."""
         return self.v
 
+    def same(mut self, other: Expr) raises -> Bool:
+        """Original: same(other: 'Expr') -> bool."""
+        return self.line == other.line_of()
+
     def write_to(self, mut writer: Some[Writer]):
         writer.write("Neg")
 
@@ -154,3 +170,14 @@ union Expr(Copyable, Movable, Writable):
     case Add(Add)
     case Lit(Lit)
     case Neg(Neg)
+
+    def line_of(self) -> Int:
+        match self:
+            case .Expr(ref p):
+                return p.line
+            case .Add(ref p):
+                return p.line
+            case .Lit(ref p):
+                return p.line
+            case .Neg(ref p):
+                return p.line

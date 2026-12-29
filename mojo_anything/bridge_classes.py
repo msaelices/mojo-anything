@@ -89,20 +89,21 @@ def layout(classes_spec: dict, taken: set[str]) -> dict[str, dict]:
     """Each class of a hierarchy (docs/hierarchies.md, a class with `base` in bridge.json): its
     root, the union it is a case of (named as the root is in Mojo), its case and its struct (the
     root's takes `_` until the name is free of `taken`, every Mojo name of the unit)."""
-    out, used = {}, set(taken)
+    out, used, renamed = {}, set(taken), {}
+    roots = sorted(n for n, info in classes_spec.items() if "base" in info and info["base"] is None)
+    for root in roots:  # by name: the same names whatever order the classes come in
+        struct = _mojo(root) + "_"
+        while struct in used:
+            struct += "_"
+        used.add(struct)
+        renamed[root] = struct
     for name in ordered(classes_spec):
         if "base" not in classes_spec[name]:
             continue
         root = name
         while classes_spec[root]["base"] is not None:
             root = classes_spec[root]["base"]
-        struct = _mojo(name)
-        if name == root:
-            struct = _mojo(root) + "_"
-            while struct in used:
-                struct += "_"
-            used.add(struct)
-        out[name] = {"root": root, "union": _mojo(root), "struct": struct, "case": _mojo(name)}
+        out[name] = {"root": root, "union": _mojo(root), "struct": renamed.get(name, _mojo(name)), "case": _mojo(name)}
     return out
 
 

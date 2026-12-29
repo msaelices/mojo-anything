@@ -872,7 +872,15 @@ def loose_fields(port_dir: Path) -> list[str] | None:
     if not spec.get("classes"):
         return None
     structs = bridge_classes.parse_structs(bridge._code_only(_read(port_dir / bridge.PORT_FILE)), lambda text: bridge.parse_port(text))
-    return [f"{name}.{f}" for name in spec["classes"] for f, t in structs.get(bridge.mojo_name(name), {}).get("fields", []) if re.search(r"\bPythonObject\b", t)]
+    lay = bridge.class_layout(spec["functions"], spec["classes"])  # a hierarchy's root struct is renamed
+    return [f"{name}.{f}" for name in spec["classes"] for f, t in structs.get(lay[name]["struct"] if name in lay else bridge.mojo_name(name), {}).get("fields", [])
+            if re.search(r"\bPythonObject\b", t)]
+
+
+def hierarchy_classes(port_dir: Path) -> list[str]:
+    """The bridged classes of a class hierarchy (docs/hierarchies.md), which gate does not check yet."""
+    spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
+    return sorted(n for n, info in spec.get("classes", {}).items() if "base" in info)
 
 
 def _checked(result: Result, name: str, fix_on_error: str, fn) -> Any:
@@ -1093,6 +1101,13 @@ def gate(
     if loose is not None:
         result.checks.append(Check("class-fields", not loose, ", ".join(loose[:6]),
                                    "give each field a Mojo type: a PythonObject field holds a Python value the port shares instead of owning"))
+
+    # hierarchies: bridge ports a class hierarchy before gate checks one (#85, step 3d).
+    if not c_unit:
+        hier = hierarchy_classes(port_dir)
+        if hier:
+            result.checks.append(Check("hierarchies", False, f"the port has a class hierarchy ({', '.join(hier)}): gate does not check one yet",
+                                       "wait for #85 (docs/hierarchies.md, step 3d), or port the unit without its hierarchy"))
 
     if c_unit:
         return _gate_c_rest(result, rec, verdict, port_dir, recording_dir, target, entries, counts, baseline, pins, update_baseline)

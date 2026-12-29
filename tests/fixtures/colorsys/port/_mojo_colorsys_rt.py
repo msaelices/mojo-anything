@@ -432,8 +432,8 @@ def call(function, *args):
 
 def unwrap(value: Any) -> Any:
     """A shim instance as the Mojo value it wraps (docs/classes.md); lists and tuples inside too."""
-    obj = getattr(type(value), "__slots__", ())
-    if "_mojo_anything_obj" in obj:
+    # A class of a hierarchy declares the slot on its root only (docs/hierarchies.md).
+    if any("_mojo_anything_obj" in vars(c).get("__slots__", ()) for c in type(value).__mro__):
         return value._mojo_anything_obj
     if isinstance(value, list):
         return [unwrap(v) for v in value]
