@@ -592,9 +592,12 @@ def _hierarchy_shim_class(name: str, info: dict, c: dict, signature, module: str
                   "        super().__init_subclass__(**kwargs)"]
     lines.append("")
     init_params = [p["name"] for p in info["init"]["params"]]
-    lines.append(f"    def __init__(self{', ' + signature(info['init']) if info['init']['params'] else ''}):")
-    lines += _checks(info["init"], c["init"], f"{name}.__init__", 8)
-    lines.append(f"        self._mojo_anything_obj = _mojo_anything_rt.call({union}._mojo_anything_new{ci}{''.join(f', _mojo_anything_rt.unwrap({n})' for n in init_params)})")
+    if info.get("abstract"):  # Python refuses to build it, before it reads the arguments
+        lines += ["    def __init__(self, *args, **kwargs):", f"        raise TypeError({info['abstract']!r})"]
+    else:
+        lines.append(f"    def __init__(self{', ' + signature(info['init']) if info['init']['params'] else ''}):")
+        lines += _checks(info["init"], c["init"], f"{name}.__init__", 8)
+        lines.append(f"        self._mojo_anything_obj = _mojo_anything_rt.call({union}._mojo_anything_new{ci}{''.join(f', _mojo_anything_rt.unwrap({n})' for n in init_params)})")
     for mi, (mname, fn) in enumerate(info["methods"].items()):
         if h["defined_in"][mname] != name:
             continue  # inherited from the base's class

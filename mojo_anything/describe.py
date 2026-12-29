@@ -266,7 +266,9 @@ def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.Cl
                 for t in targets:
                     if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == selfname and t.attr not in out["fields"]:
                         found = _field_type(stmt, hints)
-                        out["fields"][t.attr] = inherited.get(t.attr, found) if found == "PythonObject" else found
+                        if found == "PythonObject" and t.attr in inherited and _literal_fits(stmt.value, inherited[t.attr]):
+                            found = inherited[t.attr]
+                        out["fields"][t.attr] = found
     out["fields"] = [[name, t] for name, t in out["fields"].items()]
     return out
 
@@ -289,6 +291,13 @@ def _method_info(out: dict, name: str, member, bound, cls, module, classes: dict
 
 def _mangle(name: str, cls: str) -> str:
     return f"_{cls.lstrip('_')}{name}" if name.startswith("__") and not name.endswith("__") and cls.strip("_") else name
+
+
+def _literal_fits(value: ast.expr, mojo: str) -> bool:
+    """A literal whose own Python type is the one the Mojo type stands for (`"square"` for
+    String): only then may a field set from it take the base's type."""
+    own = {str: "String", bool: "Bool", int: "Int", float: "Float64"}
+    return isinstance(value, ast.Constant) and own.get(type(value.value)) == mojo
 
 
 def _field_type(stmt, hints: dict) -> str:

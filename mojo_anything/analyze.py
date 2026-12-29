@@ -876,8 +876,9 @@ def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[s
             judged = plan.hierarchy or [name]
             abstract = hierarchies.abstract_methods(name, source.classes) if plan.hierarchy else set()
             for stmt in cls.body:
+                # An abstract method is no method of the class (docs/hierarchies.md): its body is not scanned.
                 if isinstance(stmt, ast.FunctionDef) and not (stmt.name in abstract or plan.hierarchy and hierarchies.abstract_root(name, source.classes)
-                                                              and any(hierarchies.is_abstractmethod(d) for d in stmt.decorator_list)):
+                                                              and hierarchies.abstract_decorated(stmt, source.classes)):
                     findings += [f for f in Scan(analysis, source, f"{name}.{stmt.name}", set(), [stmt]).findings
                                  if not any(f["what"] in (f"class (class {c})",) or f["what"].startswith(tuple(f"{k} (class {c}{e}" for k in ("inheritance", "hierarchy instances") for e in "(,"))
                                             or f["why"].endswith(f"(through {c})") for c in judged)]

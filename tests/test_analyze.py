@@ -1290,8 +1290,17 @@ def test_an_abstract_root_is_a_hierarchy_and_its_abstract_methods_are_left_out(t
      "    @abstractmethod\n    def f(self) -> int:\n        return 0\n\n\nclass A(Base):\n    def f(self) -> int:\n        return super().f() + self.n\n",
      "Base.f is abstract"),
     # An ABC that is not abc's.
-    ("class ABC:\n    pass\n\n\nclass Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n\n"
+    ("from json import JSONEncoder as ABC\n\n\nclass Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n\n"
      "class A(Base):\n    def get(self) -> int:\n        return self.n\n", "`ABC` is not abc's"),
+    # Another decorator over @abstractmethod may drop the mark: judged as any decorated method.
+    ("from abc import ABC, abstractmethod\n\n\ndef plain(fn):\n    return fn\n\n\nclass Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n"
+     "    @plain\n    @abstractmethod\n    def f(self) -> int:\n        return 0\n\n\nclass A(Base):\n    def f(self) -> int:\n        return self.n\n",
+     "@plain is not in this version"),
+    # A class of the unit named ABC shadows abc's: it is a base like any other (here, one whose
+    # field the subclass never assigns).
+    ("from abc import ABC\n\n\nclass ABC:\n    def __init__(self):\n        self.x = 1\n\n    def hello(self) -> int:\n        return self.x\n\n\n"
+     "class Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n\nclass Leaf(Base):\n    pass\n",
+     "which Base's __init__ never assigns"),
     # A lone abstract class: no subclass, so no hierarchy.
     ("from abc import ABC\n\n\nclass Only(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n    def get(self) -> int:\n        return self.n\n",
      "a base from outside the unit"),

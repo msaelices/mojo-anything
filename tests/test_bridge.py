@@ -1546,3 +1546,22 @@ def test_an_abstract_root_is_ported_its_struct_refusing_as_python_does(tmp_path)
     result = diff.diff(tmp_path / "rec", out, str(unit))
     assert result.passed, result.text()
     assert gate.stub_lines(out, gate.faithful_not_implemented(out, str(unit))) == []
+    # Python refuses an abstract class before it reads the arguments: the shim too, whatever they are.
+    calls = ("import sys\nsys.path[:0] = sys.argv[1:]\nimport abstract_shapes_port as P\n"
+             "for args in [('x',), (), (1, 2, 3), (2**70,)]:\n"
+             "    try:\n        P.Shape(*args)\n    except TypeError as e:\n        print(e)\n"
+             "print(P.Square(2.0).describe(), isinstance(P.Square(1.0), P.Shape))\n")
+    run = subprocess.run([sys.executable, "-W", "error", "-c", calls, str(out)], capture_output=True, text=True, timeout=120)
+    message = spec["Shape"]["abstract"]
+    assert run.stdout.splitlines() == [message] * 4 + ["square: 4.0 True"], run.stdout + run.stderr
+
+
+def test_a_field_a_subclass_sets_from_a_literal_takes_the_bases_type_only_when_the_literal_has_it(tmp_path):
+    """`super().__init__("square")`: the field is the base's `name: str`, a String; a literal of
+    another type than the base's hint (2.5 for `n: int`) leaves it a PythonObject, as before."""
+    unit = tmp_path / "lit.py"
+    unit.write_text("class Base:\n    def __init__(self, name: str, n: int):\n        self.name = name\n        self.n = n\n\n\n"
+                    "class Leaf(Base):\n    def __init__(self):\n        super().__init__(\"leaf\", 2.5)\n")
+    bridge.new(str(unit), tmp_path / "port")
+    fields = dict(json.loads((tmp_path / "port" / "bridge.json").read_text())["classes"]["Leaf"]["fields"])
+    assert fields == {"name": "String", "n": "PythonObject"}, fields

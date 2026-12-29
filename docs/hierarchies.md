@@ -81,7 +81,10 @@ exists:
 - record records its constructor raising that `TypeError` (no method calls), and builds no
   instance of it as an argument; fuzz checks only the constructor;
 - bridge writes its struct whole: the fields, and every body (the constructor, the methods it
-  has) raising Python's own `TypeError`, so nothing in it is left to port;
+  has) raising Python's own `TypeError`, so nothing in it is left to port. The shim's class
+  raises that `TypeError` itself, before reading the arguments, as Python does; the struct is
+  never built. The message is Python's when bridge ran: after a Python upgrade that rewords it,
+  run `bridge new` again (record, on the new Python, records the new words);
 - `super().m()` reaching an abstract `m` is refused: its body is a placeholder, not behaviour.
 
 A lone abstract class (no subclass in the unit) has no instances and nothing to port: it stays
@@ -170,8 +173,9 @@ classes.md's recording applies per class, and the schema becomes `recording@3`:
   body, and `wrong-class-same-fields`, a method returning an instance of the base where the
   original returns one of the subclass, with the same fields; diff refuses each, by value (the
   class is part of an instance's value).
-- An abstract class: diff and fuzz compare its constructor's `TypeError`; a port that builds it
-  instead differs (`tests/test_bridge.py`).
+- An abstract class: diff and fuzz compare its constructor's `TypeError`, raised by the generated
+  shim whatever the arguments (`tests/test_bridge.py`); bridge check refuses a shim changed by
+  hand, so a port cannot build one.
 - The dispatch bridge generates (in the bindings, a case per class) is checked by every call
   recorded on each class. A dispatch the port writes itself, a union method matching on the
   case to call through a root-typed argument (`other.area()`), is checked only through the
