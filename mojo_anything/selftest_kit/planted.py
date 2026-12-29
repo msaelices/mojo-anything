@@ -83,6 +83,9 @@ class Shape:
     def grown(self) -> "Shape":
         return Shape(self.name + "+")
 
+    def kind(self) -> str:
+        raise NotImplementedError("kind")
+
 
 class Square(Shape):
     def label(self) -> str:
@@ -90,3 +93,6 @@ class Square(Shape):
 
     def grown(self) -> "Shape":
         return Square(self.name + "+")
+
+    def kind(self) -> str:
+        return "square"

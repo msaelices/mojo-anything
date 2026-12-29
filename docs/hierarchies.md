@@ -149,10 +149,16 @@ classes.md's recording applies per class, and the schema becomes `recording@3`:
 
 ### Checks this part needs
 
-- Selftest rows (docs/selftest.md): `wrong-dispatch`, a subclass's struct running its base's
+- Selftest rows (docs/selftest.md): `wrong-override`, a subclass's struct running its base's
   body, and `wrong-class-same-fields`, a method returning an instance of the base where the
   original returns one of the subclass, with the same fields; diff refuses each, by value (the
   class is part of an instance's value).
+- The dispatch bridge generates (in the bindings, a case per class) is checked by every call
+  recorded on each class. A dispatch the port writes itself, a union method matching on the
+  case to call through a root-typed argument (`other.area()`), is checked only through the
+  methods that use it: diff on the recorded calls, fuzz on fresh instances of each class.
+  Generating those union methods too, so each class's logic lives once, in its struct, is left
+  for later (#85).
 - A port cannot expose an `__eq__` the original lacks (the union's default, if it declares
   `Equatable`): the shim is generated and checked, defines exactly the special methods each
   original class defines, and never hands `==` to the bound type, so a class without `__eq__`

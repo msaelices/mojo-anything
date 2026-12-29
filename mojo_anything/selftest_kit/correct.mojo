@@ -106,6 +106,10 @@ struct Shape_(Copyable, Movable, Writable):
         """Original: grown() -> 'Shape'."""
         return Shape.Shape(Shape_(self.name + "+"))
 
+    def kind(mut self) raises -> String:
+        """Original: kind() -> str."""
+        raise Error("NotImplementedError: kind")
+
     def write_to(self, mut writer: Some[Writer]):
         writer.write("Shape")
 
@@ -130,6 +134,10 @@ struct Square(Copyable, Movable, Writable):
     def grown(mut self) raises -> Shape:
         """Original: grown() -> 'Shape'."""
         return Shape.Square(Square(self.name + "+"))
+
+    def kind(mut self) raises -> String:
+        """Original: kind() -> str."""
+        return "square"
 
     def write_to(self, mut writer: Some[Writer]):
         writer.write("Square")

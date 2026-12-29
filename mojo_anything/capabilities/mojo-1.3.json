@@ -51,7 +51,7 @@
       "id": "inheritance",
       "python": "class inheritance",
       "status": "unsupported",
-      "note": "A struct conforms to traits only; share behavior through a trait and generic functions. A closed hierarchy matched by kind can be a tagged union (`tagged-union`): `union` with a payload per case (`enum` when no case has one), read with `match`. The tools port a closed hierarchy of the unit that way, its classes named with `--fn` or found in the unit (docs/hierarchies.md); a function that builds or reads its instances stays unported, as for any class.",
+      "note": "A struct conforms to traits only; share behavior through a trait and generic functions. A closed hierarchy matched by kind can be a tagged union (`tagged-union`): `union` with a payload per case (`enum` when no case has one), read with `match`. The tools port a closed hierarchy of the unit's own classes that way (docs/hierarchies.md); this entry is what a hierarchy from elsewhere (another module, a base from outside the unit) meets.",
       "fallback": "none",
       "probes": [
         {

@@ -44,6 +44,7 @@ from mojo_anything import command
 
 import argparse
 import array
+import ast
 import copy
 import hashlib
 import json
@@ -320,6 +321,62 @@ def mentions(port_dir: Path, words: list[str], patterns: list[re.Pattern]) -> li
     for path in own_mojo_files(port_dir):
         for number, line in enumerate(without_comments(_read(path)).splitlines(), start=1):
             if any(r.search(line) for r in regexes):
+                out.append(f"{path.relative_to(port_dir)}:{number}: {line.strip()[:80]}")
+    return out
+
+
+_NOT_IMPLEMENTED = re.compile(r'Error\(\s*"NotImplementedError')
+
+
+def _raises_not_implemented(fn: ast.AST) -> bool:
+    return any(isinstance(n, ast.Raise) and n.exc is not None and ast.unparse(n.exc).split("(")[0] == "NotImplementedError"
+               for n in ast.walk(fn))
+
+
+def faithful_not_implemented(port_dir: Path, target: str) -> set[tuple[str | None, str]]:
+    """The port's definitions that may raise NotImplementedError, as (struct or None, def): those
+    whose original raises it (an abstract method, ported as written: docs/hierarchies.md), each
+    struct's copy of an inherited one included."""
+    from mojo_anything import analyze
+
+    try:
+        tree = ast.parse(analyze.resolve_target(target).read_text("utf-8"))
+    except Exception:  # noqa: BLE001 - an original that cannot be read: nothing is allowed
+        return set()
+    spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
+    defs = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+    out = {(None, bridge.mojo_name(n)) for n, d in defs.items() if isinstance(d, ast.FunctionDef) and n in spec["functions"] and _raises_not_implemented(d)}
+    classes = spec.get("classes", {})
+    lay = bridge.class_layout(spec["functions"], classes)
+
+    def raises(owner: str, method: str) -> bool:
+        cls = defs.get(owner)
+        fn = next((s for s in cls.body if isinstance(s, ast.FunctionDef) and s.name == method), None) if isinstance(cls, ast.ClassDef) else None
+        return fn is not None and _raises_not_implemented(fn)
+
+    for name, info in classes.items():
+        struct = lay[name]["struct"] if name in lay else bridge.mojo_name(name)
+        out |= {(struct, bridge.mojo_name(m)) for m in info["methods"] if raises(info.get("defined_in", {}).get(m, name), m)}
+        out |= {(struct, c) for c, fn in info.get("copies", {}).items() if raises(fn["owner"], fn["method"])}
+    return out
+
+
+def placeholders(port_dir: Path, allowed: set[tuple[str | None, str]]) -> list[str]:
+    """Lines raising NotImplementedError in the port's own Mojo code, outside the definitions whose
+    original raises it: a function left unported under another message than bridge's stub."""
+    out = []
+    for path in own_mojo_files(port_dir):
+        struct = fn = None
+        for number, line in enumerate(without_comments(_read(path)).splitlines(), start=1):
+            if m := re.match(r"(struct|union)\s+(\w+)", line):
+                struct, fn = m.group(2), None
+            elif m := re.match(r"def\s+(\w+)", line):
+                struct, fn = None, m.group(1)
+            elif m := re.match(r"    def\s+(\w+)", line):
+                fn = m.group(1)
+            elif line[:1].strip():
+                struct = fn = None
+            if _NOT_IMPLEMENTED.search(line) and STUB_MARK not in line and (struct, fn) not in allowed:
                 out.append(f"{path.relative_to(port_dir)}:{number}: {line.strip()[:80]}")
     return out
 
@@ -1087,7 +1144,7 @@ def gate(
         result.checks.append(Check("tests-ratchet", not fewer, "; ".join(fewer), "tests are never removed to pass: restore them"))
 
     # stubs.
-    stubs = mentions(port_dir, [], [re.compile(re.escape(STUB_MARK))])
+    stubs = mentions(port_dir, [], [re.compile(re.escape(STUB_MARK))]) + placeholders(port_dir, set() if c_unit else faithful_not_implemented(port_dir, target))
     result.checks.append(Check("stubs", not stubs, "; ".join(stubs[:5]), "port every function: replace bridge's stubs"))
 
     # class-fields: a PythonObject field would let a shared, mutable value through (docs/classes.md).

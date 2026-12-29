@@ -25,11 +25,11 @@ def _found(report: dict, kind: str) -> list[tuple[str, int, str]]:
 
 
 def test_a_function_that_uses_a_class_hierarchy_is_left_out_at_the_class_that_inherits():
-    """The hierarchy itself is ported (docs/hierarchies.md); a function using its instances is not,
-    as a function using any class is not."""
+    """The hierarchy itself is ported (docs/hierarchies.md); a function using its instances is not
+    yet, unlike one using a class on its own."""
     report = _run("shapes.py")
     assert report["verdict"] == analyze.PORTABLE and report["ported_classes"] == ["Shape", "Square"]
-    assert report["left_out"]["total_area"].startswith("shapes.py:9: inheritance (class Square(Shape))"), report["left_out"]
+    assert report["left_out"]["total_area"].startswith("shapes.py:9: hierarchy instances (class Square(Shape)): a function that builds"), report["left_out"]
 
 
 def test_a_generator_is_refused_at_its_def():
@@ -409,7 +409,7 @@ def test_every_definition_of_a_name_is_judged(tmp_path):
             def f(x):
                 return B()
         ''')
-    assert "f" in report["left_out"] and "inheritance" in report["left_out"]["f"], report["left_out"]
+    assert "f" in report["left_out"] and "hierarchy instances" in report["left_out"]["f"], report["left_out"]
 
 
 def test_an_installed_package_is_scanned_though_it_lives_under_the_stdlib_folder(tmp_path, monkeypatch):

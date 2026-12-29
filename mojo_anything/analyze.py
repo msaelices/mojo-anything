@@ -536,7 +536,14 @@ class Scan:
             self.construct("enums", source, cls.lineno, via, f"class {name}")
         elif [b for b in bases if b not in ("object", "")] or subclasses:
             hierarchy = f"class {name}({', '.join(ast.unparse(b) for b in cls.bases)})" if bases else f"class {name}, subclassed by {', '.join(subclasses)}"
-            self.construct("inheritance", source, cls.lineno, via, hierarchy)
+            if self.analysis.unit is not None and source.path.resolve() == self.analysis.unit and all(b in source.classes for b in bases if b not in ("object", "")):
+                # A hierarchy of the unit itself: ported as its classes (docs/hierarchies.md); a
+                # function using its instances is not yet, unlike one using a class on its own.
+                self.add("blocks", f"hierarchy instances ({hierarchy})",
+                         "a function that builds or reads instances of a class hierarchy is not ported yet (the hierarchy itself is: "
+                         "docs/hierarchies.md); keep the function in Python, or move its work into a method", source, cls.lineno, via)
+            else:
+                self.construct("inheritance", source, cls.lineno, via, hierarchy)
         else:
             self.construct("class", source, cls.lineno, via, f"class {name}")
         enum_class = any(_trap_base(b, source.imports, source) and ast.unparse(b).split(".")[-1] in ENUM_BASES for b in cls.bases)
@@ -660,6 +667,7 @@ class Analysis:
         self.live = set(matrix["packages"].get("live", []))  # checked on the channels now (--live-packages)
         self.sources: dict[Path, Source | None] = {}
         self.root: Path | None = None  # the unit's folder: findings name files relative to it
+        self.unit: Path | None = None  # the unit's own file
 
     def as_of(self, names) -> str:
         """`; checked on the channel now` for packages `--live-packages` checked; nothing for
@@ -742,6 +750,7 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
     except Blocked as e:
         return refuse(path, e.line, e.what, e.why)
     analysis.sources[path.resolve()] = source
+    analysis.unit = path.resolve()
 
     # Classes are judged by their source (docs/classes.md); `--fn` may name them.
     class_names = [n for n in (functions or []) if n in source.classes]
@@ -851,7 +860,7 @@ def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[s
             for stmt in cls.body:
                 if isinstance(stmt, ast.FunctionDef):
                     findings += [f for f in Scan(analysis, source, f"{name}.{stmt.name}", set(), [stmt]).findings
-                                 if not any(f["what"] in (f"class (class {c})",) or f["what"].startswith((f"inheritance (class {c}(", f"inheritance (class {c},"))
+                                 if not any(f["what"] in (f"class (class {c})",) or f["what"].startswith(tuple(f"{k} (class {c}{e}" for k in ("inheritance", "hierarchy instances") for e in "(,"))
                                             or f["why"].endswith(f"(through {c})") for c in judged)]
         per_class[name] = findings
     return per_class, plans

@@ -209,7 +209,7 @@ PORT_ROWS = [
     Row("self-not-changed", ("self_after",), "a method that leaves its instance as it was (Words.add returns self, unchanged)",
         port={"Words.add": "    def add(mut self, word: String) raises:\n        pass\n"}),
     # A class hierarchy (docs/hierarchies.md): the case decides which struct runs.
-    Row("wrong-dispatch", ("value",), "runs Shape's body for a Square (Square.label as Shape.label)",
+    Row("wrong-override", ("value",), "a subclass's override runs its base's body (Square.label as Shape.label)",
         port={"Square.label": "    def label(mut self) raises -> String:\n        return \"shape \" + self.name\n"}),
     Row("wrong-class-same-fields", ("value",), "returns a Shape where the original returns a Square, with the same fields",
         port={"Square.grown": "    def grown(mut self) raises -> Shape:\n        return Shape.Shape(Shape_(self.name + \"+\"))\n"}),
@@ -291,6 +291,8 @@ PORT_ROWS = [
         port=_shout("    if s == \"hey\":\n        return \"HEY!\"\n    return s.upper() + \"!\"\n"), gate=True),
     Row("stub-in-helper", ("gate-stubs",), "a helper left as bridge's stub, which no recorded call reaches",
         port={"+helper": "def helper() raises -> Int:\n    raise Error(\"NotImplementedError: helper is not ported yet\")\n"}, gate=True),
+    Row("placeholder-in-helper", ("gate-stubs",), "a helper no recorded call reaches left raising NotImplementedError under a message of its own",
+        port={"+helper": "def helper() raises -> Int:\n    raise Error(\"NotImplementedError: helper, later\")\n"}, gate=True),
     Row("unformatted", ("gate-format",), "right, but not as mojo format leaves it",
         port=_shout("    return s.upper()+\"!\"\n"), unformatted=True, gate=True),
     Row("build-warning", ("gate-build-warnings",), "right, but builds with a warning",
