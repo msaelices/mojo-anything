@@ -202,8 +202,8 @@ it too: an unshared DAG can be exponentially larger.
 
 - **Numbering is per case.** A fixed walk visits the case's values in this order: `self`, `args`
   (in order), `kwargs` (in the order the case holds them), then `ok` or `err`, `args_after`,
-  `kwargs_after`, `self_after`; inside each value, containers in order and an instance's fields in field order,
-  depth first. The first time the walk meets an instance it is encoded as `$obj` with a number
+  `kwargs_after`, `self_after`; inside each value, containers in order and an instance's fields
+  in field order, depth first. The first time the walk meets an instance it is encoded as `$obj` with a number
   (`{"$obj": [cls, fields, k]}`, `k` counting from 0 in walk order: a third element, so markers keep
   one key); each later meeting is
   `{"$ref": k}`. Equal graphs with equal sharing then encode to equal bytes, keeping the schema's
