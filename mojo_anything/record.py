@@ -467,7 +467,9 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
                 changed = True
         for name in list(kept):
             if name in bases:
-                gone = next((c for c in bases if root(c) == root(name) and c not in kept), None)
+                out = [c for c in bases if root(c) == root(name) and c not in kept]
+                # Name the class that caused it, not one that followed it.
+                gone = next((c for c in out if not report.skipped.get(c, "").startswith("refused with its hierarchy")), out[0] if out else None)
                 if gone is not None:
                     report.skipped[name] = f"refused with its hierarchy: {gone} " + report.skipped.get(gone, "was not recorded")
                     del kept[name], unit[name]
