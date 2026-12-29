@@ -31,6 +31,16 @@ tolerance.
 The more work a call does, the bigger the gain. Very short calls gain little (6-letter words,
 5x; 16 characters of text, 3.7x), because the time goes to getting into and out of Mojo.
 
+And one C port, called from C, against the original built with `cc -O2`:
+
+| Code | Input | C | Mojo port | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| [CRC-32 (FreeBSD)](demo/crc32/README.md) | 4 KiB | 8.37 µs | 1.99 µs | **4.2x** |
+| | 1 MiB | 2.15 ms | 510 µs | **4.2x** |
+
+The straight C port ran as fast as the original; the gain is the optimization step's
+(slicing-by-8), checked against the recording like the rest.
+
 ## Quick start
 
 In Claude Code:
