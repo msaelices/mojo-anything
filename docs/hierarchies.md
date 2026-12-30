@@ -236,8 +236,9 @@ with `ref self` the same getter is mutable, so bridge generates it and refresh c
 unchanged. Mojo has no private fields (a struct's storage fields can be assigned from anywhere),
 so in the port's files, outside the code bridge generates (the `Arena` and the id structs), gate
 refuses any mention of the storage fields (one `List` per hierarchy), any id built by hand or its
-index read (`ExprId(k)`, `id.i`), and any pointer, `rebind`, `bitcast` or origin cast taken from an `Arena` value or from
-a reference `arena[id]` returns (it points into the storage); each has a selftest row.
+index read (`ExprId(k)`, `id.i`), and any pointer, `rebind`, `bitcast` or origin cast taken from
+an `Arena` value or from a reference `arena[id]` returns (it points into the storage); each has a
+selftest row.
 
 Indices and no pointers are what the fastest kernels use. A node is never copied into another
 arena, so each node has one index for its whole life, and sharing is exactly what the code built:
