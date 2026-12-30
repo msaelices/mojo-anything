@@ -127,8 +127,11 @@ def _write(path: Path, text: str) -> None:
 
 def stub(name: str, fn: dict) -> str:
     params = []
+    arena = {"mut": "mut arena: Arena", "read": "arena: Arena"}.get(fn.get("arena"))  # docs/hierarchies.md, part 2
+    if arena:
+        params.append(arena)
     for p in fn["params"]:
-        mut = "mut " if p["name"] in fn["mutates"] and p["mojo"].startswith("List[") else ""
+        mut = "mut " if p["name"] in fn["mutates"] and p["mojo"].startswith("List[") and not fn.get("arena") else ""
         params.append(f"{mut}{mojo_name(p['name'])}: {p['mojo']}")
     returns = "" if fn["returns"] == "NoneType" else f" -> {fn['returns']}"
     arrays = [p["name"] for p in fn["params"] if p.get("array")]
@@ -166,10 +169,14 @@ def port_template(module: str, functions: dict, classes: dict | None = None) -> 
     if classes:
         body += "\n\n" + bridge_classes.MARKER_STRUCT
         lay = class_layout(functions, classes)
+        roots = bridge_classes.arena_roots(classes, lay)
+        if roots:  # classes whose fields hold instances (docs/hierarchies.md, part 2)
+            body += "\n\n" + bridge_classes.arena_stub(roots)
+        ids = frozenset(node for node, _, _ in roots)
         names = bridge_classes.ordered(classes)
         for i, name in enumerate(names):
             info = classes[name]
-            body += "\n\n" + bridge_classes.struct_stub(name, info, stub, lay[name]["struct"] if name in lay else None)
+            body += "\n\n" + bridge_classes.struct_stub(name, info, stub, lay[name]["struct"] if name in lay else None, ids)
             root = lay.get(name, {}).get("root")
             if root is not None and not any(lay.get(n, {}).get("root") == root for n in names[i + 1:]):  # its hierarchy's last class
                 cases = [(e["case"], e["struct"]) for e in lay.values() if e["root"] == root]
@@ -415,6 +422,28 @@ def _check_spec(spec: dict) -> None:
                     ast.literal_eval(p["default"])
                 except (ValueError, SyntaxError):
                     raise BridgeFailed(f"{BRIDGE_FILE}: {name}: the default of {p['name']} is not a literal") from None
+    _check_arena_spec(spec, seen)
+
+
+def _check_arena_spec(spec: dict, seen: dict[str, str]) -> None:
+    """The arena's part of bridge.json (docs/hierarchies.md, part 2): each graph class's id type a
+    name of its own, and how each function or method takes the arena."""
+    from mojo_anything.bridge_classes import ARENA
+
+    ids = _graph_ids(spec)
+    if not all(type(node) is str and re.fullmatch(r"[A-Za-z_]\w*Id", node) for node in ids):
+        raise BridgeFailed(f"{BRIDGE_FILE}: a class's `node` is not an id type's name")
+    for name in [*ids, ARENA] if ids else []:
+        if name in seen:
+            raise BridgeFailed(f"{name} is a name the port's arena needs (docs/hierarchies.md, part 2), and {seen[name]} has it too: rename it in the original")
+        seen[name] = "the arena bridge writes"
+    fns = [*spec["functions"].values(), *(fn for info in spec.get("classes", {}).values()
+                                          for fn in [info["init"], *info["methods"].values(), *info.get("copies", {}).values()])]
+    for fn in fns:
+        if fn.get("arena") not in (None, "read", "mut") or fn.get("arena") and not ids:
+            raise BridgeFailed(f"{BRIDGE_FILE}: `arena` must be read or mut, for a unit with classes whose fields hold instances")
+        if fn.get("arena") and any(p["name"] in ("me", "arena") for p in fn["params"]):
+            raise BridgeFailed(f"{BRIDGE_FILE}: a parameter named `me` or `arena` would clash with the ones the port's arena takes: rename it in the original")
 
 
 def _array_type(text: str, mut: bool) -> mojo_types.MojoType:
@@ -447,15 +476,25 @@ def _view_type(text: str, mut: bool, held: str = "View") -> mojo_types.MojoType:
     raise UnsupportedType(f"{what} parameter is `Span[E, _]`, E {whose} element type ({', '.join(mojo_types.ARRAY_ELEMENTS)}), or PythonObject; got {text!r}")
 
 
+def _graph_ids(spec: dict) -> list[str]:
+    """The arena's id types (docs/hierarchies.md, part 2): one per graph class's hierarchy."""
+    return list(dict.fromkeys(info["node"] for info in spec.get("classes", {}).values() if "node" in info))
+
+
 def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str]]:
     """Each function of bridge.json against port.mojo; returns parsed types and warnings."""
+    from mojo_anything.bridge_classes import node_type
+
     problems, warnings, typed = [], [], {}
     for name, fn in spec["functions"].items():
         mname = mojo_name(name)
         if mname not in port:
             problems.append(f"{name}: not defined at the top level of {PORT_FILE}" + (f" (as {mname})" if mname != name else ""))
             continue
-        params = port[mname]["params"]
+        params, more = _arena_params(name, fn, port[mname]["params"], None)
+        if more:
+            problems += more
+            continue
         if port[mname]["parametric"]:
             problems.append(f"{name}: has compile-time parameters; the bindings need one concrete signature")
             continue
@@ -465,13 +504,17 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
         if len(params) != len(fn["params"]):
             problems.append(f"{name}: the original takes {len(fn['params'])} parameters ({', '.join(p['name'] for p in fn['params'])}), the port takes {len(params)}; keep them in the same order")
             continue
+        ids = frozenset(_graph_ids(spec))
         try:
             types = [_array_type(t, mut) if original.get("array") else _view_type(t, mut) if original.get("view")
-                     else _view_type(t, mut, "NDArray") if original.get("ndarray") else mojo_types.parse(t)
+                     else _view_type(t, mut, "NDArray") if original.get("ndarray") else node_type(t, ids) or mojo_types.parse(t)
                      for (_, mut, t), original in zip(params, fn["params"])]
-            returns = mojo_types.parse(port[mname]["returns"])
+            returns = node_type(port[mname]["returns"], ids) or mojo_types.parse(port[mname]["returns"])
         except UnsupportedType as e:
             problems.append(f"{name}: {e}")
+            continue
+        if any(isinstance(t, tuple) for t in [*types, returns]):  # graph instances: no conversion checks apply
+            typed[name] = {"params": params, "types": types, "returns": returns}
             continue
         for i, ((pname, mut, _), t, original) in enumerate(zip(params, types, fn["params"])):
             if t.name == "NoneType":
@@ -664,17 +707,25 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
         if not bridge_classes.marker_ok(code):
             problems.append(f"the `{bridge_classes.MARKER}` struct must be exactly, once:\n" + bridge_classes.MARKER_STRUCT)
         problems += bridge_classes.check_unions(lay, code)
+        roots = bridge_classes.arena_roots(spec["classes"], lay)
+        if roots:  # docs/hierarchies.md, part 2
+            problems += bridge_classes.arena_ok(code, roots)
+        ids = frozenset(node for node, _, _ in roots)
         for ci, (name, info) in enumerate(spec["classes"].items()):
             struct_name = lay[name]["struct"] if name in lay else mojo_name(name)
             struct = structs.get(struct_name)
             raw_body = code[struct["span"][0]:struct["span"][1]] if struct else None  # comments and strings blanked
-            classes_typed[name], more, warn = bridge_classes.check_class(name, info, struct, raw_body, _check_method, names, struct_name)
+            classes_typed[name], more, warn = bridge_classes.check_class(name, info, struct, raw_body, _check_method, names, struct_name, ids)
             if name in lay and classes_typed[name]:
                 classes_typed[name]["hierarchy"] = {**lay[name], "index": ci, "base": info["base"], "defined_in": info["defined_in"]}
             problems += more
             warnings += warn
         if problems:
             raise BridgeFailed(f"{PORT_FILE} does not match the original's classes:\n  " + "\n  ".join(problems))
+    if _graph_ids(spec):  # docs/hierarchies.md, part 2: the stubs check, the bindings are not written yet
+        from mojo_anything import graphs
+
+        raise BridgeFailed(f"{PORT_FILE} matches the original, but no bindings are written yet for its classes whose fields hold instances: {graphs.NOT_BUILT}")
     files = {
         f"{ext_name(spec['module'])}.mojo": bindings(spec["module"], typed, classes_typed),
         f"{shim_name(spec['module'])}.py": shim(spec, typed, classes_typed),
@@ -683,17 +734,40 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
     return files, warnings
 
 
-def _check_method(label: str, fn: dict, sig: dict, struct_names: set[str], is_init: bool = False) -> tuple[dict, list[str]]:
-    """A method or constructor of a struct against the original's, without `self`."""
+def _arena_params(label: str, fn: dict, params: list, node: str | None) -> tuple[list, list[str]]:
+    """The leading parameters a function or method holding graph instances takes (docs/hierarchies.md,
+    part 2): `me: XId` for a graph class's method, then the arena, `mut` when it builds a node.
+    Returns the parameters after them, and the problems."""
+    want = ([("me", False, node)] if node is not None else []) + ([("arena", fn["arena"] == "mut", "Arena")] if fn.get("arena") else [])
+    if not want:
+        return params, []
+    got = [(n, mut, " ".join((t or "").split())) for n, mut, t in params[:len(want)]]
+    if got != want:
+        text = ", ".join(f"{'mut ' if mut else ''}{n}: {t}" for n, mut, t in want)
+        why = " (it builds a node)" if fn["arena"] == "mut" else ""
+        return params, [f"{label}: its first parameters must be `{text}`{why} (docs/hierarchies.md, part 2)"]
+    return params[len(want):], []
+
+
+def _check_method(label: str, fn: dict, sig: dict, struct_names: set[str], is_init: bool = False,
+                  ids: frozenset[str] = frozenset(), node: str | None = None) -> tuple[dict, list[str]]:
+    """A method or constructor of a struct against the original's, without `self` (and without
+    `me` and the arena, for one holding graph instances)."""
+    from mojo_anything.bridge_classes import node_type
+
     problems = []
-    params = [p for p in sig["params"] if p[0] != "self"]
+    if node is not None and not is_init and any(p[0] == "self" and p[1] for p in sig["params"]):
+        return {}, [f"{label}: `self` must be read-only (no `mut self`): an instance of a class whose fields hold instances never changes"]
+    params, problems = _arena_params(label, fn, [p for p in sig["params"] if p[0] != "self"], None if is_init else node)
+    if problems:
+        return {}, problems
     if any(t is None for _, _, t in params):
         return {}, [f"{label}: write every parameter with a type (no *args, / or *)"]
     if len(params) != len(fn["params"]):
         return {}, [f"{label}: the original takes {len(fn['params'])} parameters ({', '.join(p['name'] for p in fn['params'])}), the port takes {len(params)}; keep them in the same order"]
 
     def parse(text):
-        return ("instance", text) if text in struct_names else mojo_types.parse(text)
+        return node_type(text, ids) or (("instance", text) if text in struct_names else mojo_types.parse(text))
 
     try:
         types = [parse(t) for _, _, t in params]

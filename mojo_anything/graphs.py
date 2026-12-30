@@ -98,6 +98,39 @@ def graph_classes(classes: dict[str, ast.ClassDef]) -> set[str]:
         graph = grown
 
 
+def builders(graph: set[str], tree: ast.Module) -> set[tuple[str | None, str]]:
+    """The functions and methods (class or None, name) that build a node: their body calls a graph
+    class's constructor, or calls (by name, conservatively: any method or function so named) one
+    that does. Their port takes `mut arena` (docs/hierarchies.md, part 2)."""
+    defs: dict[tuple[str | None, str], ast.FunctionDef] = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            defs[(None, node.name)] = node
+        elif isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef):
+                    defs[(node.name, item.name)] = item
+    calls: dict[tuple[str | None, str], set[str]] = {}
+    out: set[tuple[str | None, str]] = set()
+    for key, fn in defs.items():
+        names = set()
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Call):
+                if isinstance(n.func, ast.Name):
+                    names.add(n.func.id)
+                elif isinstance(n.func, ast.Attribute):
+                    names.add(n.func.attr)
+        calls[key] = names
+        if names & graph:
+            out.add(key)
+    while True:
+        built = {name for _, name in out}
+        more = {key for key, names in calls.items() if key not in out and names & built}
+        if not more:
+            return out
+        out |= more
+
+
 def _fields(name: str, classes: dict[str, ast.ClassDef]) -> set[str]:
     """The fields the `__init__`s of a class's chain assign on `self`."""
     out = set()

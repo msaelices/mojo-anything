@@ -800,6 +800,11 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
         strings = {p["name"] for p in fn["params"] if p["mojo"] == "String"}
         findings = Scan(analysis, source, name, strings).findings
         findings += _boundary(name, fn, node, path.name)
+        if fn.get("arena"):  # it takes or returns instances of a graph class (docs/hierarchies.md, part 2)
+            from mojo_anything import graphs
+
+            findings.append({"kind": "blocks", "what": "fields holding instances", "why": graphs.NOT_BUILT,
+                             "path": path.name, "line": node.lineno, "function": name})
         per_function[name] = findings
     for name, finding in unfit.items():
         per_function[name] = [finding]

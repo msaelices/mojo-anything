@@ -1331,8 +1331,10 @@ def test_a_tree_of_immutable_instances_is_judged_a_graph():
     report = analyze.analyze_unit(str(FIXTURES / "graph_expr.py"), None, matrix=MATRIX)
     blocks = [f for f in report["findings"] if f["kind"] == "blocks"]
     graph = {n for f in blocks if f["what"] == "fields holding instances" for n in f["functions"]}
-    assert graph == {"Expr", "Lit", "Add", "Pair"}, blocks
-    assert {f["what"] for f in blocks} <= {"fields holding instances", "record"}, blocks
+    # The functions taking them (pick, double) wait for the bindings too (step 5c's stubs give
+    # them the arena), as does a function reading a hierarchy's instances.
+    assert graph == {"Expr", "Lit", "Add", "Pair", "pick", "double"}, blocks
+    assert {f["what"] for f in blocks if not f["what"].startswith("hierarchy instances")} <= {"fields holding instances", "record"}, blocks
     assert all(graphs.NOT_BUILT == f["why"] for f in blocks if f["what"] == "fields holding instances")
 
 

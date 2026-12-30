@@ -1519,6 +1519,97 @@ def test_two_hierarchies_whose_roots_clash_when_renamed_get_the_same_names_from_
     assert "union Foo(Copyable, Movable, Writable):\n    case Foo(Foo__)" in text and "union Foo_(Copyable, Movable, Writable):\n    case Foo_(Foo___)" in text
 
 
+GRAPH_EXPR = FIXTURES / "analyze" / "graph_expr.py"
+
+
+def _graph_new(tmp_path, monkeypatch, source: Path = GRAPH_EXPR):
+    """bridge new on a unit with graph classes (docs/hierarchies.md, part 2). analyze blocks them
+    until the bindings exist (graphs.NOT_BUILT), so its verdict is skipped here; refresh, inside,
+    checks the stubs it just wrote and then stops at the bindings."""
+    from mojo_anything import graphs
+
+    unit = tmp_path / source.name
+    shutil.copy(source, unit)
+    monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
+    with pytest.raises(BridgeFailed, match="no bindings are written yet") as e:
+        bridge.new(str(unit), tmp_path / "port")
+    assert graphs.NOT_BUILT in str(e.value)
+    return tmp_path / "port"
+
+
+def test_graph_classes_hold_typed_ids_and_take_the_arena(tmp_path, monkeypatch):
+    """A field, parameter or result holding instances of a graph class is its hierarchy's id
+    (`ExprId`, `Optional[ExprId]`, `List[ExprId]`); a graph class's method takes a read-only
+    `self`, its own id and the arena (`mut` when it builds a node, as any method of that name in
+    the hierarchy does); a method returning `self` returns its id; a function holding ids takes
+    the arena first."""
+    out = _graph_new(tmp_path, monkeypatch)
+    spec = json.loads((out / "bridge.json").read_text())
+    classes = spec["classes"]
+    assert classes["Add"]["fields"] == [["a", "ExprId"], ["b", "ExprId"]] and classes["Add"]["node"] == "ExprId"
+    assert classes["Pair"]["fields"] == [["items", "List[ExprId]"], ["tag", "Optional[ExprId]"]] and classes["Pair"]["node"] == "PairId"
+    assert classes["Expr"]["returns_self"] == [] and classes["Expr"]["methods"]["whnf"]["returns"] == "ExprId"
+    assert {c: classes[c]["methods"]["whnf"]["arena"] for c in ("Expr", "Lit", "Add")} == {"Expr": "mut", "Lit": "mut", "Add": "mut"}
+    assert classes["Add"]["methods"]["eval"]["arena"] == "read"
+    assert spec["functions"]["pick"]["arena"] == "read" and spec["functions"]["double"]["arena"] == "mut"
+    stubs = (out / "port.mojo").read_text()
+    for line in ["def pick(arena: Arena, e: ExprId, f: ExprId, first: Bool) raises -> ExprId:",
+                 "def double(mut arena: Arena, e: ExprId) raises -> ExprId:",
+                 "    def eval(self, me: ExprId, arena: Arena) raises -> Int:",
+                 "    def whnf(self, me: ExprId, mut arena: Arena) raises -> ExprId:",
+                 "    def __init__(out self, arena: Arena, a: ExprId, b: ExprId) raises:",
+                 "    def __init__(out self, *, from_state: FromState, var a: ExprId, var b: ExprId):\n        self.a = a\n",
+                 "    var _nodes_Expr: List[Expr]\n    var _nodes_Pair: List[Pair]\n",
+                 "    def __getitem__(self, id: ExprId) -> ref[origin_of(self._nodes_Expr[0])] Expr:",
+                 "    def add(mut self, var node: Pair) -> PairId:",
+                 "@fieldwise_init\nstruct ExprId(Equatable, TrivialRegisterPassable, Writable):\n    var i: Int\n"]:
+        assert line in stubs, line
+    # The stubs compile, and the arena holds both hierarchies' nodes.
+    program = out.parent / "program.mojo"
+    program.write_text(stubs + "\n\ndef main() raises:\n    var arena = Arena()\n"
+                       "    var two = arena.add(Expr.Lit(Lit(from_state=FromState(), v=2)))\n"
+                       "    var p = arena.add(Pair(from_state=FromState(), items=[two, two], tag=Optional(two)))\n"
+                       "    print(len(arena[p].items), arena[two])\n")
+    run = subprocess.run(["mojo", "run", str(program)], capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0 and run.stdout.strip() == "2 Expr.Lit(Lit)", run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("old, new, why", [
+    ("def whnf(self, me: ExprId, mut arena: Arena) raises -> ExprId:\n        \"\"\"Original: whnf() -> graph_expr.Expr",
+     "def whnf(self, me: ExprId, arena: Arena) raises -> ExprId:\n        \"\"\"Original: whnf() -> graph_expr.Expr",
+     "Add.whnf: its first parameters must be `me: ExprId, mut arena: Arena` (it builds a node)"),
+    ("def left(self, me: ExprId, arena: Arena)", "def left(mut self, me: ExprId, arena: Arena)", "Add.left: `self` must be read-only"),
+    ("def left(self, me: ExprId, arena: Arena)", "def left(self, arena: Arena)", "Add.left: its first parameters must be `me: ExprId, arena: Arena`"),
+    ("def double(mut arena: Arena", "def double(arena: Arena", "double: its first parameters must be `mut arena: Arena`"),
+    ("        return self._nodes_Expr[id.i]", "        return self._nodes_Pair[id.i]", "`struct Arena` must be exactly"),
+    ("@fieldwise_init\nstruct PairId", "struct PairId", "`struct PairId` must be exactly"),
+])
+def test_refresh_checks_the_arena_and_its_parameters(tmp_path, monkeypatch, old, new, why):
+    """The generated arena block is bridge's, statement for statement (however `mojo format` lays
+    it out); the `me` and arena parameters are as the original's code needs them."""
+    out = _graph_new(tmp_path, monkeypatch)
+    port = out / "port.mojo"
+    subprocess.run(["mojo", "format", str(port)], capture_output=True, timeout=120)
+    with pytest.raises(BridgeFailed, match="no bindings are written yet"):  # formatted, it still matches
+        bridge.refresh(out)
+    text = port.read_text()
+    old = old if old in text else " ".join(old.split())
+    assert old in text, old
+    port.write_text(text.replace(old, new, 1))
+    with pytest.raises(BridgeFailed, match="does not match") as e:
+        bridge.refresh(out)
+    assert why in str(e.value), str(e.value)
+
+
+def test_a_field_holding_two_hierarchies_has_no_id_type(tmp_path, monkeypatch):
+    """One index type per field: a field given instances of two hierarchies refuses its class."""
+    unit = tmp_path / "two_kinds.py"
+    unit.write_text(GRAPH_EXPR.read_text() + "\n\nclass Ty:\n    def __init__(self, name: str):\n        self.name = name\n\n\n"
+                    "class Both:\n    def __init__(self, x: Expr | Ty):\n        self.x = x\n")
+    answer = bridge.describe_unit(str(unit), None, 60)
+    assert "Both" not in answer["classes"] and "no one index type" in answer["skipped_classes"]["Both"], answer["skipped_classes"]
+
+
 ABSTRACT = FIXTURES / "analyze" / "abstract_shapes.py"
 
 

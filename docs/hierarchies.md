@@ -240,6 +240,26 @@ index read (`ExprId(k)`, `id.i`), and any pointer, `rebind`, `bitcast` or origin
 an `Arena` value or from a reference `arena[id]` returns (it points into the storage); each has a
 selftest row.
 
+**The port's signatures.** bridge writes the id structs and the `Arena` as one block after
+`FromState` (an id is `@fieldwise_init struct ExprId(Equatable, TrivialRegisterPassable,
+Writable): var i: Int`, named after its hierarchy's root; the `Arena` holds `_nodes_Expr:
+List[Expr]`, a hierarchy's union or a lone class's struct), and refresh checks the block is
+bridge's, statement for statement. A graph class's struct has its fields as ids and:
+
+- each method takes a read-only `self` (the class is immutable), then `me: ExprId` (the node's
+  own id: a method returning `self` returns `me`, so every case of a union has one signature),
+  then the arena: `arena: Arena`, or `mut arena: Arena` when the method builds a node. A method
+  builds when its body, or a method or function it calls (by name, so conservatively), calls a
+  graph class's constructor (`graphs.builders`); a method of a hierarchy takes `mut arena` in
+  every class when one class's does;
+- its constructor takes the arena first (`mut` when it builds a node), then the ids: the
+  bindings add the node it returns to the arena;
+- a function, or another class's method, whose parameters or result hold ids takes the arena
+  first, the same way.
+
+A node read through `arena[id]` is borrowed from the arena, so a method that builds (`mut
+arena`) is called on a copy: `arena[e].copy().whnf(e, arena)`.
+
 Indices and no pointers are what the fastest kernels use. A node is never copied into another
 arena, so each node has one index for its whole life, and sharing is exactly what the code built:
 `App(n, App(n, m))` holds `n` once.
@@ -382,10 +402,14 @@ Each step is its own pull request, gated by the checks above.
      its `base`.
    5c. bridge. First the arena's shape, compiler-checked (the matrix's `arena-typed-ids`): typed
    indices, a `List` per hierarchy, `arena[id]` a read-only reference. Then the stubs
-   (`port.mojo`'s `Arena`, the id structs, the fields and the `arena` parameters, a field of two
-   hierarchies refused, refresh's checks), then the bindings (the module's arena, the wrapper
+   (`port.mojo`'s `Arena`, the id structs, the fields and the `me` and `arena` parameters, a
+   field of two hierarchies refused, refresh's checks; bridge build, and analyze for the classes
+   and the functions holding ids, still refuse them with `graphs.NOT_BUILT`), then the bindings (the module's arena, the wrapper
    table keyed by (hierarchy, index), `_state` with each index's hierarchy, numbered by the walk,
    and each hierarchy's length noted before a call).
+   5d. diff, fuzz, gate and bench take `recording@4`; gate's arena rules (the storage fields, an
+   id built by hand or its index read, a pointer into the storage) and their selftest rows; the
+   sharing selftest rows; analyze stops refusing graph classes (`graphs.NOT_BUILT` goes).
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2
