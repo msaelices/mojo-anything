@@ -1590,8 +1590,8 @@ BOX = ("from std.python import PythonObject\n"
        "        return PythonObject(k)\n")
 
 
-def _box_calls(tmp_path, port: str, **files) -> list[str]:
-    methods = {m: {} for m in ("big", "get", "twice", "wide")}
+def _box_calls(tmp_path, port: str, methods=("big", "get", "twice", "wide"), **files) -> list[str]:
+    methods = {m: {} for m in methods}
     (tmp_path / "bridge.json").write_text(json.dumps({"functions": {}, "classes": {"Box": {"methods": methods}}}))
     (tmp_path / "port.mojo").write_text(port)
     for name, text in files.items():
@@ -1613,3 +1613,30 @@ def test_a_declared_method_called_from_a_helper_file_is_a_call(tmp_path):
     assert "helper.mojo:5: .big" in _box_calls(tmp_path, BOX, helper=helper)
     tests = "from port import Box\n\n\ndef test_big() raises:\n    _ = Box(n=2).big(3)\n"
     assert not [h for h in _box_calls(tmp_path, BOX, test_port=tests) if h.startswith("test_port")]
+
+
+def test_only_the_definition_bridge_binds_declares_and_never_a_special_method(tmp_path):
+    """Another overload is no method bridge binds; an operator calls a special method without
+    naming it (`self + 1`), so declaring one would hide its callers (#158)."""
+    port = ("from std.python import PythonObject\n\n\nstruct Box(Copyable, Movable):\n    var n: Int\n\n"
+            "    def __init__(out self, n: Int) raises:\n        self.n = n\n\n"  # 7: the one bridge binds
+            "    def __init__(out self, *, shouting: PythonObject) raises:\n"  # 10: another overload
+            "        self.n = Int(py=shouting)\n\n"
+            "    def __add__(self, k: PythonObject) raises -> PythonObject:\n"  # 13: an operator
+            "        return PythonObject(self.n) + k\n\n"
+            "    def get(self) raises -> Int:\n        return Int(py=self + 1)\n")
+    hits = _box_calls(tmp_path, port, methods=("get", "__add__"))
+    assert hits == ["port.mojo:10: PythonObject", "port.mojo:13: PythonObject", "port.mojo:14: PythonObject"], hits
+
+
+def test_a_call_to_a_declaring_constructor_is_a_call(tmp_path):
+    port = ("from std.python import PythonObject\n\n\nstruct Box(Copyable, Movable):\n    var n: Int\n\n"
+            "    def __init__(out self, n: PythonObject) raises:\n        self.n = Int(py=n)\n\n"  # declared
+            "    def get(self) raises -> Int:\n        return Self(3).n\n\n"
+            "    def other(self) raises -> Int:\n        return Box(self.n).n\n")
+    assert _box_calls(tmp_path, port, methods=("get", "other")) == ["port.mojo:11: Box", "port.mojo:14: Box"]
+    helper = "from port import Box as B\n\n\ndef h() raises -> Int:\n    return B.__init__(3).n\n"
+    assert "helper.mojo:5: Box" in _box_calls(tmp_path, port, methods=("get", "other"), helper=helper)
+    aliased = "from port import Box as B\n\ncomptime C = Box\n\n\ndef h() raises -> Int:\n    return B(3).n + C(4).n\n"
+    assert [h for h in _box_calls(tmp_path, port, methods=("get", "other"), helper=aliased) if h.startswith("helper")] == [
+        "helper.mojo:1: Box", "helper.mojo:3: Box"]

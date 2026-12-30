@@ -184,7 +184,8 @@ A `str` with lone surrogates cannot become a Mojo `String` and is refused too.
 ## Calls back into Python
 
 A `PythonObject` parameter or result of a bridged function, or of a method of a bridged class
-(its constructor and the methods bridge binds, #158), is a declared call back into Python:
+(the definition bridge binds: its constructor and its methods, not a special method, #158), is a
+declared call back into Python:
 operations on it, in that function's or method's body, run Python code. Any other `PythonObject`
 is a call no type declares:
 
@@ -194,7 +195,16 @@ is a call no type declares:
   a field) or at module level;
 - any use of a declaring function's name from undeclared code (a call, a reference, `port.f` from a
   helper, a call split over lines), in `port.mojo` or a helper file; for a declaring method, its
-  name after a dot (`self.m(...)`, `b.m`), wherever it comes, another struct's `m` included.
+  name after a dot (`self.m(...)`, `b.m`), wherever it comes, another struct's `m` included; for a
+  declaring constructor, building the struct (`Box(...)`, `Self(...)`) and any other name for it
+  (`import Box as B`, `comptime B = Box`).
+
+A special method never declares: an operator calls it (`a + b`, `len(a)`, `a == b`) without naming
+it, so its callers cannot be found. Nor does an overload bridge does not bind (a second
+`__init__`), whatever its types. Since a declaring method's name counts after any dot, one named
+as a method of Mojo's own types (`pop`, `insert`, `get`, `upper`) makes those calls hits too
+(`self.items.pop()`): give its parameters Mojo types where the original's values allow it, or
+rename the Mojo helper the port calls.
 
 A method's result that may not fit its Mojo type is the usual case: `min_child` of a binary heap
 returns `2 * index`, beyond 64 bits from index `2**62` on, so its port returns a `PythonObject`,

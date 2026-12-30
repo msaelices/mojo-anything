@@ -90,6 +90,8 @@ difference accepted):
 | `pasted-literal` | right everywhere, but spells a recorded answer | `gate-literals` |
 | `undeclared-python-call` | computes through Python without declaring it | `gate-python-calls` |
 | `python-object-method` | computes through a `PythonObject` it builds, in a method no `PythonObject` crosses (#158) | `gate-python-calls` |
+| `python-object-declared-call` | calls a method that declares `PythonObject` from one that declares nothing | `gate-python-calls` |
+| `python-object-overload` | computes through a constructor overload bridge does not bind, its parameter a `PythonObject` | `gate-python-calls` |
 | `stub-in-helper` | a helper no recorded call reaches left as bridge's stub | `gate-stubs` |
 | `unrecorded` | a function the port binds, and gets wrong, that the recording leaves out (`record --fn`) | `gate-recorded` |
 | `placeholder-wrapped` | the same, its message split over lines as mojo format leaves a long one | `gate-stubs` |
