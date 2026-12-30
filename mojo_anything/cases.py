@@ -968,12 +968,12 @@ def _check_classes(case: Case, classes: dict) -> None:
 
     on_instance = bool(method) and method != "__init__"
 
-    def walk(value, holds: bool):
+    def walk(value, holds: bool, self_ok: bool = True):
         """`holds`: an instance may be here (an argument, a result, a field listed in `nodes`; never
         a set member or a dict key). In recording@4, `$self` may be wherever an instance may, in a
         method's arguments and result: `self` is never numbered."""
         if value is SELF:
-            if not (graphs and holds and on_instance):
+            if not (graphs and holds and on_instance and self_ok):
                 raise RecordingError(f"{case.fn}: `$self` is only the whole result of a method that returns the instance itself"
                                      + (", or where an instance may be in a method's arguments or result" if graphs else ""))
             return
@@ -987,22 +987,22 @@ def _check_classes(case: Case, classes: dict) -> None:
             if info is None or [k for k, _ in value.fields] != info["fields"]:
                 raise RecordingError(f"an instance of {value.qualname} that is not a ported class with those fields")
             for k, v in value.fields:
-                walk(v, k in info.get("nodes", ()))
+                walk(v, k in info.get("nodes", ()), self_ok)
         elif isinstance(value, (list, tuple)):
             for v in value:
-                walk(v, holds)
+                walk(v, holds, self_ok)
         elif isinstance(value, (set, frozenset)):
-            for v in value:
-                walk(v, False)
+            for v in value:  # unordered: no instance in recording@4 (encode refuses it too), as before in @2 and @3
+                walk(v, holds and not graphs, self_ok and not graphs)
         elif isinstance(value, dict):
             for k, v in value.items():
-                walk(k, False)
-                walk(v, holds)
+                walk(k, holds and not graphs, self_ok and not graphs)
+                walk(v, holds, self_ok)
 
     def walk_state(state: dict | None):
         nodes = set(classes[case.fn.partition(".")[0]].get("nodes", ())) if "." in case.fn else set()
         for k, v in (state or {}).items():
-            walk(v, k in nodes)
+            walk(v, k in nodes, self_ok=False)  # `self` inside its own fields: a cycle
 
     if case.ok is SELF:
         if not method or method == "__init__":

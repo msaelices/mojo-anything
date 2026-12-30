@@ -717,6 +717,9 @@ def test_self_is_walked_first_and_a_node_of_it_returned_is_a_ref():
     (lambda n: Case("Lit.f", [], {}, [], {}, ok={SELF: 1}, has_ok=True, self_={"v": 1}, self_after={"v": 1}, numbered=True), "`$self`"),
     (lambda n: Case("Lit.__init__", [SELF], {}, [SELF], {}, ok=None, has_ok=True, self_after={"v": 1}, numbered=True), "`$self`"),
     (lambda n: Case("Lit.f", [], {}, [], {}, ok=None, has_ok=True, self_={"v": SELF}, self_after={"v": 1}, numbered=True), "`$self`"),
+    # In a `nodes` field of self's own state, before or after: a cycle through self.
+    (lambda n: Case("Add.f", [], {}, [], {}, ok=None, has_ok=True, self_={"a": SELF, "b": None}, self_after={"a": None, "b": None}, numbered=True), "`$self`"),
+    (lambda n: Case("Add.f", [], {}, [], {}, ok=None, has_ok=True, self_={"a": None, "b": None}, self_after={"a": (SELF,), "b": None}, numbered=True), "`$self`"),
 ])
 def test_self_is_refused_where_no_instance_may_be(tmp_path, case, says):
     with pytest.raises((RecordingError, UnencodableValue), match=re.escape(says) + "|set or a dict key"):
@@ -794,3 +797,11 @@ def test_the_call_key_of_a_numbered_case_is_its_walk(tmp_path):
     """The same call twice with one outcome reads back; the key holds the sharing."""
     write_recording(tmp_path, Recording(cases=[_shared_add()[1], _shared_add()[1]], fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
     assert len(read_recording(tmp_path).cases) == 2
+
+
+def test_an_instance_in_a_tuple_in_a_set_still_reads_in_recording_2(tmp_path):
+    """Review of #162: the set rule of recording@4 leaves @2 and @3 as they were."""
+    lit = Obj.of("m.Stack", {"items": []})
+    cases = [Case("f", [frozenset({(lit,)})], {}, [frozenset({(lit,)})], {}, ok={(lit,): 1}, has_ok=True)]
+    write_recording(tmp_path, _class_recording(cases=cases))
+    assert len(read_recording(tmp_path).cases) == 1
