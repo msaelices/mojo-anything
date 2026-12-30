@@ -32,7 +32,8 @@ from typing import Any
 
 import mojo_anything
 from mojo_anything import _port_worker, bridge, graphs, isolate
-from mojo_anything.cases import SCHEMA_GRAPHS, SIDECAR_FILE, Case, _schema, Obj, _atomic_write, _call_key, case_line, decode_value
+from mojo_anything.cases import (SCHEMA_GRAPHS, SIDECAR_FILE, Case, RecordingError, _schema, Obj, _atomic_write, _call_key, case_line, decode_value,
+                                 numbered)
 from mojo_anything.mojo_types import INT_MAX, INT_MIN
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed
 from mojo_anything.verify import Stale, verify
@@ -42,7 +43,8 @@ KNOWN_DIFFS_CAP = 0.10  # at most this share of the cases can be accepted differ
 CONDITIONS = ("int-beyond-i64",)
 EXAMPLES_PER_GROUP = 3
 MAX_ANSWER = 64 * 1024 * 1024
-ANSWER_FIELDS = {"seq", "ok", "err", "stdout", "args_after", "kwargs_after", "self_after", "refused", "unencodable", "stdout_not_utf8", "reached_original"}
+ANSWER_FIELDS = {"seq", "ok", "err", "stdout", "args_after", "kwargs_after", "self_after", "refused", "unencodable", "stdout_not_utf8", "reached_original",
+                 "walked", "earlier"}
 
 
 class DiffFailed(Exception):
@@ -72,6 +74,8 @@ def first_difference(expected: Any, got: Any, path: str, tolerance: float | None
     big = {"$int", "$float"}
     exp_marker = next(iter(expected)) if isinstance(expected, dict) and len(expected) == 1 and next(iter(expected)).startswith("$") else None
     got_marker = next(iter(got)) if isinstance(got, dict) and len(got) == 1 and next(iter(got)).startswith("$") else None
+    if {exp_marker, got_marker} & _INSTANCE_MARKERS:
+        return _instance_difference(expected, got, exp_marker, got_marker, path, tolerance)
     if _kind(expected) != _kind(got):
         return path, f"{_kind(expected)} expected, got {_kind(got)}"
     if exp_marker in big or got_marker in big:  # big ints, NaN, infinities: exact
@@ -122,8 +126,49 @@ def first_difference(expected: Any, got: Any, path: str, tolerance: float | None
     return None if expected == got else (path, f"{_show(expected)} expected, got {_show(got)}")
 
 
+_INSTANCE_MARKERS = {"$obj", "$ref", "$self"}
+
+
+def _instance_text(enc: Any, marker: str | None) -> str:
+    """An encoded instance for a reader, numbered or not (recording@4 numbers each case's)."""
+    if marker == "$self":
+        return "self (the instance the call is on)"
+    if marker == "$ref" and type(enc["$ref"]) is int:
+        return f"instance #{enc['$ref']} of the case again (shared)"
+    if marker == "$obj" and type(enc["$obj"]) is list and enc["$obj"] and type(enc["$obj"][0]) is str:
+        name = _a(enc["$obj"][0].rpartition(".")[2])
+        return f"{name} of its own (#{enc['$obj'][2]})" if len(enc["$obj"]) == 3 else name
+    return _kind(enc)
+
+
+def _a(name: str) -> str:
+    return f"{'an' if name[:1].lower() in 'aeiou' else 'a'} {name}"
+
+
+def _instance_difference(expected: Any, got: Any, exp_marker: str | None, got_marker: str | None, path: str,
+                         tolerance: float | None) -> tuple[str, str] | None:
+    """Where two values first differ when either is an instance: its class, its fields, or which
+    instance of the case it is (sharing, recording@4)."""
+    if exp_marker == got_marker == "$self":
+        return None
+    if exp_marker == got_marker == "$ref":
+        return None if expected == got else (path, f"{_instance_text(expected, exp_marker)} expected, got {_instance_text(got, got_marker)}")
+    if exp_marker == got_marker == "$obj":
+        (exp_name, exp_fields, *exp_k), (got_name, got_fields, *got_k) = expected["$obj"], got["$obj"]
+        if exp_name != got_name:
+            return path, f"{_a(exp_name.rpartition('.')[2])} expected, got {_a(got_name.rpartition('.')[2])}"
+        where = first_difference(exp_fields, got_fields, path, tolerance)
+        if where or exp_k == got_k:
+            return where
+        return path, f"{_instance_text(expected, exp_marker)} expected, got {_instance_text(got, got_marker)}"
+    return path, f"{_instance_text(expected, exp_marker)} expected, got {_instance_text(got, got_marker)}"
+
+
 def _show(enc: Any) -> str:
-    text = repr(decode_value(enc))
+    try:
+        text = repr(decode_value(enc))
+    except RecordingError:  # holds a numbered instance, which only its whole case decodes
+        text = json.dumps(enc, ensure_ascii=False)
     return text if len(text) <= 60 else text[:57] + "..."
 
 
@@ -162,6 +207,18 @@ def compare(expected: dict, got: dict, *, compare_messages: bool, tolerance: flo
     exp_kind, got_kind = _outcome(expected), _outcome(got)
     if got.get("refused"):
         return f"port refused ({got['refused']})", "", got["err"]["message"]
+    if "walked" in got:  # recording@4: the port's rebuilt self and arguments open the case's numbering
+        walked = {"self": expected["self"], "args": expected["args"], "kwargs": expected["kwargs"]} if "self" in expected else \
+            {"args": expected["args"], "kwargs": expected["kwargs"]}
+        for name in walked:
+            where = first_difference(walked[name], got["walked"].get(name), name, None) if name in got["walked"] else (name, "missing")
+            if where:
+                return "the instances rebuilt from the recording", where[0], f"{where[1]} (the port's _from_state does not rebuild what it is given)"
+        if list(got["walked"]) != list(walked):
+            return "the instances rebuilt from the recording", "", f"{list(walked)} expected, got {list(got['walked'])}"
+    if got.get("earlier"):  # docs/hierarchies.md, part 2: a node an earlier call built
+        return ("a node built by an earlier call", "", "the outcome holds " + ", ".join(got["earlier"]) +
+                ", built before this call and not given to it: the original builds every node it returns anew")
     if exp_kind != got_kind:
         return f"outcome: {_describe(expected)} expected, got {_describe(got)}", "", (got["err"]["message"] if got_kind == "err" else "")
     if exp_kind == "timeout":
@@ -203,9 +260,11 @@ def compare(expected: dict, got: dict, *, compare_messages: bool, tolerance: flo
 # ---------------------------------------------------------------------------------------------
 
 
-def answer_problem(answer: Any, seq: int) -> str | None:
+def answer_problem(answer: Any, seq: int, numbering: bool = False) -> str | None:
     """Why a call's answer from the port's process is not one `_port_worker.call` writes, or
-    None. The port controls that process, so the answer is checked like any untrusted input."""
+    None. The port controls that process, so the answer is checked like any untrusted input.
+    `numbering` (recording@4): its values are one case's, decoded whole in the walk's order,
+    `walked` (self and the arguments, as the port rebuilt them) first."""
     if type(answer) is not dict or not set(answer) <= ANSWER_FIELDS:
         return "an answer of the wrong shape"
     if answer.get("seq") != seq or type(answer.get("seq")) is not int:
@@ -228,10 +287,23 @@ def answer_problem(answer: Any, seq: int) -> str | None:
         return "a malformed report"
     if "self_after" in answer and (type(answer["self_after"]) is not dict or not all(type(k) is str for k in answer["self_after"])):
         return "a malformed instance state"
+    if ("walked" in answer or "earlier" in answer) and not numbering:
+        return "an answer of the wrong shape"
+    walked = answer.get("walked", {})
+    if type(walked) is not dict or not set(walked) <= {"self", "args", "kwargs"} or type(walked.get("args", [])) is not list \
+            or type(walked.get("kwargs", {})) is not dict or type(walked.get("self", {})) is not dict \
+            or not all(type(k) is str for k in [*walked.get("kwargs", {}), *walked.get("self", {})]):
+        return "a malformed report"
+    if numbering and "walked" in answer and not {"args", "kwargs"} <= set(walked):
+        return "a malformed report"
+    if "earlier" in answer and (type(answer["earlier"]) is not list or not all(type(x) is str for x in answer["earlier"])):
+        return "a malformed report"
     try:
-        for value in (answer.get("ok"), *answer.get("args_after", []), *answer.get("kwargs_after", {}).values(),
-                      *answer.get("self_after", {}).values()):
-            decode_value(value)
+        with numbered(numbering):
+            for value in (*walked.get("self", {}).values(), *walked.get("args", []), *walked.get("kwargs", {}).values(),
+                          answer.get("ok"), *answer.get("args_after", []), *answer.get("kwargs_after", {}).values(),
+                          *answer.get("self_after", {}).values()):
+                decode_value(value)
     except Exception:  # noqa: BLE001 - anything decode_value refuses
         return "a value that is not a canonical recorded value"
     return None
@@ -364,15 +436,16 @@ def in_port(spec: dict, fn: str) -> bool:
     return info is not None and (method == "__init__" or method in info["methods"])
 
 
-def run_on_port(port: Port, seq: int, fn: str, args: list, kwargs: dict, self_: dict | None = None) -> dict:
+def run_on_port(port: Port, seq: int, fn: str, args: list, kwargs: dict, self_: dict | None = None, numbering: bool = False) -> dict:
     """One call on the port, as `compare` reads it: the answer, or {"timeout"}, {"crash"} or
-    {"channel"} when the port's process did something else than answer."""
+    {"channel"} when the port's process did something else than answer. `numbering`: a
+    recording@4 case, its values numbered whole (docs/hierarchies.md, part 2)."""
     try:
-        status, answer = port.request(("call", seq, fn, args, kwargs, self_))
+        status, answer = port.request(("call", seq, fn, args, kwargs, self_, *([True] if numbering else [])))
     except RecordFailed as e:
         raise DiffFailed(f"the port cannot be loaded: {e}") from None
     if status == "ok":
-        problem = answer_problem(answer, seq)
+        problem = answer_problem(answer, seq, numbering)
         if problem:
             port.close()  # whatever else it wrote must not be read as the next answer
             status, answer = "channel", problem
@@ -539,11 +612,14 @@ def _call_text(case: Case) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
-def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bool, load_timeout: float, c_unit: bool = False):
+def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bool, load_timeout: float, c_unit: bool = False,
+              graphs_built: bool = False):
     """The checks before any case runs, shared with `fuzz`: isolation is available, the recording
     verifies against the original, and the port folder is what bridge built, of the same unit.
     Returns (verified, bridge.json's spec, the shim's path); for a C unit's recording (only when
-    the caller takes one, `c_unit`), (verified, None, None): its port is built by the caller."""
+    the caller takes one, `c_unit`), (verified, None, None): its port is built by the caller.
+    `graphs_built`: the caller compares a recording@4 (docs/hierarchies.md, part 2); refused
+    otherwise."""
     if isolation and not isolate.available():
         raise DiffFailed("OS isolation of the port from the original (Linux Landlock) is not available here. "
                          "--no-isolation runs it with only the in-process guard, which a port can work around; the verdict then says so")
@@ -563,7 +639,7 @@ def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bo
         if not c_unit:
             raise DiffFailed("the recording is of a C unit, which this command does not take")
         return verified, None, None
-    if _schema(verified.recording.unit) == SCHEMA_GRAPHS:  # until step 5d (docs/hierarchies.md, part 2)
+    if _schema(verified.recording.unit) == SCHEMA_GRAPHS and not graphs_built:  # until step 5d (docs/hierarchies.md, part 2)
         raise DiffFailed(f"the recording holds classes whose fields hold instances (recording@4): {graphs.NOT_BUILT}")
     why = bridge.check(port_dir, target, load_timeout=load_timeout)
     if why:
@@ -592,7 +668,9 @@ def diff(
     `isolation=False` runs the port without OS isolation from the original (only the in-process
     guard), and says so on the first line. `nonce` is echoed in the result, so a caller can tell
     the result of its own run from any other."""
-    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
+    # recording@4: diff compares it once bridge builds such ports; fuzz, gate and bench do not yet (step 5d).
+    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True,
+                                     graphs_built=bridge.GRAPH_BINDINGS)
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
     if spec is None:  # a C unit (#19): its port.mojo built as a shared library
         from mojo_anything import c_port
@@ -601,6 +679,7 @@ def diff(
                              isolation=isolation, nonce=nonce)
     rec = verified.recording
     notes = list(verified.notes)
+    numbering = _schema(rec.unit) == SCHEMA_GRAPHS
 
     known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
     if known_diffs is not None and not known_diffs.is_file():
@@ -632,7 +711,7 @@ def diff(
                 owner = case.fn.partition(".")[0] if "." in case.fn else case.fn
                 found = (f"not in the port: {spec['skipped'].get(owner, 'bridge new did not include it')}", "", "")
             else:
-                got = run_on_port(port, seq, case.fn, expected["args"], expected["kwargs"], expected.get("self"))
+                got = run_on_port(port, seq, case.fn, expected["args"], expected["kwargs"], expected.get("self"), numbering)
                 found = compare(expected, got, compare_messages=rec.settings["compare_messages"], tolerance=rec.settings["float_tolerance"])
             answered.add(seq)
             if found is None:

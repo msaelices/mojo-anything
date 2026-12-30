@@ -10,7 +10,7 @@ import pytest
 
 import mojo_anything.diff as diff_module
 from mojo_anything import bridge, record
-from mojo_anything.cases import Case
+from mojo_anything.cases import Case, read_recording
 from mojo_anything.diff import DiffFailed, _accepted_by, compare, diff, first_difference, main, read_known_diffs
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -578,3 +578,97 @@ def test_the_ports_output_never_reaches_diffs_own(tmp_path, capfd):
         port.close()
     assert status == "ok" and answer["stdout"] == "in-call", answer
     assert "LEAK" not in capfd.readouterr().out
+
+
+# ---------------------------------------------------------------------------------------------
+# Classes whose fields hold instances: recording@4, the port's sharing (docs/hierarchies.md, part 2)
+# ---------------------------------------------------------------------------------------------
+
+GRAPH_SHARE = FIXTURES / "hierarchies" / "graph_share.py"
+
+
+def _obj(name, fields, k):
+    return {"$obj": [f"graph_share.{name}", fields, k]}
+
+
+@pytest.mark.parametrize(
+    ("expected", "got", "where"),
+    [
+        (_obj("Add", {"a": {"$ref": 0}, "b": {"$ref": 0}}, 1), _obj("Add", {"a": _obj("Lit", {"v": True}, 1), "b": {"$ref": 0}}, 2),
+         "ok.a: instance #0 of the case again (shared) expected, got a Lit of its own (#1)"),
+        (_obj("Add", {"a": _obj("Lit", {"v": True}, 1), "b": _obj("Lit", {"v": True}, 2)}, 0),
+         _obj("Add", {"a": _obj("Lit", {"v": True}, 1), "b": {"$ref": 1}}, 0), "ok.b: a Lit of its own (#2) expected, got instance #1 of the case again"),
+        ({"$self": True}, _obj("Lit", {"v": True}, 0), "ok: self (the instance the call is on) expected, got a Lit of its own (#0)"),
+        (_obj("Lit", {"v": True}, 0), _obj("Add", {"a": {"$ref": 0}, "b": {"$ref": 0}}, 0), "ok: a Lit expected, got an Add"),
+        (_obj("Lit", {"v": True}, 0), 1, "ok: a Lit of its own (#0) expected, got an int"),
+        ({"$ref": 0}, {"$ref": 1}, "ok: instance #0 of the case again (shared) expected, got instance #1"),
+    ],
+)
+def test_first_difference_says_which_instance_of_the_case(expected, got, where):
+    found = first_difference(expected, got, "ok", None)
+    assert found is not None and where in ": ".join(found), found
+    assert first_difference(expected, expected, "ok", None) is None
+
+
+def test_a_numbered_answer_is_read_whole_from_the_walk_the_port_rebuilt():
+    from mojo_anything.diff import answer_problem
+
+    walked = {"self": {"a": _obj("Lit", {"v": True}, 0), "b": {"$ref": 0}}, "args": [], "kwargs": {}}
+    answer = {"seq": 5, "walked": walked, "ok": _obj("Add", {"a": {"$ref": 0}, "b": {"$ref": 0}}, 1), "stdout": "", "args_after": [],
+              "kwargs_after": {}, "self_after": {"a": {"$ref": 0}, "b": {"$ref": 0}}}
+    assert answer_problem(answer, 5, True) is None
+    assert "canonical" in answer_problem({**answer, "walked": {"args": [], "kwargs": {}}}, 5, True)  # a $ref to nothing walked
+    assert "canonical" in answer_problem({**answer, "ok": _obj("Lit", {"v": True}, 3)}, 5, True)  # numbered out of walk order
+    assert "wrong shape" in answer_problem(answer, 5)  # only a recording@4's answer walks
+    assert "malformed report" in answer_problem({**answer, "earlier": "Lit 3"}, 5, True)
+    assert "malformed report" in answer_problem({**answer, "walked": {"args": []}}, 5, True)
+
+
+def test_a_node_from_an_earlier_call_or_a_wrong_rebuild_never_matches():
+    expected = line(ok=_obj("Lit", {"v": True}, 0), self={})
+    got = line(ok=_obj("Lit", {"v": True}, 0), walked={"self": {}, "args": [], "kwargs": {}})
+    assert compare(expected, got, compare_messages=False, tolerance=None) is None
+    channel, _, how = compare(expected, {**got, "earlier": ["Lit 3"]}, compare_messages=False, tolerance=None)
+    assert channel == "a node built by an earlier call" and "Lit 3" in how
+    rebuilt = {**got, "walked": {"self": {}, "args": [1], "kwargs": {}}}
+    channel, where, _ = compare(expected, rebuilt, compare_messages=False, tolerance=None)
+    assert (channel, where) == ("the instances rebuilt from the recording", "args")
+
+
+@pytest.fixture(scope="module")
+def graph_kit(tmp_path_factory):
+    """graph_share recorded, with its port and a wrong one built: each of the wrong port's methods
+    gets the original's sharing wrong (a copy of a shared node, one node for two built apart, a
+    node an earlier call built). Built behind `GRAPH_BINDINGS`, as diff compares them, until the
+    rest of step 5d."""
+    root = tmp_path_factory.mktemp("graph_share")
+    (root / "unit").mkdir()
+    target = str(root / "unit" / GRAPH_SHARE.name)
+    shutil.copy(GRAPH_SHARE, target)
+    record.record(target, root / "rec", count=30)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(bridge, "GRAPH_BINDINGS", True)
+        mp.setattr(bridge, "judge", lambda *a, **k: "portable")  # analyze refuses them until 5d (graphs.NOT_BUILT)
+        for variant in ("port", "wrong"):
+            out = root / variant
+            bridge.new(target, out)
+            shutil.copy(FIXTURES / "hierarchies" / f"graph_share_{variant + '_' if variant == 'wrong' else ''}port.mojo", out / "port.mojo")
+            assert bridge.build(out)["compiler_warnings"] == []
+    return root, target
+
+
+def test_diff_compares_the_ports_sharing_with_the_originals(graph_kit, monkeypatch):
+    root, target = graph_kit
+    with pytest.raises(DiffFailed, match=r"recording@4"):  # until step 5d lifts it
+        diff(root / "rec", root / "port", target)
+    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
+    result = diff(root / "rec", root / "port", target)
+    assert result.passed and result.matched == result.total > 0, result.text()
+
+    wrong = diff(root / "rec", root / "wrong", target)
+    assert set(wrong.groups) == {("Add.square", "ok"), ("Add.apart", "ok"), ("Lit.one", "a node built by an earlier call")}, wrong.text()
+    assert len(wrong.groups[("Add.square", "ok")]) == sum(c.fn == "Add.square" for c in read_recording(root / "rec").cases)
+    text = wrong.text()
+    assert "ok.a: instance #0 of the case again (shared) expected, got " in text  # a copy of the node the original shares
+    assert "ok.b: a Lit of its own (#" in text and "expected, got instance #" in text  # one node for two the original keeps apart
+    assert "built before this call and not given to it" in text
