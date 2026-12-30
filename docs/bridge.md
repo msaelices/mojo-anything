@@ -183,15 +183,22 @@ A `str` with lone surrogates cannot become a Mojo `String` and is refused too.
 
 ## Calls back into Python
 
-A `PythonObject` parameter or result of a bridged function is a declared call back into Python:
-operations on it, in that function's body, run Python code. Any other `PythonObject` is a call no
-type declares:
+A `PythonObject` parameter or result of a bridged function, or of a method of a bridged class
+(its constructor and the methods bridge binds, #158), is a declared call back into Python:
+operations on it, in that function's or method's body, run Python code. Any other `PythonObject`
+is a call no type declares:
 
 - one the port builds from a Mojo value (`PythonObject(x).bit_length()` in a function whose
   parameter and result types have none);
-- one in a default value, a helper's signature or at module level;
+- one in a default value, a helper's signature (a method bridge does not bind, a union's method,
+  a field) or at module level;
 - any use of a declaring function's name from undeclared code (a call, a reference, `port.f` from a
-  helper, a call split over lines), in `port.mojo` or a helper file.
+  helper, a call split over lines), in `port.mojo` or a helper file; for a declaring method, its
+  name after a dot (`self.m(...)`, `b.m`), wherever it comes, another struct's `m` included.
+
+A method's result that may not fit its Mojo type is the usual case: `min_child` of a binary heap
+returns `2 * index`, beyond 64 bits from index `2**62` on, so its port returns a `PythonObject`,
+built from the Mojo `Int` when it fits.
 
 A bridged function defined more than once (overloads) is refused. The port's own tests
 (`test_*.mojo`) may build PythonObjects and call what they test; their other ways into Python are

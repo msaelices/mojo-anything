@@ -812,7 +812,34 @@ def _declared_functions(code: str, bridged: set[str]) -> set[str]:
     return {name for name, _, _, signature in _regions(code) if name in bridged and _declares(signature)[0]}
 
 
-def _python_objects(rel: str, code: str, declared: set[str], own: bool) -> list[str]:
+def _declared_methods(code: str, spec: dict) -> list[tuple[str, int, int, str]]:
+    """Methods of bridged classes (#158) in port.mojo whose parameter or result types name
+    PythonObject: (name, first line, last line, signature), as `_regions` gives a function's.
+    A method declares the Python its body runs as a function does; a helper method bridge does
+    not bind, a union's method or a field declares nothing."""
+    from mojo_anything import bridge_classes
+
+    classes = spec.get("classes") or {}
+    if not classes:
+        return []
+    lay = class_layout(spec.get("functions", {}), classes)
+    bound = {(lay[n]["struct"] if n in lay else mojo_name(n)): {"__init__", *map(mojo_name, info["methods"])} for n, info in classes.items()}
+    out = []
+    for struct, found in bridge_classes.parse_structs(code, lambda text: {}).items():
+        if struct not in bound:
+            continue
+        start, end = found["span"]
+        first = code.count("\n", 0, start) + 2  # the line after `struct X(...):`
+        body = code[start:end].split("\n", 1)[1] if "\n" in code[start:end] else ""
+        dedented = "\n".join(line[4:] if line.startswith("    ") else line.lstrip() for line in body.splitlines())
+        for name, a, b, signature in _regions(dedented):
+            if name in bound[struct] and _declares(signature)[0]:
+                out.append((name, first + a - 1, first + b - 1, signature))
+    return out
+
+
+def _python_objects(rel: str, code: str, declared: set[str], own: bool,
+                    methods: list[tuple[str, int, int, str]] = ()) -> list[str]:
     """Values of Python the port makes itself (#42). A PythonObject parameter or result type of
     a bridged function declares the Python its body runs. Anything else is a call no type
     declares: a PythonObject outside those types (built from a Mojo value, in a default, a
@@ -824,6 +851,13 @@ def _python_objects(rel: str, code: str, declared: set[str], own: bool) -> list[
     # which this check prefers to missing a call. The tests gate runs call what they test.
     tests = Path(rel).name.startswith("test_")
     uses = [] if tests else [(name, re.compile(rf"(?<!\w)(?<!def ){name}\b")) for name in sorted(declared)]
+    # A declared method's name after a dot (`self.m(`, `h.m`), from code no type declares.
+    uses += [] if tests else [(f".{m}", re.compile(rf"\.\s*{m}\b")) for m in sorted({m[0] for m in methods})]
+    # Lines of port.mojo: in another file the names are only calls.
+    in_method = {n for m in methods for n in range(m[1], m[2] + 1)} if own else set()
+    for _, first, _, signature in methods if own else []:
+        if _declares(signature)[1]:
+            hits.append(f"{rel}:{first}: PythonObject")  # in a default: the types declare only themselves
     for name, first, last, signature in _regions(code):
         covered = (own and name in declared) or tests  # tests build the values they pass
         if covered and _declares(signature)[1]:
@@ -832,6 +866,8 @@ def _python_objects(rel: str, code: str, declared: set[str], own: bool) -> list[
             line = lines[number - 1]
             if PYTHON_IMPORT.match(line):
                 continue
+            if not covered and number in in_method:
+                continue  # the body of a method whose types name PythonObject (#158)
             if not covered and re.search(r"\bPythonObject\b", line):
                 hits.append(f"{rel}:{number}: PythonObject")
             if not covered:
@@ -850,11 +886,13 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
         # ones that walk to the interpreter.
         own_special = {m for info in spec.get("classes", {}).values() for m in info["methods"]} & PORTED_SPECIAL
     except (OSError, ValueError, AttributeError, TypeError, KeyError):
-        bridged, own_special = set(), set()
+        spec, bridged, own_special = {}, set(), set()
     try:
-        declared = _declared_functions(_code_only((Path(out) / PORT_FILE).read_text("utf-8")), bridged)
-    except OSError:
-        declared = set()
+        port_code = _code_only((Path(out) / PORT_FILE).read_text("utf-8"))
+        declared = _declared_functions(port_code, bridged)
+        methods = _declared_methods(port_code, spec)
+    except (OSError, ValueError, AttributeError, TypeError, KeyError):
+        declared, methods = set(), []
     # Names of the source builds it imports whose calls read files or reach Python or native code.
     try:
         reaching = {n: e["name"] for e in imported_sources(out, generated, capabilities.installed_compiler()) for n in e["reaches"]}
@@ -880,7 +918,7 @@ def python_calls(out: Path, generated: set[str]) -> list[str]:
                 if re.fullmatch(r"\.\s*(__\w+__)", match.group(0)) and match.group(0).lstrip(". ") in own_special:
                     continue
                 hits.append(f"{rel}:{number}: {' '.join(match.group(0).split())}")
-        hits += _python_objects(rel, code, declared, own=rel == PORT_FILE)
+        hits += _python_objects(rel, code, declared, own=rel == PORT_FILE, methods=methods)
         if reaches and not Path(rel).name.startswith("test_"):
             for number, line in enumerate(code.splitlines(), start=1):
                 hits += [f"{rel}:{number}: {m.group(1)} ({reaching[m.group(1)]}, built from source, reads files or reaches Python or native code)"
