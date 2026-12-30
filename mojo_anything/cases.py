@@ -15,6 +15,8 @@ import json
 import math
 import os
 import tempfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,10 +24,13 @@ from typing import Any
 SCHEMA = "mojo-anything/recording@1"  # functions only: what every recording without a class is
 SCHEMA_CLASSES = "mojo-anything/recording@2"  # with ported classes: `unit.classes`, `self`, `self_after`
 SCHEMA_HIERARCHIES = "mojo-anything/recording@3"  # and a class hierarchy: each class's `base` in `unit.classes`
+# And fields holding instances (docs/hierarchies.md, part 2): each class's `nodes` too, and instances
+# numbered per case (`$obj` with a number, `$ref`), so sharing is recorded.
+SCHEMA_GRAPHS = "mojo-anything/recording@4"
 # array.array typecodes a recording holds: the numeric ones (`u` and `w` are characters).
 ARRAY_TYPECODES = "bBhHiIlLqQfd"
 SCHEMA_C = "mojo-anything/recording-c@1"  # a C unit (#19): `unit.functions`, `errno` on each returned call
-SCHEMAS = (SCHEMA, SCHEMA_CLASSES, SCHEMA_HIERARCHIES, SCHEMA_C)
+SCHEMAS = (SCHEMA, SCHEMA_CLASSES, SCHEMA_HIERARCHIES, SCHEMA_GRAPHS, SCHEMA_C)
 CASES_FILE = "cases.jsonl"
 SIDECAR_FILE = "recording.json"
 
@@ -132,11 +137,63 @@ class Obj:
         return dict(self.fields)
 
     # Equal when their encodings are: `1` and `True`, `0.0` and `-0.0` differ, NaN equals NaN.
+    # In a numbering of their own, so the sharing inside each counts.
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, Obj) and _canonical(encode_value(self)) == _canonical(encode_value(other))
+        if not isinstance(other, Obj):
+            return False
+        with numbered():
+            mine = _canonical(encode_value(self))
+        with numbered():
+            theirs = _canonical(encode_value(other))
+        return mine == theirs
 
     def __hash__(self) -> int:
-        return hash(_canonical(encode_value(self)))
+        with numbered():
+            return hash(_canonical(encode_value(self)))
+
+
+class _Nodes:
+    """One case's numbering of instances (recording@4): the k-th instance the walk meets first is
+    `objs[k]`; met again, it is `{"$ref": k}`. `None` in `objs` is an instance whose fields are
+    still being walked, which a `$ref` to it would make a cycle."""
+
+    def __init__(self, objs: list | None = None) -> None:
+        self.objs: list[Obj | None] = list(objs or [])
+        self.ids = {id(o): k for k, o in enumerate(self.objs) if o is not None}
+        self.held: list[Obj] = [o for o in self.objs if o is not None]  # keeps every id alive while numbered
+
+    def first(self, k: int) -> _Nodes:
+        """The numbering as it was when `k` instances had been met."""
+        return _Nodes(self.objs[:k])
+
+
+_NODES: ContextVar[_Nodes | None] = ContextVar("mojo_anything_nodes", default=None)
+_IN_SET: ContextVar[bool] = ContextVar("mojo_anything_in_set", default=False)
+
+
+@contextmanager
+def numbered(on: bool = True):
+    """Encode and decode instances numbered, as recording@4 does, until the block ends: one case's
+    values, walked in the case's order (`Case.to_json`, `Case.from_json`), share one numbering."""
+    token = _NODES.set(_Nodes() if on else None)
+    try:
+        yield
+    finally:
+        _NODES.reset(token)
+
+
+_numbering = numbered  # for the methods whose parameter is named `numbered`
+
+
+@contextmanager
+def _unordered():
+    """Inside a set or a dict key, where iteration order is not the walk's: no instance, numbered
+    or not, so the numbering never depends on hashing."""
+    token = _IN_SET.set(True)
+    try:
+        yield
+    finally:
+        _IN_SET.reset(token)
 
 
 class _Self:
@@ -178,7 +235,23 @@ def encode_value(value: Any) -> Any:
         if type(value.qualname) is not str or not value.qualname or type(value.fields) is not tuple \
                 or not all(type(p) is tuple and len(p) == 2 and type(p[0]) is str for p in value.fields):
             raise UnencodableValue(f"malformed instance value {value!r}")
-        return {"$obj": [value.qualname, {k: encode_value(v) for k, v in value.fields}]}
+        nodes = _NODES.get()
+        if nodes is None:
+            return {"$obj": [value.qualname, {k: encode_value(v) for k, v in value.fields}]}
+        if _IN_SET.get():
+            raise UnencodableValue("cannot record instances of a ported class inside a set or a dict key")
+        k = nodes.ids.get(id(value))
+        if k is not None:
+            if nodes.objs[k] is None:
+                raise UnencodableValue(f"an instance of {value.qualname} reaches itself: a cycle, which a recording cannot hold")
+            return {"$ref": k}
+        k = len(nodes.objs)
+        nodes.objs.append(None)
+        nodes.ids[id(value)] = k
+        nodes.held.append(value)
+        fields = {name: encode_value(v) for name, v in value.fields}
+        nodes.objs[k] = value
+        return {"$obj": [value.qualname, fields, k]}
     if isinstance(value, int):
         value = int(value)  # a subclass (IntEnum, ...) is recorded as its value
         if -MAX_SAFE_INT <= value <= MAX_SAFE_INT:
@@ -226,7 +299,8 @@ def encode_value(value: Any) -> Any:
             # Two distinct instances with equal fields are two members in Python, one here.
             raise UnencodableValue("cannot record instances of a ported class inside a set")
         # Iteration order of a set comes from hashing; sort so the recording is deterministic.
-        items = sorted((encode_value(v) for v in value), key=_canonical)
+        with _unordered():
+            items = sorted((encode_value(v) for v in value), key=_canonical)
         return {"$frozenset" if isinstance(value, frozenset) else "$set": items}
     if isinstance(value, dict):
         if all(type(k) is str and not k.startswith("$") for k in value):
@@ -234,17 +308,28 @@ def encode_value(value: Any) -> Any:
         if any(isinstance(k, Obj) for k in value):
             raise UnencodableValue("cannot record instances of a ported class as dict keys")
         # Non-string keys, or keys that would read as markers: keep order as pairs.
-        return {"$dict": [[encode_value(k), encode_value(v)] for k, v in value.items()]}
+        def key(k):
+            with _unordered():
+                return encode_value(k)
+        return {"$dict": [[key(k), encode_value(v)] for k, v in value.items()]}
     raise UnencodableValue(f"cannot record a value of type {type(value).__qualname__}")
 
 
 def decode_value(data: Any) -> Any:
     """Inverse of `encode_value`. Refuses anything `encode_value` would not have written."""
+    nodes = _NODES.get()
+    met = len(nodes.objs) if nodes is not None else 0
     try:
         value = _decode(data)
         # One encoding per value: refuse aliases such as {"$int": 1.9}, {"$set": "abc"},
-        # unsorted sets or ints beyond 2**53 written as plain numbers.
-        canonical = _canonical(encode_value(value)) == _canonical(data)
+        # unsorted sets or ints beyond 2**53 written as plain numbers. In a numbering, encoded
+        # from where it stood before this value.
+        token = _NODES.set(nodes.first(met)) if nodes is not None else None
+        try:
+            canonical = _canonical(encode_value(value)) == _canonical(data)
+        finally:
+            if token is not None:
+                _NODES.reset(token)
     except RecordingError:
         raise
     except (TypeError, ValueError, AttributeError, OverflowError, RecursionError, UnencodableValue) as e:
@@ -326,9 +411,31 @@ def _decode_marker(key: str, inner: Any) -> Any:
         return SELF
     if key == "$obj":
         pair = _expect(inner, list, key)
-        if len(pair) != 2 or type(pair[0]) is not str or not pair[0] or type(pair[1]) is not dict:
-            raise RecordingError(f"$obj needs [qualified class name, {{fields}}], got {_short(inner)}")
-        return Obj.of(pair[0], {k: _decode(v) for k, v in pair[1].items()})
+        nodes = _NODES.get()
+        if nodes is None:
+            if len(pair) != 2 or type(pair[0]) is not str or not pair[0] or type(pair[1]) is not dict:
+                raise RecordingError(f"$obj needs [qualified class name, {{fields}}], got {_short(inner)}")
+            return Obj.of(pair[0], {k: _decode(v) for k, v in pair[1].items()})
+        if len(pair) != 3 or type(pair[0]) is not str or not pair[0] or type(pair[1]) is not dict or type(pair[2]) is not int:
+            raise RecordingError(f"$obj needs [qualified class name, {{fields}}, number] in recording@4, got {_short(inner)}")
+        k = len(nodes.objs)
+        if pair[2] != k:
+            raise RecordingError(f"$obj number {pair[2]}, but it is instance {k} of the case's walk: numbers count from 0 in walk order")
+        nodes.objs.append(None)
+        obj = Obj.of(pair[0], {name: _decode(v) for name, v in pair[1].items()})
+        nodes.objs[k] = obj
+        nodes.ids[id(obj)] = k
+        nodes.held.append(obj)
+        return obj
+    if key == "$ref":
+        nodes = _NODES.get()
+        if nodes is None:
+            raise RecordingError("$ref belongs to recording@4, whose instances are numbered")
+        if type(inner) is not int or not 0 <= inner < len(nodes.objs):
+            raise RecordingError(f"$ref {_short(inner)} names no instance met before it in the case")
+        if nodes.objs[inner] is None:
+            raise RecordingError(f"$ref {inner} is inside instance {inner} itself: a cycle")
+        return nodes.objs[inner]
     if key == "$dict":
         pairs = _expect(inner, list, key)
         if not all(type(p) is list and len(p) == 2 for p in pairs):
@@ -397,6 +504,9 @@ class Case:
     self_after: dict[str, Any] | None = None
     # A C function's call that returned: errno after it (set to 0 before). None otherwise.
     errno: int | None = None
+    # recording@4: the case's instances are numbered (`$obj` with a number, `$ref`), in walk order:
+    # self, args, kwargs, the outcome, args_after, kwargs_after, self_after.
+    numbered: bool = field(default=False, compare=False)
 
     def outcome(self) -> str:
         if type(self.has_ok) is not bool or type(self.timeout) is not bool:
@@ -434,37 +544,49 @@ class Case:
             snapshot(dict(kwargs_after)), err=err, **extra,
         )
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self, numbered: bool | None = None) -> dict[str, Any]:
+        """The case as a line. `numbered` (recording@4; the case's own flag when None) numbers its
+        instances, walking its values in one order whatever order the line's keys have."""
         _validate_fields(self.fn, self.args, self.kwargs, self.args_after, self.kwargs_after, self.stdout, self.src)
-        out: dict[str, Any] = {
-            "fn": self.fn,
-            "args": [encode_value(a) for a in self.args],
-            "kwargs": {k: encode_value(v) for k, v in self.kwargs.items()},
-        }
         kind = self.outcome()
-        if kind == "ok":
-            out["ok"] = encode_value(self.ok)
-        elif kind == "err":
-            out["err"] = _validate_err(self.err)
-        elif kind == "crash":
-            out["crash"] = _validate_crash(self.crash)
-        else:
-            out["timeout"] = True
-        out["stdout"] = self.stdout
-        out["args_after"] = [encode_value(a) for a in self.args_after]
-        out["kwargs_after"] = {k: encode_value(v) for k, v in self.kwargs_after.items()}
-        out["src"] = self.src
         _validate_instance(self.fn, self.self_, self.self_after, kind)
-        if self.self_ is not None:
-            out["self"] = {k: encode_value(v) for k, v in self.self_.items()}
-        if self.self_after is not None:
-            out["self_after"] = {k: encode_value(v) for k, v in self.self_after.items()}
+        with _numbering(self.numbered if numbered is None else numbered):
+            before = {k: encode_value(v) for k, v in self.self_.items()} if self.self_ is not None else None
+            out: dict[str, Any] = {
+                "fn": self.fn,
+                "args": [encode_value(a) for a in self.args],
+                "kwargs": {k: encode_value(v) for k, v in self.kwargs.items()},
+            }
+            if kind == "ok":
+                out["ok"] = encode_value(self.ok)
+            elif kind == "err":
+                out["err"] = _validate_err(self.err)
+            elif kind == "crash":
+                out["crash"] = _validate_crash(self.crash)
+            else:
+                out["timeout"] = True
+            out["stdout"] = self.stdout
+            out["args_after"] = [encode_value(a) for a in self.args_after]
+            out["kwargs_after"] = {k: encode_value(v) for k, v in self.kwargs_after.items()}
+            out["src"] = self.src
+            if before is not None:
+                out["self"] = before
+            if self.self_after is not None:
+                out["self_after"] = {k: encode_value(v) for k, v in self.self_after.items()}
         if self.errno is not None:
             out["errno"] = _validate_errno(self.errno, kind)
         return out
 
     @staticmethod
-    def from_json(data: Any) -> Case:
+    def from_json(data: Any, numbered: bool = False) -> Case:
+        """A case from its line; `numbered` for a recording@4 line (see `to_json`)."""
+        with _numbering(numbered):
+            case = Case._from_json(data)
+        case.numbered = numbered
+        return case
+
+    @staticmethod
+    def _from_json(data: Any) -> Case:
         if type(data) is not dict:
             raise RecordingError(f"a case is a JSON object, got {_short(data)}")
         missing = {"fn", "args", "kwargs", "stdout", "args_after", "kwargs_after", "src"} - data.keys()
@@ -477,23 +599,31 @@ class Case:
         if len(present) != 1:
             raise RecordingError(f"a case needs exactly one outcome, got {present or 'none'}")
         _validate_fields(data["fn"], data["args"], data["kwargs"], data["args_after"], data["kwargs_after"], data["stdout"], data["src"])
+        if "self" in data:  # first in the walk
+            if type(data["self"]) is not dict:
+                raise RecordingError(f"`self` must be an object of fields, got {_short(data['self'])}")
+            before = {k: decode_value(v) for k, v in data["self"].items()}
+        else:
+            before = None
+        args, kwargs = [decode_value(a) for a in data["args"]], {k: decode_value(v) for k, v in data["kwargs"].items()}
+        kind = present[0]
+        ok = decode_value(data["ok"]) if kind == "ok" else None
         case = Case(
             fn=data["fn"],
-            args=[decode_value(a) for a in data["args"]],
-            kwargs={k: decode_value(v) for k, v in data["kwargs"].items()},
+            args=args,
+            kwargs=kwargs,
             args_after=[decode_value(a) for a in data["args_after"]],
             kwargs_after={k: decode_value(v) for k, v in data["kwargs_after"].items()},
             stdout=data["stdout"],
             src=data["src"],
         )
-        for name, attr in (("self", "self_"), ("self_after", "self_after")):
-            if name in data:
-                if type(data[name]) is not dict:
-                    raise RecordingError(f"`{name}` must be an object of fields, got {_short(data[name])}")
-                setattr(case, attr, {k: decode_value(v) for k, v in data[name].items()})
-        kind = present[0]
+        case.self_ = before
+        if "self_after" in data:
+            if type(data["self_after"]) is not dict:
+                raise RecordingError(f"`self_after` must be an object of fields, got {_short(data['self_after'])}")
+            case.self_after = {k: decode_value(v) for k, v in data["self_after"].items()}
         if kind == "ok":
-            case.ok, case.has_ok = decode_value(data["ok"]), True
+            case.ok, case.has_ok = ok, True
         elif kind == "err":
             case.err = _validate_err(data["err"])
         elif kind == "crash":
@@ -580,11 +710,14 @@ def _validate_crash(crash: Any) -> str:
     return crash
 
 
-def case_line(case: Case) -> str:
-    return json.dumps(case.to_json(), ensure_ascii=False, allow_nan=False)
+def case_line(case: Case, numbered: bool | None = None) -> str:
+    return json.dumps(case.to_json(numbered), ensure_ascii=False, allow_nan=False)
 
 
 def _call_key(case: Case) -> str:
+    if case.numbered:  # self, args and kwargs open the walk: their encodings are the line's
+        line = case.to_json()
+        return _canonical([case.fn, line["args"], line["kwargs"], *([line["self"]] if "self" in line else [])])
     key = [case.fn, [encode_value(a) for a in case.args], {k: encode_value(v) for k, v in case.kwargs.items()}]
     if case.self_ is not None:  # the same method and arguments on two states are two calls
         key.append({k: encode_value(v) for k, v in case.self_.items()})
@@ -635,6 +768,8 @@ def _schema(unit) -> str:
     classes on their own, stays byte for byte what it was)."""
     if type(unit) is dict and unit.get("language") == "c":
         return SCHEMA_C
+    if type(unit) is dict and type(unit.get("classes")) is dict and any(type(i) is dict and "nodes" in i for i in unit["classes"].values()):
+        return SCHEMA_GRAPHS
     if type(unit) is dict and type(unit.get("classes")) is dict and any(type(i) is dict and "base" in i for i in unit["classes"].values()):
         return SCHEMA_HIERARCHIES
     return SCHEMA_CLASSES if type(unit) is dict and "classes" in unit else SCHEMA
@@ -654,7 +789,8 @@ def _validate_header(unit, fingerprint, settings) -> None:
         classes = unit["classes"]
         if type(classes) is not dict or not classes:
             raise RecordingError(f"`unit.classes` must be a non-empty object, got {_short(classes)}: {RECORD_AGAIN}")
-        keys = {"qualname", "fields", "base"} if _schema(unit) == SCHEMA_HIERARCHIES else {"qualname", "fields"}
+        keys = {"qualname", "fields", "base", "nodes"} if _schema(unit) == SCHEMA_GRAPHS else \
+            {"qualname", "fields", "base"} if _schema(unit) == SCHEMA_HIERARCHIES else {"qualname", "fields"}
         for name, info in classes.items():
             if type(name) is not str or not name.isidentifier() or type(info) is not dict or set(info) != keys \
                     or type(info["qualname"]) is not str or not info["qualname"].endswith("." + name) \
@@ -665,7 +801,12 @@ def _validate_header(unit, fingerprint, settings) -> None:
         qualnames = [info["qualname"] for info in classes.values()]
         if len(set(qualnames)) != len(qualnames):
             raise RecordingError(f"`unit.classes` names a class twice: {RECORD_AGAIN}")
-        if keys == {"qualname", "fields", "base"}:
+        if "nodes" in keys:
+            for name, info in classes.items():
+                nodes = info["nodes"]
+                if type(nodes) is not list or not all(type(f) is str and f in info["fields"] for f in nodes) or len(set(nodes)) != len(nodes):
+                    raise RecordingError(f"`unit.classes.{name}.nodes` must list distinct fields of the class (those holding instances): {RECORD_AGAIN}")
+        if "base" in keys:
             for name, info in classes.items():
                 seen, up = {name}, info["base"]
                 while up is not None:
@@ -682,8 +823,9 @@ def _validate_header(unit, fingerprint, settings) -> None:
         raise RecordingError(f"`settings.float_tolerance` must be null or a positive float, got {_short(tol)}")
 
 
-def _lines_bytes(cases: list[Case]) -> bytes:
-    return "".join(case_line(c) + "\n" for c in cases).encode("utf-8")
+def _lines_bytes(cases: list[Case], unit=None) -> bytes:
+    numbered = _schema(unit) == SCHEMA_GRAPHS
+    return "".join(case_line(c, numbered) + "\n" for c in cases).encode("utf-8")
 
 
 def _sidecar(unit, fingerprint, settings, recorded_body: bytes, appended_body: bytes) -> dict[str, Any]:
@@ -715,7 +857,7 @@ def write_recording(directory: Path, recording: Recording) -> None:
     _validate_header(recording.unit, recording.fingerprint, recording.settings)
     if not recording.cases:
         raise RecordingError("refusing to write a recording with no cases")
-    body = _lines_bytes(recording.cases)
+    body = _lines_bytes(recording.cases, recording.unit)
     sidecar = _sidecar(recording.unit, recording.fingerprint, recording.settings, body, b"")
     _verify(sidecar, body, directory)
     _atomic_write(directory / CASES_FILE, body)
@@ -740,7 +882,7 @@ def append_fuzz_cases(directory: Path, cases: list[Case]) -> None:
     if any(c.src != "fuzz" for c in cases):
         raise RecordingError("only cases from fuzz can be appended")
     rec, recorded_body, appended_body = _read(directory)
-    new_appended = appended_body + _lines_bytes(cases)
+    new_appended = appended_body + _lines_bytes(cases, rec.unit)
     sidecar = _sidecar(rec.unit, rec.fingerprint, rec.settings, recorded_body, new_appended)
     _verify(sidecar, recorded_body + new_appended, directory)
 
@@ -798,7 +940,9 @@ def _read(directory: Path) -> tuple[Recording, bytes, bytes]:
 
 def _check_classes(case: Case, classes: dict) -> None:
     """A call on an instance names a class of `unit.classes`, and every state it holds (`self`,
-    `self_after`, instances in its values) has exactly that class's fields, in order."""
+    `self_after`, instances in its values) has exactly that class's fields, in order. Only a field a
+    class lists in `nodes` (recording@4) holds instances; `$self` is the whole result of a method,
+    or in recording@4 also inside it (a node built on `self`)."""
     if "." in case.fn:
         name = case.fn.partition(".")[0]
         if name not in classes:
@@ -806,40 +950,52 @@ def _check_classes(case: Case, classes: dict) -> None:
         for state in (case.self_, case.self_after):
             if state is not None and list(state) != classes[name]["fields"]:
                 raise RecordingError(f"{case.fn}: fields {list(state)}, the class has {classes[name]['fields']}")
-    by_qualname = {info["qualname"]: info["fields"] for info in classes.values()}
+    by_qualname = {info["qualname"]: info for info in classes.values()}
+    graphs = any("nodes" in info for info in classes.values())
+    method = case.fn.partition(".")[2]
 
-    def walk(value, in_state: bool):
+    def walk(value, holds: bool, in_result: bool = False):
+        """`holds`: an instance may be here (an argument, a result, a field listed in `nodes`)."""
         if value is SELF:
-            raise RecordingError(f"{case.fn}: `$self` is only the whole result of a method that returns the instance itself")
+            if not (graphs and in_result):
+                raise RecordingError(f"{case.fn}: `$self` is only the whole result of a method that returns the instance itself"
+                                     + (", or inside the result of one" if graphs else ""))
+            return
         if value is NotImplemented and not classes:
             raise RecordingError(f"{case.fn}: `$NotImplemented` belongs to recordings with classes (recording@2 and @3)")
         if isinstance(value, Obj):
-            if in_state:
-                raise RecordingError(f"{case.fn}: a field holds an instance of {value.qualname}; fields cannot (docs/classes.md)")
-            if value.qualname not in by_qualname or [k for k, _ in value.fields] != by_qualname[value.qualname]:
+            if not holds:
+                raise RecordingError(f"{case.fn}: a field holds an instance of {value.qualname}; "
+                                     + ("only a field the class lists in `nodes` can" if graphs else "fields cannot (docs/classes.md)"))
+            info = by_qualname.get(value.qualname)
+            if info is None or [k for k, _ in value.fields] != info["fields"]:
                 raise RecordingError(f"an instance of {value.qualname} that is not a ported class with those fields")
-            for _, v in value.fields:
-                walk(v, True)
+            for k, v in value.fields:
+                walk(v, k in info.get("nodes", ()), in_result)
         elif isinstance(value, (list, tuple, set, frozenset)):
             for v in value:
-                walk(v, in_state)
+                walk(v, holds, in_result)
         elif isinstance(value, dict):
             for k, v in value.items():
-                walk(k, in_state)
-                walk(v, in_state)
+                walk(k, holds, in_result)
+                walk(v, holds, in_result)
 
-    method = case.fn.partition(".")[2]
+    def walk_state(state: dict | None):
+        nodes = set(classes[case.fn.partition(".")[0]].get("nodes", ())) if "." in case.fn else set()
+        for k, v in (state or {}).items():
+            walk(v, k in nodes)
+
     if case.ok is SELF:
         if not method or method == "__init__":
             raise RecordingError(f"{case.fn}: `$self` is the result of a method, never of a function or a constructor")
     else:
-        walk(case.ok, False)
+        walk(case.ok, True, in_result=bool(method) and method != "__init__")
     if method == "__init__" and case.has_ok and case.ok is not None:
         raise RecordingError(f"{case.fn}: a constructor returns None")
     for value in [*case.args, *case.kwargs.values(), *case.args_after, *case.kwargs_after.values()]:
-        walk(value, False)
-    for value in [*(case.self_ or {}).values(), *(case.self_after or {}).values()]:
         walk(value, True)
+    walk_state(case.self_)
+    walk_state(case.self_after)
 
 
 def _verify(sidecar: Any, raw: bytes, directory: Path) -> tuple[Recording, bytes, bytes]:
@@ -881,7 +1037,7 @@ def _verify(sidecar: Any, raw: bytes, directory: Path) -> tuple[Recording, bytes
     for number, line in enumerate(lines, start=1):
         try:
             data = json.loads(line)
-            case = Case.from_json(data)
+            case = Case.from_json(data, numbered=_schema(unit) == SCHEMA_GRAPHS)
         except (json.JSONDecodeError, UnicodeDecodeError, RecordingError, RecursionError) as e:
             raise RecordingError(f"{cases_path}:{number}: {e}: {RECORD_AGAIN}") from None
         if number > count and case.src != "fuzz":

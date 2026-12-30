@@ -258,8 +258,9 @@ it too: an unshared DAG can be exponentially larger.
   encode to equal bytes, keeping the schema's rule that each value has exactly one encoding.
 - **Only instances are numbered.** Lists, dicts and other values are copied values, as in
   classes.md (a field's container is never shared: the no-repeated-row rule stays).
-- **Markers.** A method whose result is `self` is `{"$self": true}`, as today; a result that is a
-  node inside `self` (or inside an argument) is a `$ref` to its number. A case's values are then not
+- **Markers.** A method whose result is `self` is `{"$self": true}`, as today, and so is `self`
+  inside a result (a node built on it: `Add(self, other)`), since `self` is never numbered; a
+  result that is a node inside `self` (or inside an argument) is a `$ref` to its number. A case's values are then not
   self-contained: a case is decoded and compared whole.
 - **Comparing** is by encoding, so sharing is compared exactly; there is no known difference that
   loosens it. A port whose results the original's identity rules cannot tell apart from a shared
@@ -338,6 +339,10 @@ Each step is its own pull request, gated by the checks above.
    the port's equality for such a class must compare arena indices (bridge, 5c). Until record,
    bridge, diff, fuzz and gate port them, every graph class is refused with that reason
    (`graphs.NOT_BUILT`).
+   5b. record. The format first (`cases.py`): `recording@4`, each class's `nodes`, `$obj` with its
+   number and `$ref`, a case encoded and decoded whole in walk order, `$self` inside a method's
+   result ([cases-schema.md](cases-schema.md)). Then record's worker: states holding nodes,
+   draws that build DAGs through the constructors, sharing and cycles checked.
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2
