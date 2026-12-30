@@ -1421,6 +1421,9 @@ NODE = "class Node:\n    def __init__(self, v: int, nxt: \"Node | None\"):\n    
     ("\n\ndef vals(d: dict[str, Node]) -> int:\n    seen = set()\n    for k, n in d.items():\n        seen.add(n)\n    return len(seen)\n", "identity", "uses an instance as a set member"),
     ("\n    def kid(self):\n        return self.nxt\n\n\ndef k(n: Node) -> int:\n    return len({n.kid()})\n", "identity", "uses an instance as a set member"),
     ("\n\ndef f(n: Node = Node(0, None)) -> int:\n    return n.v\n", "module-level instance", "builds an instance of Node at module level"),
+    # Review of #167: a special method's port would take the id and the arena, which Mojo's operators cannot.
+    ("\n    def __repr__(self) -> str:\n        return 'n'\n", "special method __repr__", "Node.__repr__: a class whose fields hold instances takes no special method but __init__"),
+    ("\n    def __eq__(self, other: \"Node\") -> bool:\n        return self.v == other.v\n", "special method __eq__", "takes no special method but __init__"),
 ])
 def test_a_graph_class_changed_or_used_by_identity_is_refused(tmp_path, extra, what, why):
     blocks = _graph_blocks(tmp_path, NODE + extra)
@@ -1440,7 +1443,9 @@ def test_none_against_an_instance_and_keys_of_a_class_with_its_own_eq_and_hash_a
               "    def last(self) -> bool:\n        return self.nxt is None\n\n\n"
               "def count(n: Node) -> int:\n    return len({n})\n")
     blocks = _graph_blocks(tmp_path, source)
-    assert {f["what"] for f in blocks if "Node" in f["functions"]} <= {"fields holding instances", "record"}, blocks
+    # Their special methods are refused (review of #167), but neither keys nor `is None` is identity.
+    assert {f["what"] for f in blocks if "Node" in f["functions"]} <= {"fields holding instances", "record", "special method __eq__",
+                                                                       "special method __hash__"}, blocks
 
 
 def test_a_field_holding_an_instance_or_another_value_is_refused(tmp_path):

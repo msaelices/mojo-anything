@@ -263,6 +263,25 @@ def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -
                    and not any(isinstance(n, ast.Name) and n.id == t.value.id and isinstance(n.ctx, ast.Store) for n in ast.walk(fn)))
         return (on_self and fn.name == "__init__" and cls in graph, on_self and cls not in graph)
 
+    # A special method other than __init__, the class's own or inherited: its port would take the
+    # node's id and the arena after `self`, which Mojo's operators (`__eq__` takes two operands)
+    # cannot. A structural `__eq__` on these classes is later work.
+    for n in sorted(graph):
+        todo, seen = [n], set()
+        while todo:
+            c = todo.pop()
+            if c in seen or c not in classes:
+                continue
+            seen.add(c)
+            todo += [b.id for b in classes[c].bases if isinstance(b, ast.Name)]
+            for item in classes[c].body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("__") \
+                        and item.name.endswith("__") and item.name != "__init__":
+                    refuse({n}, item.lineno, f"special method {item.name}",
+                           f"{c}.{item.name}{'' if c == n else f' (inherited by {n})'}: a class whose fields hold instances "
+                           "takes no special method but __init__ in its port "
+                           "(its methods take the node's id and the arena, which Mojo's operators cannot)")
+
     # Immutability: no field assigned or deleted outside an __init__ of a graph class, on any
     # instance, and no container field changed in place by a method.
     for node in ast.walk(tree):

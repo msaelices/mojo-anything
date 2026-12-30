@@ -1541,7 +1541,7 @@ def _graph_new(tmp_path, monkeypatch, source: Path = GRAPH_EXPR):
     unit = tmp_path / source.name
     shutil.copy(source, unit)
     monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
-    with pytest.raises(BridgeFailed, match="no bindings are written yet") as e:
+    with pytest.raises(BridgeFailed, match="are not built yet") as e:
         bridge.new(str(unit), tmp_path / "port")
     assert graphs.NOT_BUILT in str(e.value)
     return tmp_path / "port"
@@ -1557,7 +1557,7 @@ def test_graph_classes_hold_typed_ids_and_take_the_arena(tmp_path, monkeypatch):
     spec = json.loads((out / "bridge.json").read_text())
     classes = spec["classes"]
     assert classes["Add"]["fields"] == [["a", "ExprId"], ["b", "ExprId"]] and classes["Add"]["node"] == "ExprId"
-    assert classes["Pair"]["fields"] == [["items", "List[ExprId]"], ["tag", "Optional[ExprId]"]] and classes["Pair"]["node"] == "PairId"
+    assert classes["Pair"]["fields"] == [["items", "List[ExprId]"], ["tag", "Optional[ExprId]"], ["holes", "List[Optional[ExprId]]"]] and classes["Pair"]["node"] == "PairId"
     assert classes["Expr"]["returns_self"] == [] and classes["Expr"]["methods"]["whnf"]["returns"] == "ExprId"
     assert {c: classes[c]["methods"]["whnf"]["arena"] for c in ("Expr", "Lit", "Add")} == {"Expr": "mut", "Lit": "mut", "Add": "mut"}
     assert classes["Add"]["methods"]["eval"]["arena"] == "read"
@@ -1578,7 +1578,7 @@ def test_graph_classes_hold_typed_ids_and_take_the_arena(tmp_path, monkeypatch):
     program = out.parent / "program.mojo"
     program.write_text(stubs + "\n\ndef main() raises:\n    var arena = Arena()\n"
                        "    var two = arena.add(Expr.Lit(Lit(from_state=FromState(), v=2)))\n"
-                       "    var p = arena.add(Pair(from_state=FromState(), items=[two, two], tag=Optional(two)))\n"
+                       "    var p = arena.add(Pair(from_state=FromState(), items=[two, two], tag=Optional(two), holes=List[Optional[ExprId]]()))\n"
                        "    print(len(arena[p].items), arena[two])\n")
     run = subprocess.run(["mojo", "run", str(program)], capture_output=True, text=True, timeout=300)
     assert run.returncode == 0 and run.stdout.strip() == "2 Expr.Lit(Lit)", run.stdout + run.stderr
@@ -1600,7 +1600,7 @@ LEFT = "def left(self, me: ExprId, arena: Arena) raises -> ExprId:"
     (LEFT, LEFT.replace("-> ExprId", "-> PairId"), "Add.left: the result is PairId, the original's is ExprId"),
     ("def __init__(out self, arena: Arena, a: ExprId, b: ExprId)", "def __init__(out self, arena: Arena, a: PairId, b: ExprId)",
      "Add.__init__: a is PairId, the original's is ExprId"),
-    ("tag: Optional[ExprId]) raises:", "tag: ExprId) raises:", "Pair.__init__: tag is ExprId, the original's is Optional[ExprId]"),
+    ("tag: Optional[ExprId], holes", "tag: ExprId, holes", "Pair.__init__: tag is ExprId, the original's is Optional[ExprId]"),
     ("def double(mut arena: Arena", "def double(arena: Arena", "double: its first parameters must be `mut arena: Arena`"),
     (PICK, PICK.replace("arena: Arena", "ref arena: Arena"), "pick: its first parameters must be `arena: Arena`"),
     (PICK, PICK.replace("e: ExprId", "e: PairId"), "pick: e is PairId, the original's is ExprId"),
@@ -1639,7 +1639,7 @@ def test_refresh_takes_the_stubs_formatted_and_a_mut_arena_where_bridge_wrote_a_
     port.write_text(port.read_text().replace(PICK, PICK.replace("arena: Arena", "mut arena: Arena"), 1)
                     .replace(LEFT, LEFT.replace("arena: Arena", "mut arena: Arena"), 1))
     subprocess.run(["mojo", "format", str(port)], capture_output=True, timeout=120)
-    with pytest.raises(BridgeFailed, match="no bindings are written yet"):
+    with pytest.raises(BridgeFailed, match="are not built yet"):
         bridge.refresh(out)
     spec = json.loads((out / "bridge.json").read_text())
     port_sigs = bridge.parse_port(port.read_text(), set(spec["functions"]))
@@ -1693,6 +1693,144 @@ def test_a_function_taking_the_arena_keeps_its_mut_list(tmp_path):
     answer = bridge.describe_unit(str(unit), None, 60)
     assert bridge.stub("grow", answer["functions"]["grow"]).startswith("def grow(arena: Arena, mut xs: List[Int], e: ExprId)")
     assert "no one index type" in answer["skipped"]["grow2"]
+
+
+_GRAPH_CALLS = """\
+import copy, gc, sys, weakref
+sys.path[:0] = sys.argv[1:]
+import graph_expr_port as P
+n, m = P.Lit(2), P.Lit(3)
+a = P.Add(n, P.Add(n, m))
+print(a.eval(), a.a is n, a.a is a.a, a.b.b is m, type(a.b).__name__, isinstance(a.b, P.Expr), {a.a: 1}[n])
+print(a.a == a.a, P.Add(n, n) == P.Add(n, n), P.Add(n, n).a is P.Add(n, n).b)
+before = P._mojo_anything_lengths()
+w = a.whnf()
+print(type(w).__name__, w.a is n, w.b.v, P._mojo_anything_lengths()["ExprId"] - before["ExprId"], a.left() is n, n.whnf() is n)
+print(P.pick(n, m, False) is m, P.double(n).b is n)
+p = P.Pair((n, a), n, (None, a))
+print(p.items == (n, a), p.items[1] is a, p.tag is n, p.holes[0], p.holes[1] is a, P.Pair(()).items, P.Pair(()).tag, P.Pair(()).holes)
+before = P._mojo_anything_lengths()
+d2 = p.doubled()
+print(type(d2).__name__, d2.a is n and d2.b is n, P._mojo_anything_lengths()["ExprId"] - before["ExprId"], P._mojo_anything_lengths()["PairId"] - before["PairId"])
+print(a._state()["a"] == p._state()["items"][0] == p._state()["tag"], a._state()["b"][0], n._state(), p._state()["holes"][0])
+print(P.Add._from_state(a._state()).b is a.b, copy.copy(a).a is n, copy.copy(a) is not a, P.Pair._from_state(p._state()).holes[1] is a)
+d = copy.deepcopy(P.Add(n, n))
+print(d.a is d.b, d.a is not n, d.a.v)
+for bad in (lambda: setattr(a, "a", n), lambda: setattr(n, "_mojo_anything_id", 5), lambda: setattr(n, "note", 1), lambda: delattr(n, "v"),
+            lambda: P.Add(1, n), lambda: P.Add(P.Pair(()), n), lambda: P.Pair([n]), lambda: P.Pair((n, 3)), lambda: P.Pair((), None, (n, 3)),
+            lambda: P.Add._from_state({"a": ("ExprId", 10**6), "b": n}), lambda: P.Add.eval(P.Pair(())), lambda: P.Add.a.fget(P.Pair(())),
+            lambda: P.Pair.doubled(n), lambda: P.Add.left(n)):
+    try:
+        bad()
+    except (AttributeError, TypeError) as e:
+        print(type(e).__name__, e)
+try:
+    class Mine(P.Lit):
+        pass
+except TypeError:
+    print("sealed")
+k = ("ExprId", P.Lit(7)._mojo_anything_id)
+gc.collect()
+print(k in P._mojo_anything_nodes, P._mojo_anything_node(*k).v, type(P._mojo_anything_node(*k)).__name__, weakref.ref(a.b)() is None)
+"""
+
+
+def test_graph_classes_are_bound_through_the_modules_arena(tmp_path, monkeypatch):
+    """docs/hierarchies.md, part 2: each node is added to the module's one arena and its wrapper
+    holds its index, one wrapper per node (so sharing and identity equality hold as in Python);
+    fields are read-only; an argument is a wrapper of the hierarchy; `_state` gives (hierarchy,
+    index) pairs; each hierarchy's length is read before a call; a method that builds runs on a
+    copy of its node. Built behind `GRAPH_BINDINGS` until diff, fuzz and gate take them (5d)."""
+    unit = tmp_path / GRAPH_EXPR.name
+    shutil.copy(GRAPH_EXPR, unit)
+    monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
+    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
+    out = tmp_path / "port"
+    bridge.new(str(unit), out)
+    shutil.copy(FIXTURES / "hierarchies" / "graph_expr_port.mojo", out / "port.mojo")
+    assert bridge.build(out)["compiler_warnings"] == []
+    ext = (out / "_mojo_graph_expr.mojo").read_text()
+    assert "    var node = box[].arena[me].copy()\n    match node:\n" in ext  # whnf builds: run on a copy
+    assert "    match box[].arena[me]:\n        case .Expr(ref _mojo_anything_node):\n            var result = _mojo_anything_node.eval(me, box[].arena)\n" in ext  # eval reads
+    run = subprocess.run([sys.executable, "-W", "error", "-c", _GRAPH_CALLS, str(out)], capture_output=True, text=True, timeout=120)
+    assert run.stdout.splitlines() == [
+        "7 True True True Add True 1",
+        "True False True",
+        "Add True 5 2 True True",
+        "True True",
+        "True True True None True () None ()",
+        "Add True 1 0",
+        "True ExprId {'v': 2} None",
+        "True True True True",
+        "True True 2",
+        "AttributeError Add.a is read-only in the port: its instances never change, and other objects may share them",
+        "AttributeError Lit._mojo_anything_id is read-only in the port: its instances never change, and other objects may share them",
+        "AttributeError Lit.note cannot be added in the port: its instances hold their fields only",
+        "AttributeError Lit.v is read-only in the port: its instances never change, and other objects may share them",
+        "PortCannotTake the port of Add.__init__ takes a: Expr, got int",
+        "PortCannotTake the port of Add.__init__ takes a: Expr, got Pair",
+        "PortCannotTake the port of Pair.__init__ takes items: tuple[Expr, ...], got list",
+        "PortCannotTake the port of Pair.__init__ takes items: tuple[Expr, ...], got int",
+        "PortCannotTake the port of Pair.__init__ takes holes: tuple[Expr | None, ...], got int",
+        "PortCannotTake the port of Add._from_state takes a: Expr, got tuple",
+        "PortCannotTake the port of Add.eval runs on Expr, got Pair",
+        "PortCannotTake the port of Add.a runs on Expr, got Pair",
+        "PortCannotTake the port of Pair.doubled runs on Pair, got Lit",
+        "TypeError the port runs Add.left on Add and the subclasses that inherit it, not on an instance of Lit",
+        "sealed",
+        "False 7 Lit True",
+    ], run.stdout + run.stderr
+
+
+def test_a_field_named_like_the_bindings_locals_builds_without_warnings(tmp_path, monkeypatch):
+    """The bindings bind a node under a name no unit can take, and only in a case that reads it: a
+    field named `p` (in the text of other cases' errors) leaves no unused binding, which Mojo
+    would warn of and gate refuse (review of #167)."""
+    unit = tmp_path / "pfield.py"
+    unit.write_text("class Expr:\n    pass\n\n\nclass Lit(Expr):\n    def __init__(self, p: int):\n        self.p = p\n\n\n"
+                    "class Neg(Expr):\n    def __init__(self, e: Expr):\n        self.e = e\n")
+    monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
+    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
+    bridge.new(str(unit), tmp_path / "port")
+    result = bridge.build(tmp_path / "port")
+    assert result["compiler_warnings"] == [] and result["warnings"] == [], result
+    assert "case .Neg(_):\n            raise Error(\"AttributeError: 'Neg' object has no attribute 'p'\")" in (tmp_path / "port" / "_mojo_pfield.mojo").read_text()
+
+
+def test_lone_graph_classes_keep_one_arena_whatever_order_they_come_in(tmp_path, monkeypatch):
+    """bridge new holds the classes as Python defines them, bridge.json by name: the arena's block
+    is the same both ways, by its hierarchies' roots (review of #167)."""
+    (tmp_path / "src").mkdir()
+    unit = tmp_path / "src" / "linked.py"
+    unit.write_text("class Node:\n    def __init__(self, v: int):\n        self.v = v\n\n\n"
+                    "class Holder:\n    def __init__(self, n: Node):\n        self.n = n\n")
+    out = _graph_new(tmp_path, monkeypatch, unit)  # refresh, inside, accepts the block new wrote
+    text = (out / "port.mojo").read_text()
+    assert text.index("var _nodes_Holder: List[Holder]") < text.index("var _nodes_Node: List[Node]")
+
+
+@pytest.mark.parametrize("method", ["__eq__(self, other: \"Leaf\") -> bool:\n        return self.v == other.v", "__repr__(self) -> str:\n        return 'x'"])
+def test_a_graph_class_with_a_special_method_is_refused(tmp_path, monkeypatch, method):
+    """Its port's methods take the node's id and the arena after `self`, which Mojo's operators
+    cannot: bridge refuses it, with the reason (analyze too)."""
+    unit = tmp_path / "special.py"
+    unit.write_text("class Leaf:\n    def __init__(self, v: int):\n        self.v = v\n\n    def " + method + "\n\n\n"
+                    "class Box:\n    def __init__(self, leaf: Leaf):\n        self.leaf = leaf\n")
+    with pytest.raises(BridgeFailed, match=r"Leaf\.__\w+__: a class whose fields hold instances takes no special method but __init__"):
+        monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
+        bridge.new(str(unit), tmp_path / "port")
+
+
+def test_a_class_taking_graph_instances_is_not_bound_yet(tmp_path, monkeypatch):
+    """A class that is not a graph class but whose method takes ids: its stub takes the arena, and
+    the bindings refuse it, with the reason (docs/hierarchies.md, part 2)."""
+    unit = tmp_path / GRAPH_EXPR.name
+    unit.write_text(GRAPH_EXPR.read_text() + "\n\nclass Evaluator:\n    def run(self, e: Expr) -> int:\n        return e.eval()\n")
+    monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
+    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
+    with pytest.raises(BridgeFailed, match="Evaluator: a method of a class whose fields hold no instance takes ids"):
+        bridge.new(str(unit), tmp_path / "port")
+    assert "    def run(mut self, arena: Arena, e: ExprId) raises -> Int:" in (tmp_path / "port" / "port.mojo").read_text()
 
 
 ABSTRACT = FIXTURES / "analyze" / "abstract_shapes.py"

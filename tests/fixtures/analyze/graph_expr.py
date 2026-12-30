@@ -32,9 +32,13 @@ class Add(Expr):
 
 
 class Pair:
-    def __init__(self, items: tuple[Expr, ...], tag: "Expr | None" = None):
+    def __init__(self, items: tuple[Expr, ...], tag: "Expr | None" = None, holes: "tuple[Expr | None, ...]" = ()):
         self.items = items
         self.tag = tag
+        self.holes = holes
+
+    def doubled(self) -> Expr:
+        return Add(self.items[0], self.items[0])
 
 
 def pick(e: Expr, f: Expr, first: bool) -> Expr:
