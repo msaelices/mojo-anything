@@ -826,7 +826,7 @@ def _declared_methods(code: str, spec: dict) -> list[tuple[str, int, int, str, s
     if not classes:
         return []
     lay = class_layout(spec.get("functions", {}), classes)
-    bound = {(lay[n]["struct"] if n in lay else mojo_name(n)): set(map(mojo_name, info["methods"])) - PORTED_SPECIAL - {"__init__"}
+    bound = {(lay[n]["struct"] if n in lay else mojo_name(n)): {m for m in map(mojo_name, info["methods"]) if not (m.startswith("__") and m.endswith("__"))}
              for n, info in classes.items()}
     out = []
     for struct, found in bridge_classes.parse_structs(code, lambda text: {}).items():
