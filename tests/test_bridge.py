@@ -1347,7 +1347,17 @@ def test_a_method_returning_self_only_on_some_paths_is_not_a_self_return():
     assert not describe._returns_self(V.maybe) and describe._returns_self(V.chain)
 
 
-@pytest.mark.parametrize("port", sorted(str(p.parent.relative_to(ROOT)) for p in ROOT.glob("*/**/port/bridge.json") if ".pixi" not in p.parts))
+_COMMITTED_PORTS = sorted(str(Path(p).parent) for p in subprocess.run(
+    ["git", "ls-files", "-z", "*/port/bridge.json"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60
+).stdout.split("\0") if p)
+
+
+def test_committed_ports_are_found():
+    """git finds the committed ports: an empty list would leave the check below with nothing to check."""
+    assert _COMMITTED_PORTS
+
+
+@pytest.mark.parametrize("port", _COMMITTED_PORTS)
 def test_every_committed_port_is_what_bridge_generates(port):
     """A committed port's bindings, shim and runtime are what this bridge writes: a change to the
     shim's template or to port_runtime.py must be followed by bridge build on each."""
