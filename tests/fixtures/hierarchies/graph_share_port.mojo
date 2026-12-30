@@ -87,6 +87,13 @@ struct Add(Copyable, Movable, Writable):
         var n = Add(arena, xa, ya)
         return arena.add(Expr.Add(n^))
 
+    def pick(
+        self, me: ExprId, arena: Arena, other: ExprId, mine: Bool
+    ) raises -> ExprId:
+        """Original: pick(other: graph_share.Expr, mine: bool) -> graph_share.Expr.
+        """
+        return me if mine else other
+
     def write_to(self, mut writer: Some[Writer]):
         writer.write("Add")
 
@@ -108,6 +115,11 @@ struct Lit(Copyable, Movable, Writable):
         """Original: one() -> graph_share.Expr."""
         var n = Lit(arena, True)
         return arena.add(Expr.Lit(n^))
+
+    def combine(self, me: ExprId, mut arena: Arena, o: ExprId) raises -> ExprId:
+        """Original: combine(o: graph_share.Expr) -> graph_share.Expr."""
+        var n = Add(arena, me, o)
+        return arena.add(Expr.Add(n^))
 
     def write_to(self, mut writer: Some[Writer]):
         writer.write("Lit")

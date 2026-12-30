@@ -602,6 +602,9 @@ def _obj(name, fields, k):
         (_obj("Lit", {"v": True}, 0), _obj("Add", {"a": {"$ref": 0}, "b": {"$ref": 0}}, 0), "ok: a Lit expected, got an Add"),
         (_obj("Lit", {"v": True}, 0), 1, "ok: a Lit of its own (#0) expected, got an int"),
         ({"$ref": 0}, {"$ref": 1}, "ok: instance #0 of the case again (shared) expected, got instance #1"),
+        # Unnumbered (recording@2 and @3): the class, then each field by its name.
+        ({"$obj": ["m.A", {"x": 1}]}, {"$obj": ["m.A", {"x": 2}]}, "ok.x: 1 expected, got 2"),
+        ({"$obj": ["m.A", {"x": 1}]}, {"$obj": ["m.B", {"x": 1}]}, "ok: an A expected, got a B"),
     ],
 )
 def test_first_difference_says_which_instance_of_the_case(expected, got, where):
@@ -622,14 +625,20 @@ def test_a_numbered_answer_is_read_whole_from_the_walk_the_port_rebuilt():
     assert "wrong shape" in answer_problem(answer, 5)  # only a recording@4's answer walks
     assert "malformed report" in answer_problem({**answer, "earlier": "Lit 3"}, 5, True)
     assert "malformed report" in answer_problem({**answer, "walked": {"args": []}}, 5, True)
+    # Without the walk, an outcome cannot be read: only a refusal or what the port could not encode.
+    unwalked = {k: v for k, v in answer.items() if k != "walked"}
+    assert "malformed report" in answer_problem({**unwalked, "ok": 1, "self_after": {}}, 5, True)
+    refused = {"seq": 5, "err": {"type": "PortCannotTake", "message": "x"}, "refused": "PortCannotTake", "stdout": "", "args_after": [], "kwargs_after": {}}
+    assert answer_problem(refused, 5, True) is None
+    assert answer_problem({"seq": 5, "unencodable": "a cycle", "stdout": "", "args_after": [], "kwargs_after": {}}, 5, True) is None
 
 
 def test_a_node_from_an_earlier_call_or_a_wrong_rebuild_never_matches():
     expected = line(ok=_obj("Lit", {"v": True}, 0), self={})
     got = line(ok=_obj("Lit", {"v": True}, 0), walked={"self": {}, "args": [], "kwargs": {}})
     assert compare(expected, got, compare_messages=False, tolerance=None) is None
-    channel, _, how = compare(expected, {**got, "earlier": ["Lit 3"]}, compare_messages=False, tolerance=None)
-    assert channel == "a node built by an earlier call" and "Lit 3" in how
+    channel, _, how = compare(expected, {**got, "earlier": ["Lit at arena index 3"]}, compare_messages=False, tolerance=None)
+    assert channel == "a node built by an earlier call" and "Lit at arena index 3" in how
     rebuilt = {**got, "walked": {"self": {}, "args": [1], "kwargs": {}}}
     channel, where, _ = compare(expected, rebuilt, compare_messages=False, tolerance=None)
     assert (channel, where) == ("the instances rebuilt from the recording", "args")
@@ -666,9 +675,36 @@ def test_diff_compares_the_ports_sharing_with_the_originals(graph_kit, monkeypat
     assert result.passed and result.matched == result.total > 0, result.text()
 
     wrong = diff(root / "rec", root / "wrong", target)
-    assert set(wrong.groups) == {("Add.square", "ok"), ("Add.apart", "ok"), ("Lit.one", "a node built by an earlier call")}, wrong.text()
+    assert set(wrong.groups) == {("Add.square", "ok"), ("Add.apart", "ok"), ("Lit.one", "a node built by an earlier call"),
+                                 ("Lit.combine", "ok")}, wrong.text()
     assert len(wrong.groups[("Add.square", "ok")]) == sum(c.fn == "Add.square" for c in read_recording(root / "rec").cases)
     text = wrong.text()
     assert "ok.a: instance #0 of the case again (shared) expected, got " in text  # a copy of the node the original shares
     assert "ok.b: a Lit of its own (#" in text and "expected, got instance #" in text  # one node for two the original keeps apart
-    assert "built before this call and not given to it" in text
+    assert "built before this call and not given to it" in text and " at arena index " in text
+    assert "ok.a: self (the instance the call is on) expected, got a " in text  # a copy of the node the call is on
+
+
+@pytest.mark.parametrize(("fn", "self_", "args", "kwargs", "ok"), [
+    # `$self` as an argument, which record never draws: the call's own node, wherever a node may be.
+    ("Lit.combine", {"v": True}, [{"$self": True}], {}, {"$obj": ["graph_share.Add", {"a": {"$self": True}, "b": {"$self": True}}, 0]}),
+    ("Add.pick", {"a": _obj("Lit", {"v": True}, 0), "b": {"$ref": 0}}, [{"$self": True}, False], {}, {"$self": True}),
+    # A node given by keyword: one of self's again, so the case's numbering holds it once.
+    ("Add.pick", {"a": _obj("Lit", {"v": True}, 0), "b": _obj("Lit", {"v": False}, 1)}, [], {"other": {"$ref": 1}, "mine": False}, {"$ref": 1}),
+    ("Add.pick", {"a": _obj("Lit", {"v": True}, 0), "b": {"$ref": 0}}, [], {"mine": True, "other": _obj("Add", {"a": {"$ref": 0}, "b": {"$ref": 0}}, 1)},
+     {"$self": True}),
+])
+def test_the_port_rebuilds_self_and_nodes_given_by_keyword_as_the_case_numbers_them(graph_kit, fn, self_, args, kwargs, ok):
+    root, target = graph_kit
+    port_dir = root / "port"
+    shim = port_dir / f"{bridge.shim_name('graph_share')}.py"
+    port = diff_module.Port(shim, "graph_share", target, port_dir, root / "rec", None, 30, 120)
+    try:
+        got = diff_module.run_on_port(port, 0, fn, args, kwargs, self_, True)
+    finally:
+        port.close()
+    assert got.get("ok") == ok and got["walked"] == {"self": self_, "args": args, "kwargs": kwargs}, got
+    assert got["self_after"] == {k: {"$ref": v["$obj"][2]} if isinstance(v, dict) and "$obj" in v else v for k, v in self_.items()}, got
+    expected = {"fn": fn, "args": args, "kwargs": kwargs, "ok": ok, "stdout": "", "args_after": got["args_after"], "kwargs_after": got["kwargs_after"],
+                "self": self_, "self_after": got["self_after"]}
+    assert compare(expected, got, compare_messages=True, tolerance=None) is None

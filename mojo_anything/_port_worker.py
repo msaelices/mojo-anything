@@ -283,16 +283,16 @@ class ShimClasses:
         self.roots = dict(getattr(shim, "_mojo_anything_roots", {}))  # hierarchy -> its root's shim class
         self.begin()
 
-    def begin(self, me=None) -> None:
-        """A new case: its nodes are met afresh. `me`: the node the call is on (`SELF` wherever a
-        node may be)."""
-        self.me = me
+    def begin(self) -> None:
+        """A new case: its nodes are met afresh. `me` (set once rebuilt): the node the call is on,
+        `SELF` wherever a node may be."""
+        self.me = None
         self.built: dict[int, tuple[Obj, object]] = {}  # id(recorded value) -> (value, the node rebuilt from it)
         self.values: dict[tuple[str, int], Obj] = {}  # (hierarchy, index) -> the case's value of that node
         self.walking: set[tuple[str, int]] = set()
-        self.met: set[tuple[str, int]] = set()  # the nodes the walk of self, args and kwargs met
         self.lengths: dict[str, int] | None = None  # each hierarchy's length before the call; None while walking those
-        self.earlier: list[str] = []  # nodes of the outcome built before the call and not given to it
+        # Nodes of the outcome built before the call and not given to it: (hierarchy, index, class).
+        self.earlier: list[tuple[str, int, str]] = []
 
     def kind(self, cls: type) -> str | None:
         """The hierarchy (its id type's name) of a graph class's shim class, or None."""
@@ -301,7 +301,8 @@ class ShimClasses:
     def node(self, inst) -> Obj:
         """A node as a value: the same `Obj` each time the case meets it. A node the outcome holds
         that the call was not given, built before the call (below its hierarchy's length then), is
-        noted: a node an earlier call built (docs/hierarchies.md, part 2)."""
+        noted: a node an earlier call built (docs/hierarchies.md, part 2). A node the walk of self
+        and the arguments met has its value already, so only a node first met after it is checked."""
         cls = type(inst)
         key = (self.kind(cls), inst._mojo_anything_id)
         hit = self.values.get(key)
@@ -309,10 +310,8 @@ class ShimClasses:
             return hit
         if key in self.walking:
             raise UnencodableValue(f"a {cls.__name__} of the port reaches itself through its fields: a cycle")
-        if self.lengths is None:
-            self.met.add(key)
-        elif key[1] < self.lengths.get(key[0], 0):
-            self.earlier.append(f"{cls.__name__} {key[1]}")
+        if self.lengths is not None and key[1] < self.lengths.get(key[0], 0):
+            self.earlier.append((key[0], key[1], cls.__name__))
         self.walking.add(key)
         try:
             value = Obj.of(f"{cls.__module__}.{cls.__qualname__}", self.node_fields(inst))
@@ -505,7 +504,7 @@ def _call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_e
     except UnencodableValue as e:
         line["unencodable"] = f"the port left an argument record cannot hold: {e}"
     if classes.earlier:
-        line["earlier"] = sorted(set(classes.earlier))
+        line["earlier"] = [f"{name} at arena index {index}" for _, index, name in sorted(set(classes.earlier))]
     reached = reached_since(before)
     if reached:
         line["reached_original"] = reached

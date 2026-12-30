@@ -13,6 +13,9 @@ class Lit(Expr):
     def one(self) -> Expr:
         return Lit(True)
 
+    def combine(self, o: Expr) -> Expr:
+        return Add(self, o)
+
 
 class Add(Expr):
     def __init__(self, a: Expr, b: Expr):
@@ -24,3 +27,6 @@ class Add(Expr):
 
     def apart(self) -> Expr:
         return Add(Lit(True), Lit(True))
+
+    def pick(self, other: Expr, mine: bool) -> Expr:
+        return self if mine else other

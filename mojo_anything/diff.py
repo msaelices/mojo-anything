@@ -296,6 +296,10 @@ def answer_problem(answer: Any, seq: int, numbering: bool = False) -> str | None
         return "a malformed report"
     if numbering and "walked" in answer and not {"args", "kwargs"} <= set(walked):
         return "a malformed report"
+    # A recording@4 case's outcome is only read after the walk that numbers it: without one, the
+    # answer can only be a refusal or a value the port could not encode (review of #168).
+    if numbering and "walked" not in answer and not ("refused" in answer and "err" in answer or "unencodable" in answer):
+        return "a malformed report"
     if "earlier" in answer and (type(answer["earlier"]) is not list or not all(type(x) is str for x in answer["earlier"])):
         return "a malformed report"
     try:
