@@ -346,9 +346,10 @@ Each step is its own pull request, gated by the checks above.
    - a recording with an instance of a graph class in any planned call is numbered whole
      (`recording@4`); the others are written as before, whatever else the source holds, and
      the tools number a recording's lines as its schema says, never as the source does. Until
-     5d, diff, fuzz, gate and bench refuse a `recording@4` with `graphs.NOT_BUILT`. Within one call, one instance of a graph
-     class is one value, so it is written once and `$ref`ed after, and a value read back is one
-     instance again, so the call on a rebuilt instance (`rerun`, verify) has the same sharing;
+     5d, diff, fuzz, gate and bench refuse a `recording@4` with `graphs.NOT_BUILT`. Within one
+     call, one instance of a graph class is one value, so it is written once and `$ref`ed after,
+     and a value read back is one instance again, so the call on a rebuilt instance (`rerun`,
+     verify) has the same sharing;
    - a field holding instances holds one of a graph class, `None` or a tuple of them; `self` is
      `$self` anywhere in a graph class's arguments and result, and a method may return an
      instance it was given;
