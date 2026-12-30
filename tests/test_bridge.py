@@ -1565,3 +1565,74 @@ def test_a_field_a_subclass_sets_from_a_literal_takes_the_bases_type_only_when_t
     bridge.new(str(unit), tmp_path / "port")
     fields = dict(json.loads((tmp_path / "port" / "bridge.json").read_text())["classes"]["Leaf"]["fields"])
     assert fields == {"name": "String", "n": "PythonObject"}, fields
+
+
+# A method of a bridged class declares PythonObject as a function does (#158).
+BOX = ("from std.python import PythonObject\n"
+       "\n"
+       "\n"
+       "struct Box(Copyable, Movable):\n"
+       "    var n: Int\n"
+       "\n"
+       "    def big(self, k: Int) raises -> PythonObject:\n"  # 7: declared: its body may use Python
+       "        return PythonObject(self.n) * k\n"
+       "\n"
+       "    def get(self) raises -> Int:\n"  # 10: nothing crosses as PythonObject
+       "        return Int(py=PythonObject(self.n))\n"
+       "\n"
+       "    def twice(self) raises -> Int:\n"  # 13: reaches Python through a declared method
+       "        return Int(py=self.big(2))\n"
+       "\n"
+       "    def _helper(self, x: PythonObject) -> PythonObject:\n"  # 16: not bound by bridge: declares nothing
+       "        return x\n"
+       "\n"
+       "    def wide(self, k: Int = Int(py=PythonObject(1))) raises -> PythonObject:\n"  # 19: a default
+       "        return PythonObject(k)\n")
+
+
+def _box_calls(tmp_path, port: str, methods=("big", "get", "twice", "wide"), **files) -> list[str]:
+    methods = {m: {} for m in methods}
+    (tmp_path / "bridge.json").write_text(json.dumps({"functions": {}, "classes": {"Box": {"methods": methods}}}))
+    (tmp_path / "port.mojo").write_text(port)
+    for name, text in files.items():
+        (tmp_path / f"{name}.mojo").write_text(text)
+    return bridge.python_calls(tmp_path, set())
+
+
+def test_a_bridged_method_whose_types_name_python_object_declares_its_body(tmp_path):
+    assert _box_calls(tmp_path, BOX) == [
+        "port.mojo:19: PythonObject",  # in a default: declares only itself
+        "port.mojo:11: PythonObject",  # a method no PythonObject crosses
+        "port.mojo:14: .big",  # a call to a declared method from undeclared code
+        "port.mojo:16: PythonObject",  # a helper bridge does not bind declares nothing
+    ], _box_calls(tmp_path, BOX)
+
+
+def test_a_declared_method_called_from_a_helper_file_is_a_call(tmp_path):
+    helper = "from port import Box\n\n\ndef h(b: Box) raises -> Int:\n    return Int(py=b.big(3))\n"
+    assert "helper.mojo:5: .big" in _box_calls(tmp_path, BOX, helper=helper)
+    tests = "from port import Box\n\n\ndef test_big() raises:\n    _ = Box(n=2).big(3)\n"
+    assert not [h for h in _box_calls(tmp_path, BOX, test_port=tests) if h.startswith("test_port")]
+
+
+def test_a_special_method_or_a_constructor_never_declares(tmp_path):
+    """An operator calls a special method without naming it (`self + 1`), an initializer list a
+    constructor: declaring one would hide its callers (#158)."""
+    port = ("from std.python import PythonObject\n\n\nstruct Box(Copyable, Movable):\n    var n: Int\n\n"
+            "    def __init__(out self, n: Int) raises:\n        self.n = n\n\n"  # 7
+            "    def __init__(out self, *, shouting: PythonObject) raises:\n"  # 10: a constructor never declares
+            "        self.n = Int(py=shouting)\n\n"
+            "    def __add__(self, k: PythonObject) raises -> PythonObject:\n"  # 13: an operator
+            "        return PythonObject(self.n) + k\n\n"
+            "    def get(self) raises -> Int:\n        return Int(py=self + 1)\n")
+    hits = _box_calls(tmp_path, port, methods=("get", "__add__"))
+    assert hits == ["port.mojo:10: PythonObject", "port.mojo:13: PythonObject", "port.mojo:14: PythonObject"], hits
+
+
+def test_a_constructor_never_declares(tmp_path):
+    """An initializer list (`{n}`) or a parenthesised type (`(Box)(n)`) builds without naming the
+    struct: a constructor's callers cannot be found, so its types declare nothing (#158)."""
+    port = ("from std.python import PythonObject\n\n\nstruct Box(Copyable, Movable):\n    var n: Int\n\n"
+            "    def __init__(out self, n: PythonObject) raises:\n        self.n = Int(py=n)\n\n"
+            "    def get(self) raises -> Int:\n        return self.n\n")
+    assert _box_calls(tmp_path, port, methods=("get",)) == ["port.mojo:7: PythonObject"]
