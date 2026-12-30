@@ -441,6 +441,11 @@ def _check_arena_spec(spec: dict, seen: dict[str, str]) -> None:
         if name in seen:
             raise BridgeFailed(f"{name} is a name the port's arena needs (docs/hierarchies.md, part 2), and {seen[name]} has it too: rename it in the original")
         seen[name] = "the arena bridge writes"
+    for name, info in spec.get("classes", {}).items():
+        special = [m for m in [*info["methods"], *info.get("copies", {})] if m.startswith("__") and m.endswith("__") and m != "__init__"]
+        if "node" in info and special:
+            raise BridgeFailed(f"{name}.{special[0]}: a class whose fields hold instances takes no special method but __init__ in its port "
+                               "(its methods take the node's id and the arena, which Mojo's operators cannot; docs/hierarchies.md, part 2)")
     fns = [(fn, False) for fn in spec["functions"].values()]
     for info in spec.get("classes", {}).values():
         fns += [(info["init"], False)] + [(fn, "node" in info) for fn in [*info["methods"].values(), *info.get("copies", {}).values()]]

@@ -61,16 +61,18 @@ def from_state_init(fields: dict[str, str], trivial: frozenset[str] = frozenset(
 
 
 def arena_roots(classes_spec: dict, lay: dict[str, dict]) -> list[tuple[str, str, str]]:
-    """The arena's hierarchies (docs/hierarchies.md, part 2), in the order bridge writes the
-    classes: (id type, the node type its `List` holds, the storage field's suffix). A hierarchy's
-    node is its union; a class on its own, its struct."""
+    """The arena's hierarchies (docs/hierarchies.md, part 2), by their root's name: (id type, the
+    node type its `List` holds, the storage field's suffix). A hierarchy's node is its union; a
+    class on its own, its struct."""
     out: dict[str, tuple[str, str, str]] = {}
     for name in ordered(classes_spec):
         node = classes_spec[name].get("node")
         if node is not None and node not in out:
             root = lay[name]["root"] if name in lay else name
             out[node] = (node, lay[name]["union"] if name in lay else _mojo(name), _mojo(root))
-    return list(out.values())
+    # By the root's name: bridge new holds the classes in the order Python defines them, bridge.json
+    # by name, and both must write the same block.
+    return sorted(out.values(), key=lambda root: root[2])
 
 
 ARENA = "Arena"
@@ -793,6 +795,7 @@ def _checks(fn: dict, typed: dict, label: str, indent: int) -> list[str]:
 # index, and the shim keeps one wrapper per (hierarchy, index).
 
 ARENA_BOX = "_MojoAnythingArena"
+NODE = "_mojo_anything_node"  # the bindings' name for the node a wrapper reads: no unit's name starts so
 
 
 def is_node(t) -> bool:
@@ -912,19 +915,18 @@ def graph_bindings(classes: dict, roots: list[tuple[str, str, str]]) -> tuple[li
             return f"port.{c['hierarchy']['union']}.{c['hierarchy']['case']}({expr})" if "hierarchy" in c else expr
 
         def dispatch(lines: list[str], target: str, arm, copy: bool = False) -> list[str]:
-            """Run `arm(name, c)` on the node's own class: a match on the union's case, or the
-            lone class's struct (`p`)."""
+            """Run `arm(name, c, pad)` on the node's own class: a match on the union's case, or the
+            lone class's struct. An arm gives its lines and whether they read the node (`NODE`)."""
             if not h:
                 _, name, c = group[0]
-                body = arm(name, c, "    ")
-                if re.search(r"\bp\b", "\n".join(body)) is None:
+                body, reads = arm(name, c, "    ")
+                if not reads:
                     return lines + body
-                return lines + [f"    ref p = {target}" if not copy else f"    var p = {target}.copy()"] + body
+                return lines + [f"    ref {NODE} = {target}" if not copy else f"    var {NODE} = {target}.copy()"] + body
             lines = lines + ([f"    var node = {target}.copy()", "    match node:"] if copy else [f"    match {target}:"])
             for _, name, c in group:
-                body = arm(name, c, "            ")
-                uses = re.search(r"\bp\b", "\n".join(body)) is not None
-                lines.append(f"        case .{c['hierarchy']['case']}({'ref p' if uses else '_'}):")
+                body, reads = arm(name, c, "            ")
+                lines.append(f"        case .{c['hierarchy']['case']}({f'ref {NODE}' if reads else '_'}):")
                 lines += body
             return lines
 
@@ -961,12 +963,12 @@ def graph_bindings(classes: dict, roots: list[tuple[str, str, str]]) -> tuple[li
 
                 def arm(other: str, oc: dict, pad: str, mname=mname, name=name, runs=runs) -> list[str]:
                     if not runs(other, oc):
-                        return [f'{pad}raise Error("TypeError: the port runs {name}.{mname} on {name} and the subclasses that inherit it, not on an instance of {other}")']
+                        return [f'{pad}raise Error("TypeError: the port runs {name}.{mname} on {name} and the subclasses that inherit it, not on an instance of {other}")'], False
                     om = oc["methods"][mname]
-                    call = f"p.{_mojo(mname)}({', '.join(['me', *(['box[].arena'] if om.get('arena') else []), *(f'a{i}' for i in range(len(om['types'])))])})"
+                    call = f"{NODE}.{_mojo(mname)}({', '.join(['me', *(['box[].arena'] if om.get('arena') else []), *(f'a{i}' for i in range(len(om['types'])))])})"
                     if not is_node(om["returns"]) and not isinstance(om["returns"], tuple) and om["returns"].name == "NoneType":
-                        return [f"{pad}{call}", f"{pad}return Python.none()"]
-                    return [f"{pad}var result = {call}", f"{pad}return {graph_back(om['returns'], 'result')}"]
+                        return [f"{pad}{call}", f"{pad}return Python.none()"], True
+                    return [f"{pad}var result = {call}", f"{pad}return {graph_back(om['returns'], 'result')}"], True
 
                 params = "".join(f", p{i}: PythonObject" for i in range(len(m["types"])))
                 lines = [f"def _mojo_anything_g{ci}_m{mi}(py_arena: PythonObject, py_me: PythonObject{params}) raises -> PythonObject:  # {name}.{mname}",
@@ -976,23 +978,23 @@ def graph_bindings(classes: dict, roots: list[tuple[str, str, str]]) -> tuple[li
                 wrappers.append("\n".join(dispatch(lines, "box[].arena[me]", arm, copy=builds)) + "\n")
                 add(f"_mojo_anything_g{ci}_m{mi}")
             for fi, f in enumerate(c["fields"]):
-                def arm(other: str, oc: dict, pad: str, f=f) -> list[str]:
+                def arm(other: str, oc: dict, pad: str, f=f) -> tuple[list[str], bool]:
                     if f in oc["fields"]:
-                        t = oc["fields"][f]
-                        return [f"{pad}return {graph_back(t, f'p.{_mojo(f)}') if is_node(t) else _field_to_python(t, f'p.{_mojo(f)}')}"]
-                    return [f'{pad}raise Error("AttributeError: \'{other}\' object has no attribute \'{f}\'")']
+                        t, read = oc["fields"][f], f"{NODE}.{_mojo(f)}"
+                        return [f"{pad}return {graph_back(t, read) if is_node(t) else _field_to_python(t, read)}"], True
+                    return [f'{pad}raise Error("AttributeError: \'{other}\' object has no attribute \'{f}\'")'], False
 
                 lines = [f"def _mojo_anything_g{ci}_get{fi}(py_arena: PythonObject, py_me: PythonObject) raises -> PythonObject:  # {name}.{f}",
                          head.rstrip("\n"), f"    var me = port.{node}(Int(py=py_me))"]
                 wrappers.append("\n".join(dispatch(lines, "box[].arena[me]", arm)) + "\n")
                 add(f"_mojo_anything_g{ci}_get{fi}")
 
-        def state(other: str, oc: dict, pad: str) -> list[str]:
+        def state(other: str, oc: dict, pad: str) -> tuple[list[str], bool]:
             if not oc["fields"]:
-                return [f"{pad}return Python.dict()"]
+                return [f"{pad}return Python.dict()"], False
             return ([f"{pad}var d = Python.dict()"]
-                    + [f'{pad}d["{f}"] = {graph_back(t, f"p.{_mojo(f)}") if is_node(t) else _field_to_python(t, f"p.{_mojo(f)}")}'
-                       for f, t in oc["fields"].items()] + [f"{pad}return d"])
+                    + [f'{pad}d["{f}"] = {graph_back(t, f"{NODE}.{_mojo(f)}") if is_node(t) else _field_to_python(t, f"{NODE}.{_mojo(f)}")}'
+                       for f, t in oc["fields"].items()] + [f"{pad}return d"]), True
 
         first = min(ci for ci, _, _ in group)  # as the shim names it
         lines = [f"def _mojo_anything_g{first}_state(py_arena: PythonObject, py_me: PythonObject) raises -> PythonObject:  # {node}'s nodes",
@@ -1002,7 +1004,7 @@ def graph_bindings(classes: dict, roots: list[tuple[str, str, str]]) -> tuple[li
         if h:
             lines = [f"def _mojo_anything_g{first}_case(py_arena: PythonObject, py_me: PythonObject) raises -> PythonObject:  # the class of a node",
                      head.rstrip("\n"), f"    var me = port.{node}(Int(py=py_me))"]
-            wrappers.append("\n".join(dispatch(lines, "box[].arena[me]", lambda other, oc, pad: [f'{pad}return PythonObject("{other}")'])) + "\n")
+            wrappers.append("\n".join(dispatch(lines, "box[].arena[me]", lambda other, oc, pad: ([f'{pad}return PythonObject("{other}")'], False))) + "\n")
             add(f"_mojo_anything_g{first}_case")
     return [_tidy(w) for w in wrappers], regs
 
@@ -1048,16 +1050,22 @@ def graph_shim_tail(classes_spec: dict, typed: dict) -> list[str]:
             "        if kind in _mojo_anything_cases:",
             "            cls = _mojo_anything_cases[kind][_mojo_anything_case_of[kind](_mojo_anything_arena, index)]",
             "        obj = cls.__new__(cls)",
-            "        obj._mojo_anything_id = index",
+            '        object.__setattr__(obj, "_mojo_anything_id", index)',
             "        _mojo_anything_nodes[(kind, index)] = obj",
             "    return obj",
             "", "",
             "def _mojo_anything_added(cls, kind, index):",
             '    """A node just added to the arena, as a new wrapper of `cls`."""',
             "    obj = cls.__new__(cls)",
-            "    obj._mojo_anything_id = index",
+            '    object.__setattr__(obj, "_mojo_anything_id", index)',
             "    _mojo_anything_nodes[(kind, index)] = obj",
             "    return obj",
+            "", "",
+            "def _mojo_anything_me(obj, kind, fn):",
+            '    """The index of the node a method or field is read on: `self` must be of the method\'s hierarchy."""',
+            "    if not isinstance(obj, _mojo_anything_roots[kind]):",
+            '        raise _mojo_anything_rt.PortCannotTake(f"the port of {fn} runs on {_mojo_anything_roots[kind].__name__}, got {type(obj).__name__}")',
+            "    return obj._mojo_anything_id",
             "", "",
             "def _mojo_anything_map(shape, value, f):",
             '    """`f` on each node a value of `shape` holds: one, optional (None stays None), list or',
@@ -1086,7 +1094,7 @@ def graph_shim_tail(classes_spec: dict, typed: dict) -> list[str]:
             "            return v[1]",
             '        raise _mojo_anything_rt.PortCannotTake(f"the port of {fn} takes {param}: {what}, got {type(v).__name__}")',
             "",
-            '    if shape in ("list", "list_optional") and not isinstance(value, (tuple, list)):',
+            '    if shape in ("list", "list_optional") and not isinstance(value, tuple):  # the original keeps what it is given: a list is not its tuple',
             '        raise _mojo_anything_rt.PortCannotTake(f"the port of {fn} takes {param}: {what}, got {type(value).__name__}")',
             "    return _mojo_anything_map(shape, value, index)",
             "", "",
@@ -1105,12 +1113,19 @@ def graph_shim_class(name: str, info: dict, c: dict, signature, module: str, ci:
     defined = (lambda m: h["defined_in"][m] == name) if h else (lambda m: True)
     lines = ["", "", f"class {name}{'(' + info['base'] + ')' if h and info['base'] else ''}:",
              f'    """The port of {name}: the methods of the original, running in Mojo on its node in the arena."""', "",
-             '    __slots__ = ("_mojo_anything_id", "__dict__", "__weakref__")' if is_root else "    __slots__ = ()",
+             # No __dict__: an attribute set on a wrapper would be lost with it (one wrapper per node
+             # only while something holds it), so nothing can be set.
+             '    __slots__ = ("_mojo_anything_id", "__weakref__")' if is_root else "    __slots__ = ()",
              f'    __module__ = "{module}"', f'    __qualname__ = "{name}"']
     for const, literal in info.get("constants", {}).items():
         lines.append(f"    {const} = {literal}")
     if is_root:
-        lines += ["", "    def __init_subclass__(cls, **kwargs):", "        if _mojo_anything_sealed:",
+        lines += ["", "    def __setattr__(self, name, value):",
+                  '        what = "is read-only in the port: its instances never change, and other objects may share them" if hasattr(type(self), name) \\',
+                  '            else "cannot be added in the port: its instances hold their fields only"',
+                  '        raise AttributeError(f"{type(self).__name__}.{name} {what}")',
+                  "", "    def __delattr__(self, name):", "        self.__setattr__(name, None)  # refused the same way",
+                  "", "    def __init_subclass__(cls, **kwargs):", "        if _mojo_anything_sealed:",
                   f'            raise TypeError(f"{{cls.__name__}}: the port of {module}.{name} keeps its instances in an arena of its own types, which cannot be subclassed")',
                   "        super().__init_subclass__(**kwargs)"]
     lines.append("")
@@ -1122,33 +1137,28 @@ def graph_shim_class(name: str, info: dict, c: dict, signature, module: str, ci:
         lines += _checks(info["init"], c["init"], f"{name}.__init__", 8)
         args = "".join(f", {graph_in(t, n, f'{name}.__init__')}" for n, t in zip(pnames, c["init"]["types"]))
         lines += [f"        index = _mojo_anything_rt.call(_mojo_anything_ext._mojo_anything_g{ci}_new, _mojo_anything_arena{args})",
-                  "        self._mojo_anything_id = index", f'        _mojo_anything_nodes[("{node}", index)] = self']
+                  '        object.__setattr__(self, "_mojo_anything_id", index)', f'        _mojo_anything_nodes[("{node}", index)] = self']
     for mi, (mname, fn) in enumerate(info["methods"].items()):
         if not defined(mname):
             continue
         m = c["methods"][mname]
         names = [p["name"] for p in fn["params"]]
         lines += ["", f"    def {mname}(self{', ' + signature(fn) if names else ''}):"]
-        if names and is_node(m["types"][0]) and mname.startswith("__"):
-            lines += [f"        if not isinstance({names[0]}, _mojo_anything_roots[{m['types'][0][1]!r}]):",
-                      "            return NotImplemented  # the port takes instances: Python then decides, as for the original"]
         lines += _checks(fn, m, f"{name}.{mname}", 8)
         args = "".join(f", {graph_in(t, n, f'{name}.{mname}')}" for n, t in zip(names, m["types"]))
-        lines.append("        return " + graph_out(m["returns"], f"_mojo_anything_rt.call(_mojo_anything_ext._mojo_anything_g{ci}_m{mi}, _mojo_anything_arena, self._mojo_anything_id{args})"))
+        lines.append("        return " + graph_out(m["returns"], f"_mojo_anything_rt.call(_mojo_anything_ext._mojo_anything_g{ci}_m{mi}, _mojo_anything_arena, _mojo_anything_me(self, \"{node}\", \"{name}.{mname}\"){args})"))
     eq = (h["defined_in"].get("__eq__") == name and h["defined_in"].get("__hash__") != name) if h else ("__eq__" in info["methods"] and "__hash__" not in info["methods"])
     if eq:
         lines += ["", "    __hash__ = None  # as the original: __eq__ without __hash__"]
     for fi, (f, _) in enumerate(info["fields"]):
         t = c["fields"][f]
-        read = f"_mojo_anything_rt.call(_mojo_anything_ext._mojo_anything_g{ci}_get{fi}, _mojo_anything_arena, self._mojo_anything_id)"
+        read = f'_mojo_anything_rt.call(_mojo_anything_ext._mojo_anything_g{ci}_get{fi}, _mojo_anything_arena, _mojo_anything_me(self, "{node}", "{name}.{f}"))'
         if is_node(t):
             value = graph_out(t, read)
         else:
             depth = str(t).count("List[") if not isinstance(t, tuple) and t.name == "List" else 0
             value = f"_mojo_anything_rt.frozen({read}{f', {depth}' if depth else ''})"
-        lines += ["", "    @property", f"    def {f}(self):", f"        return {value}",
-                  "", f"    @{f}.setter", f"    def {f}(self, value):",
-                  f'        raise AttributeError("{name}.{f} is read-only in the port: its instances never change, and other objects may share them")']
+        lines += ["", "    @property", f"    def {f}(self):", f"        return {value}"]
     checks = [f'        _mojo_anything_rt.check(state["{f}"], "{c["fields"][f]}", "{name}._from_state", "{f}")'
               for f, _ in info["fields"] if not isinstance(c["fields"][f], tuple) and c["fields"][f].name != "PythonObject"]
     nodes = [f'        state["{f}"] = _mojo_anything_in("{t[1]}", "{t[2]}", state["{f}"], "{name}._from_state", "{f}", pairs=True)'
@@ -1161,7 +1171,7 @@ def graph_shim_class(name: str, info: dict, c: dict, signature, module: str, ci:
     if is_root:
         lines += ["", "    def _state(self):",
                   '        """The fields, a node as its (hierarchy, index) pair, so a recording\'s sharing can be numbered."""',
-                  f"        state = _mojo_anything_rt.call(_mojo_anything_ext._mojo_anything_g{first}_state, _mojo_anything_arena, self._mojo_anything_id)",
+                  f"        state = _mojo_anything_rt.call(_mojo_anything_ext._mojo_anything_g{first}_state, _mojo_anything_arena, _mojo_anything_me(self, \"{node}\", \"{name}._state\"))",
                   "        for f, (kind, shape) in _mojo_anything_fields[type(self).__name__].items():",
                   "            state[f] = _mojo_anything_map(shape, state[f], lambda index, kind=kind: (kind, index))",
                   "        return state",

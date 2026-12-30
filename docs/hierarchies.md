@@ -353,6 +353,14 @@ cheaper (no dispatch); bridge writes the trait.
 - Callers subclassing a shim class are refused when they define the subclass.
 - `__eq__` and `__hash__` follow classes.md: the original's, never Mojo's defaults.
 - Arena nodes live until the process ends (part 2).
+- A node's wrapper is one object only while something holds it: once no caller does, the table
+  drops it and the next read makes a new one (`weakref.ref(app.f)()` is `None` at once). So a
+  wrapper takes no attribute of its own (no `__dict__`: one set on it would be lost with it), and
+  its fields and index cannot be set.
+- A class whose fields hold instances has no special method but `__init__` (analyze and bridge
+  refuse it, with the reason): its port's methods take the node's id and the arena after `self`,
+  which Mojo's operators cannot (`__eq__` takes two operands). A structural `__eq__` for these
+  classes (comparing nodes, not ids) is later work.
 
 ## Order of work
 
