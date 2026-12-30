@@ -14,7 +14,8 @@ match every case without porting anything. Two layers, installed before the shim
    as a difference. These run in the port's own interpreter and can be worked around; they never
    call the port's code (a path object other than str, bytes or pathlib's is refused unread).
 
-Requests: ["load"], ["call", seq, fn, args, kwargs]. Answers are ["ok", payload] or
+Requests: ["load"], ["call", seq, fn, args, kwargs, self, numbering] (the last two optional:
+`numbering` for a recording@4 case). Answers are ["ok", payload] or
 ["error", message]. Both ways they are JSON, never pickle: the parent runs outside the sandbox,
 and unpickling what this process sends would run the port's code there. The parent checks every
 answer's shape and treats anything else as the port writing to its channel.
@@ -36,7 +37,7 @@ import traceback
 from pathlib import Path
 
 from mojo_anything import isolate
-from mojo_anything.cases import SELF, Obj, UnencodableValue, decode_value, encode_value, exception_type_name
+from mojo_anything.cases import SELF, Obj, UnencodableValue, decode_value, encode_value, exception_type_name, numbered
 
 CODE_SUFFIXES = (".py", ".pyc", ".pyw", *importlib.machinery.EXTENSION_SUFFIXES)
 REFUSED_EVENTS = (
@@ -264,22 +265,95 @@ _capture_file = None  # made before isolation: new files in expanded folders can
 
 class ShimClasses:
     """The shim's classes, by the original's qualified name: instances to values (`Obj`) and back,
-    as `_classes_worker.Classes` does for the original (docs/classes.md)."""
+    as `_classes_worker.Classes` does for the original (docs/classes.md).
+
+    A graph class's instance (docs/hierarchies.md, part 2) is a node of the port's arena: in one
+    case, one node (hierarchy, index) is one `Obj`, so the case's encoding numbers the port's
+    sharing as record numbers the original's, and one recorded `Obj` is rebuilt as one node."""
 
     def __init__(self, shim):
+        self.shim = shim
         self.refused = _refused(shim)
-        # A shim class: its own slot, or its root's for a class of a hierarchy (docs/hierarchies.md).
+        # A shim class: its own slot, or its root's for a class of a hierarchy (docs/hierarchies.md);
+        # a graph class's wrapper holds its node's index instead.
         self.by_name = {name: cls for name, cls in vars(shim).items()
-                        if isinstance(cls, type) and any("_mojo_anything_obj" in vars(c).get("__slots__", ()) for c in cls.__mro__)}
+                        if isinstance(cls, type) and any({"_mojo_anything_obj", "_mojo_anything_id"} & set(vars(c).get("__slots__", ()))
+                                                         for c in cls.__mro__)}
         self.by_qualname = {f"{cls.__module__}.{cls.__qualname__}": cls for cls in self.by_name.values()}
+        self.roots = dict(getattr(shim, "_mojo_anything_roots", {}))  # hierarchy -> its root's shim class
+        self.begin()
+
+    def begin(self) -> None:
+        """A new case: its nodes are met afresh. `me` (set once rebuilt): the node the call is on,
+        `SELF` wherever a node may be."""
+        self.me = None
+        self.built: dict[int, tuple[Obj, object]] = {}  # id(recorded value) -> (value, the node rebuilt from it)
+        self.values: dict[tuple[str, int], Obj] = {}  # (hierarchy, index) -> the case's value of that node
+        self.walking: set[tuple[str, int]] = set()
+        self.lengths: dict[str, int] | None = None  # each hierarchy's length before the call; None while walking those
+        # Nodes of the outcome built before the call and not given to it: (hierarchy, index, class).
+        self.earlier: list[tuple[str, int, str]] = []
+
+    def kind(self, cls: type) -> str | None:
+        """The hierarchy (its id type's name) of a graph class's shim class, or None."""
+        return next((k for k, root in self.roots.items() if issubclass(cls, root)), None)
+
+    def node(self, inst) -> Obj:
+        """A node as a value: the same `Obj` each time the case meets it. A node the outcome holds
+        that the call was not given, built before the call (below its hierarchy's length then), is
+        noted: a node an earlier call built (docs/hierarchies.md, part 2). A node the walk of self
+        and the arguments met has its value already, so only a node first met after it is checked."""
+        cls = type(inst)
+        key = (self.kind(cls), inst._mojo_anything_id)
+        hit = self.values.get(key)
+        if hit is not None:
+            return hit
+        if key in self.walking:
+            raise UnencodableValue(f"a {cls.__name__} of the port reaches itself through its fields: a cycle")
+        if self.lengths is not None and key[1] < self.lengths.get(key[0], 0):
+            self.earlier.append((key[0], key[1], cls.__name__))
+        self.walking.add(key)
+        try:
+            value = Obj.of(f"{cls.__module__}.{cls.__qualname__}", self.node_fields(inst))
+        finally:
+            self.walking.discard(key)
+        self.values[key] = value
+        return value
+
+    def node_fields(self, inst) -> dict:
+        """A node's fields as values: each node a field holds (a (hierarchy, index) pair in its
+        `_state`) as that node's value."""
+        state = self.state(inst)
+        shim = self.shim
+        for name, (kind, shape) in getattr(shim, "_mojo_anything_fields", {}).get(type(inst).__name__, {}).items():
+            if name not in state:
+                raise UnencodableValue(f"the port's {type(inst).__name__} gave a state without its field {name}")
+
+            def one(pair, kind=kind):
+                if pair is None:
+                    return None
+                if type(pair) is not tuple or len(pair) != 2 or pair[0] != kind or type(pair[1]) is not int:
+                    raise UnencodableValue(f"the port's {type(inst).__name__} gave {name} as {pair!r}, not a node of {kind}")
+                return self.to_value(shim._mojo_anything_node(kind, pair[1]), self.me, False)
+
+            value = state[name]
+            if shape in ("list", "list_optional"):
+                if type(value) is not tuple:
+                    raise UnencodableValue(f"the port's {type(inst).__name__} gave {name} as {type(value).__name__}, not a tuple of nodes")
+                state[name] = tuple(one(v) for v in value)
+            else:
+                state[name] = one(value)
+        return state
 
     def to_value(self, value, me=None, top=True):
+        cls = type(value)
         if me is not None and value is me:
-            if top:
+            if top or self.kind(cls) is not None:  # a graph class's own node is `$self` anywhere
                 return SELF
             raise UnencodableValue("the port hands its instance out inside another value")
-        cls = type(value)
         if cls in self.by_name.values():
+            if self.kind(cls) is not None:
+                return self.node(value)
             return Obj.of(f"{cls.__module__}.{cls.__qualname__}", self.state(value))
         if isinstance(value, list):
             return [self.to_value(v, me, False) for v in value]
@@ -297,11 +371,22 @@ class ShimClasses:
         return state
 
     def from_value(self, value):
+        if value is SELF:  # recording@4: the call's own node, wherever a node may be
+            if self.me is None:
+                raise self.refused[0]("$self where the call has no instance")
+            return self.me
         if isinstance(value, Obj):
+            hit = self.built.get(id(value))
+            if hit is not None:  # one recorded instance, one node: its sharing is rebuilt
+                return hit[1]
             cls = self.by_qualname.get(value.qualname)
             if cls is None:
                 raise self.refused[0](f"an instance of {value.qualname}, which the port does not have")
-            return cls._from_state(value.state())
+            if self.kind(cls) is None:
+                return cls._from_state(value.state())
+            inst = cls._from_state({k: self.from_value(v) for k, v in value.state().items()})
+            self.built[id(value)] = (value, inst)
+            return inst
         if isinstance(value, list):
             return [self.from_value(v) for v in value]
         if isinstance(value, tuple):
@@ -311,25 +396,64 @@ class ShimClasses:
         return value
 
 
-def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_enc: dict | None = None, held: dict | None = None) -> dict:
+def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_enc: dict | None = None, held: dict | None = None,
+         numbering: bool = False) -> dict:
     """Run one call of the port; describe it like `_worker.call`, plus `seq` and, when the
     bridge or the port refused it, `refused`. Output is captured from file descriptor 1, where
-    Mojo's print writes, with Python's own prints in the order they were made."""
+    Mojo's print writes, with Python's own prints in the order they were made.
+
+    `numbering` (recording@4, docs/hierarchies.md, part 2): the case is decoded and encoded whole,
+    in its walk order (self, the arguments, then the outcome and the states after), so the port's
+    sharing is numbered as the recording's. The answer then also holds `walked` (the encodings of
+    self and the arguments as the port rebuilt them, which open the numbering) and, when the
+    outcome holds a node built before the call that the call was not given, `earlier`."""
+    with numbered(numbering):
+        line = _call(shim, seq, fn_name, args_enc, kwargs_enc, self_enc, held, numbering)
+    if numbering and ("unencodable" in line or "refused" in line and "walked" not in line):
+        # Values without the walk that numbers them could not be read: what was refused or could
+        # not be encoded is the answer.
+        line.pop("ok", None)
+        line.pop("self_after", None)
+        line.pop("earlier", None)
+        line["args_after"], line["kwargs_after"] = [], {}
+    return line
+
+
+def _call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_enc: dict | None, held: dict | None, numbering: bool) -> dict:
     classes = ShimClasses(shim)
     line: dict = {"seq": seq}
     cls_name, _, method = fn_name.rpartition(".")
     obj = None
     try:  # instances are rebuilt from their recorded state: a refusal is the port's (a type it cannot take)
-        args = [classes.from_value(decode_value(a)) for a in args_enc]
-        kwargs = {k: classes.from_value(decode_value(v)) for k, v in kwargs_enc.items()}
+        with numbered(numbering):  # the recorded walk, in a numbering of its own: the port's starts afresh below
+            state = {k: decode_value(v) for k, v in (self_enc or {}).items()}  # first in the walk
+            args_dec = [decode_value(a) for a in args_enc]
+            kwargs_dec = {k: decode_value(v) for k, v in kwargs_enc.items()}
         if cls_name and method != "__init__":
             if held is not None:  # one instance through a whole sequence, built by its constructor
                 obj = held["obj"]
             else:
-                obj = classes.by_name[cls_name]._from_state({k: decode_value(v) for k, v in (self_enc or {}).items()})
+                obj = classes.by_name[cls_name]._from_state({k: classes.from_value(v) for k, v in state.items()} if numbering else state)
+        classes.me = obj if numbering else None
+        args = [classes.from_value(a) for a in args_dec]
+        kwargs = {k: classes.from_value(v) for k, v in kwargs_dec.items()}
     except classes.refused as e:
         return {"seq": seq, "err": {"type": exception_type_name(e), "message": str(e)}, "refused": type(e).__name__,
                 "stdout": "", "args_after": list(args_enc), "kwargs_after": dict(kwargs_enc)}
+    me = obj if numbering else None  # a graph class's node is `$self` wherever a node may be
+    if numbering:
+        try:  # the walk's start: what the port rebuilt, before the call can change any container
+            walked: dict = {}
+            if obj is not None:
+                walked["self"] = {k: encode_value(v) for k, v in classes.node_fields(obj).items()}
+            walked["args"] = [encode_value(classes.to_value(a, me, False)) for a in args]
+            walked["kwargs"] = {k: encode_value(classes.to_value(v, me, False)) for k, v in kwargs.items()}
+        except UnencodableValue as e:
+            return {"seq": seq, "unencodable": f"the port rebuilt an argument record cannot hold: {e}", "stdout": "",
+                    "args_after": [], "kwargs_after": {}}
+        line["walked"] = walked
+        lengths = getattr(shim, "_mojo_anything_lengths", None)
+        classes.lengths = dict(lengths()) if lengths is not None else {}
     if cls_name and method == "__init__":
         target = classes.by_name[cls_name]
     elif cls_name:
@@ -371,12 +495,16 @@ def call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_en
         line["stdout"] = raw.decode("utf-8", errors="backslashreplace")
         line["stdout_not_utf8"] = True
     try:
-        line["args_after"] = [encode_value(classes.to_value(a)) for a in args]
-        line["kwargs_after"] = {k: encode_value(classes.to_value(v)) for k, v in kwargs.items()}
+        line["args_after"] = [encode_value(classes.to_value(a, me, False)) for a in args]
+        line["kwargs_after"] = {k: encode_value(classes.to_value(v, me, False)) for k, v in kwargs.items()}
         if obj is not None or built is not None:
-            line["self_after"] = {k: encode_value(v) for k, v in classes.state(obj if obj is not None else built).items()}
+            instance = obj if obj is not None else built
+            fields = classes.node_fields(instance) if numbering and classes.kind(type(instance)) is not None else classes.state(instance)
+            line["self_after"] = {k: encode_value(v) for k, v in fields.items()}
     except UnencodableValue as e:
         line["unencodable"] = f"the port left an argument record cannot hold: {e}"
+    if classes.earlier:
+        line["earlier"] = [f"{name} at arena index {index}" for _, index, name in sorted(set(classes.earlier))]
     reached = reached_since(before)
     if reached:
         line["reached_original"] = reached
@@ -462,7 +590,8 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
             elif request[0] == "chain" and loaded is not None:
                 answer = ("ok", chain(loaded, *request[1:]))
             elif request[0] == "call" and loaded is not None:
-                answer = ("ok", call(loaded, *request[1:]))
+                # ["call", seq, fn, args, kwargs, self, numbering]: numbering only for recording@4
+                answer = ("ok", call(loaded, *request[1:6], numbering=bool(request[6]) if len(request) > 6 else False))
             else:
                 raise RuntimeError(f"unexpected request {request[0]!r}")
         except BaseException as e:  # noqa: BLE001 - report every failure to the parent

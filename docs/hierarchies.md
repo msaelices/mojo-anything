@@ -437,11 +437,23 @@ Each step is its own pull request, gated by the checks above.
    that is not a graph class with a method holding ids is refused (no unit has needed one). Until
    5d, bridge refresh and build, like analyze, refuse graph classes with `graphs.NOT_BUILT`
    (`bridge.GRAPH_BINDINGS` lifts it, for the tests).
-   5d. diff, fuzz, gate and bench take `recording@4`; gate's arena rules (the storage fields, an
-   id built by hand or its index read, a pointer into the storage) and their selftest rows; the
-   sharing selftest rows; diff numbers the port's graph from `_state` by the walk and checks
-   the nodes built before a call against the lengths it reads; analyze and bridge stop refusing
-   graph classes (`graphs.NOT_BUILT` and `bridge.GRAPH_BINDINGS` go).
+   5d. diff, fuzz, gate and bench take `recording@4`. First diff: the port's process decodes a
+   case whole, rebuilds one node per recorded instance (so the recording's sharing is the
+   port's input), and numbers the port's case by the same walk, a node met again being the same
+   value (its `$ref`); its answer also holds `walked`, self and the arguments as the port rebuilt
+   them, which open the numbering and must be the recorded ones. Each hierarchy's length is read
+   before the call, and a node of the outcome the walk of self and the arguments did not meet,
+   below its hierarchy's length then, is a difference ("a node built by an earlier call"). diff's
+   tests plant the wrong sharings (a copy of a shared node, a copy of the node the call is on,
+   one node for two built apart, a node an earlier call built) next to a correct port
+   (`tests/fixtures/hierarchies/graph_share*`): selftest runs gate, which does not take
+   `recording@4` yet, so its rows come with gate. diff takes a `recording@4` only behind
+   `bridge.GRAPH_BINDINGS`, as bridge builds the port. Then fuzz, gate and bench, and with gate a
+   `self` held through a whole sequence of calls (the port worker's `chain`), whose cases diff's
+   numbering does not walk yet; gate's arena rules (the storage fields, an id built by hand or
+   its index read, a pointer into the storage) and their selftest rows; the sharing selftest
+   rows; analyze and bridge stop refusing graph classes (`graphs.NOT_BUILT` and
+   `bridge.GRAPH_BINDINGS` go).
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2
