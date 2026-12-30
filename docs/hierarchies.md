@@ -317,6 +317,27 @@ Each step is its own pull request, gated by the checks above.
 4. Part 1 demo: a small real hierarchy (shapes or an expression evaluator) under `demo/`.
 5. Part 2: the graph encoding (`$n` and `$ref`, `recording@4`), analyze's immutability and
    identity rules, the arena and wrapper table in bridge, the sharing draws and selftest rows.
+   5a. analyze (`graphs.py`): a graph class is a class with a field given an instance of the
+   unit's classes in any of its methods (a parameter hinted with one, `None` or a tuple of them,
+   or a direct call of one: the one test field kinds share), a class whose instances such a field
+   holds, and their hierarchies. Refused, each with its reason:
+   - a change: a field of a graph class assigned or deleted outside an `__init__` of a graph
+     class, on any instance (not another class's own field of the same name), `setattr`,
+     `delattr`, `object.__setattr__`, and a container field changed in place outside it;
+   - identity: `is` or `is not` with no `None`, `True`, `False` or `...` side, any use of `id`,
+     `operator.is_`, `weakref`, and an instance built anywhere the module runs when it loads (an
+     `if`, a `try`, a walrus, a default argument or a decorator included);
+   - for a class without its own `__eq__` and `__hash__`, an instance as a set member, a dict key,
+     an `in`, `index`, `count` or `remove` operand, hashed (`set`, `frozenset`, `dict.fromkeys`,
+     `hash`), or the argument of a `functools.cache` or `lru_cache` function. What may hold one
+     is what the code shows: a parameter, local or loop variable whose hint or value names such a
+     class, a field holding instances, a call building one or hinted to return one, `self`, and
+     any other call given or called on one (`enumerate(ns)`, `todo.pop()`, `d.items()`) unless
+     it is a built-in or a function of the unit known to return something else.
+   `==` stays allowed, as above; for a class without its own `__eq__` it compares identity, so
+   the port's equality for such a class must compare arena indices (bridge, 5c). Until record,
+   bridge, diff, fuzz and gate port them, every graph class is refused with that reason
+   (`graphs.NOT_BUILT`).
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2

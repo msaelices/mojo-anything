@@ -64,6 +64,10 @@ The rule is shared with `bridge` (DECISIONS.md F3):
    - an `unsupported` one goes by its `fallback`: `rewrite` a risk, `python` a call, `none` a
      blocker (inheritance, generators, async, module-level state);
    - a class that is an exception or an `Enum` is judged by its trap, not as a hierarchy.
+   - **Graph classes** (docs/hierarchies.md, part 2): a class with a field holding an instance of
+     the unit's classes, the classes it holds, and their hierarchies, are judged by `graphs.py`:
+     immutable after `__init__`, no identity used. They are refused, as not ported yet, until
+     the tools after analyze port them.
 
    Each imported name is looked up: a `partial` stdlib module is a risk; a `missing` one is a
    risk where the matrix says `fallback: rewrite` (`enum`, `collections.defaultdict`), else a

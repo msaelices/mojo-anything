@@ -40,8 +40,10 @@ ported), each reason at `file:line`. It is accepted when:
   record checks, in every recorded state, that scalars and untyped fields hold immutable values
   and containers immutable elements (or rows of them), so no caller can hold a reference into the
   instance, which is what the port cannot reproduce (see Aliasing). A field holding an instance of
-  a class, its own included, is refused (a struct cannot contain itself: Mojo 1.2 and 1.3 refuse
-  `Optional[Node]` in `Node`).
+  a class of the unit, its own included, makes the class a graph class
+  ([hierarchies.md](hierarchies.md), part 2: a struct cannot contain itself, since Mojo 1.2 and
+  1.3 refuse `Optional[Node]` in `Node`, so nodes live in an arena); analyze judges its rules,
+  and the tools after it do not port it yet.
 - **Class attributes** are immutable values, never assigned or mutated (they become `comptime`
   constants), as F4 asks of module state.
 - **Methods** are instance methods whose bodies are portable, as for functions.
