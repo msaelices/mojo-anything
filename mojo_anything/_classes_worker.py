@@ -6,6 +6,11 @@ a field holds a deeply immutable value, or exactly a list, dict or set of them, 
 hold a reference into the instance. A call that changes the class's attributes or the module's
 globals is refused. record makes each method call again, in another process, on an instance
 rebuilt from the recorded state (`rerun`): it must do the same, so the fields are the whole state.
+
+A graph class (docs/hierarchies.md, part 2: a field holding instances) is recorded with its
+sharing: within one call, the same instance is the same `Obj`, so the case's numbering
+(recording@4) writes it once and `$ref`s it after; its instances are immutable, which every call
+checks, and a field reaching its own instance is a cycle, refused.
 """
 
 from __future__ import annotations
@@ -18,11 +23,11 @@ import inspect
 import io
 import random
 import sys
-from typing import Any, get_type_hints
+from typing import Any, get_origin, get_type_hints
 
 from mojo_anything import classes as class_rules
 from mojo_anything import generate
-from mojo_anything.cases import SELF, Obj, UnencodableValue, decode_value, encode_value, exception_type_name
+from mojo_anything.cases import SELF, Obj, UnencodableValue, decode_value, encode_value, exception_type_name, numbered
 
 SCALARS = (type(None), bool, int, float, complex, str, bytes)
 BINARY = {"__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__", "__contains__"} | {
@@ -161,7 +166,7 @@ def typed_only(cls: type) -> bool:
             hints = get_type_hints(member)
         except Exception:  # noqa: BLE001 - unresolvable hints: not known to be typed
             return False
-        instances = {n for _, n, _ in _instance_params(cls, name)}  # built with $new, never drawn
+        instances = {n for _, n, *_ in _instance_params(cls, name)}  # built with $new, never drawn
         for p in list(inspect.signature(member).parameters.values())[1:]:
             if p.name in instances:
                 continue
@@ -219,6 +224,65 @@ class Classes:
         self.fields: dict[type, list[str] | None] = {}  # None until a first instance shows them
         self.kinds: dict[type, dict[str, str]] = {}  # analyze's kind of each field: scalar, untyped, container, instance
         self.typed: dict[type, bool] = {}  # typed_only, per class
+        self.graph = graph_names(module)  # the graph classes, by name (docs/hierarchies.md, part 2)
+        self.numbered = bool(self.graph)  # a unit with graph classes is recorded numbered (recording@4)
+        self.begin()
+
+    def begin(self, me: Any = None) -> None:
+        """A new case: instances of graph classes met from here on are numbered afresh. `me`: the
+        instance the call is on, `SELF` wherever an instance may be."""
+        self.me = me
+        self._nodes: dict[int, tuple[Any, Obj]] = {}  # id(instance) -> (instance, its value), graph classes only
+        self._built: dict[int, tuple[Obj, Any]] = {}  # id(value) -> (value, the instance rebuilt from it)
+        self._walking: set[int] = set()
+
+    def is_graph(self, cls: type) -> bool:
+        return cls.__name__ in self.graph and getattr(self.module, cls.__name__, None) is cls
+
+    def recorded(self, cls: type) -> bool:
+        """Whether instances of `cls` are recorded as values: a class registered, or a graph class
+        of the unit (an instance one builds inside its own calls), registered now."""
+        if cls not in self.fields and self.is_graph(cls):
+            self.register(cls)
+        return cls in self.fields
+
+    @contextlib.contextmanager
+    def apart(self):
+        """Values built in their own numbering, kept out of the case's (to compare)."""
+        saved, self._nodes = self._nodes, {}
+        try:
+            yield
+        finally:
+            self._nodes = saved
+
+    def node(self, inst: Any) -> Any:
+        """An instance of a graph class as a value: `SELF` for the call's own instance, and the
+        same `Obj` each time the case meets the same instance."""
+        if id(inst) in self._walking:
+            raise NotRecordable(f"a {type(inst).__name__} reaches itself through its fields: a cycle, which a recording cannot hold "
+                                "(docs/hierarchies.md)")
+        if self.me is not None and inst is self.me:
+            return SELF
+        hit = self._nodes.get(id(inst))
+        if hit is not None:
+            return hit[1]
+        self._walking.add(id(inst))
+        try:
+            value = Obj.of(self.qualname(type(inst)), self.state(inst))
+        finally:
+            self._walking.discard(id(inst))
+        self._nodes[id(inst)] = (inst, value)
+        return value
+
+    def unchanged(self) -> str | None:
+        """The class of an instance of a graph class the case met that is not as it was then: its
+        instances are immutable (docs/hierarchies.md), so a port may share them."""
+        met = list(self._nodes.values())
+        with self.apart():
+            for inst, value in met:
+                if self.node(inst) != value:
+                    return type(inst).__name__
+        return None
 
     def register(self, cls: type) -> None:
         self.fields.setdefault(cls, None)
@@ -237,6 +301,13 @@ class Classes:
         raise NotRecordable(f"an instance of {qualname}, which is not recorded")
 
     def state(self, obj: Any) -> dict[str, Any]:
+        """The fields of `obj`, each checked and copied. Walking them back to `obj` is a cycle."""
+        if obj is self.me and id(obj) not in self._walking:
+            self._walking.add(id(obj))
+            try:
+                return self.state(obj)
+            finally:
+                self._walking.discard(id(obj))
         cls = type(obj)
         names = list(vars(obj))
         if self.fields.get(cls) is None:
@@ -249,22 +320,42 @@ class Classes:
             raise Unmatchable(f"a {cls.__name__} has its fields in the order {names}, not {expected}: "
                               "a class of a hierarchy assigns them in one order (docs/hierarchies.md)")
         rows: set[int] = set()  # no row in two places, in one field or two
+        kinds = self.kinds.get(cls, {})
         for name in names:
-            check_field(cls, name, vars(obj)[name], self.kinds.get(cls, {}).get(name), rows, self.typed.get(cls, False))
-        # A snapshot, in the class's first order: the instance's own containers change later.
-        return _fresh({name: vars(obj)[name] for name in self.fields[cls]})
+            if kinds.get(name) == "instance":
+                self._check_nodes(cls, name, vars(obj)[name])
+            else:
+                check_field(cls, name, vars(obj)[name], kinds.get(name), rows, self.typed.get(cls, False))
+        # A snapshot, in the class's first order: the instance's own containers change later; an
+        # instance it holds is immutable, so it is the case's value of that instance.
+        return {name: self._nodes_in(vars(obj)[name]) if kinds.get(name) == "instance" else _fresh_value(vars(obj)[name])
+                for name in self.fields[cls]}
+
+    def _check_nodes(self, cls: type, name: str, value: Any) -> None:
+        """A field holding instances holds one of a graph class, None, or a tuple of them."""
+        values = value if type(value) is tuple else (value,)
+        if not all(v is None or self.is_graph(type(v)) and self.recorded(type(v)) for v in values):
+            raise NotRecordable(f"field {name} of a {cls.__name__} held {_describe(value)}: analyze judged it to hold an instance of a "
+                                "class of the unit, None or a tuple of them (docs/hierarchies.md)")
+
+    def _nodes_in(self, value: Any) -> Any:
+        if type(value) is tuple:
+            return tuple(self._nodes_in(v) for v in value)
+        return None if value is None else self.node(value)
 
     def to_value(self, value: Any, me: Any = None, top: bool = True) -> Any:
         """A recordable value: instances of recorded classes as `Obj`, `self` itself as `SELF` (only
-        as a whole result). An instance inside another value, or one of its field's containers
-        handed out, is refused: a port would hand out a copy."""
+        as a whole result, or anywhere for a graph class). An instance inside another value, or one
+        of its field's containers handed out, is refused: a port would hand out a copy."""
         if me is not None and value is me:
-            if top:
+            if top or self.is_graph(type(me)):
                 return SELF
             raise Unmatchable("a method hands its instance out inside another value")
         if me is not None and type(value) in (list, dict, set) and any(value is v for v in vars(me).values()):
             raise Unmatchable("a method hands out one of its fields' containers itself")
-        if type(value) in self.fields:
+        if self.recorded(type(value)):
+            if self.is_graph(type(value)):
+                return self.node(value)
             return Obj.of(self.qualname(type(value)), self.state(value))
         if isinstance(value, list):
             return [self.to_value(v, me, False) for v in value]
@@ -275,9 +366,22 @@ class Classes:
         return value
 
     def from_value(self, value: Any) -> Any:
-        """An instance rebuilt from its fields, without calling __init__ (and values inside)."""
+        """An instance rebuilt from its fields, without calling __init__ (and values inside). In a
+        case, one value of a graph class is one instance, so its sharing is rebuilt too, and
+        `SELF` is the call's own instance."""
+        if value is SELF:
+            if self.me is None:
+                raise NotRecordable("$self where the call has no instance")
+            return self.me
         if isinstance(value, Obj):
-            return self.rebuild(self.by_qualname(value.qualname), value.state())
+            hit = self._built.get(id(value))
+            if hit is not None:
+                return hit[1]
+            cls = self.by_qualname(value.qualname)
+            inst = self.rebuild(cls, {k: self.from_value(v) for k, v in value.state().items()})
+            if self.is_graph(cls):
+                self._built[id(value)] = (value, inst)
+            return inst
         if isinstance(value, list):
             return [self.from_value(v) for v in value]
         if isinstance(value, tuple):
@@ -331,57 +435,144 @@ def methods_of(cls: type) -> list[str]:
 
 def plan(cls: type, count: int, seed: int) -> dict:
     """Sequences of encoded calls: a constructor, then up to STEPS methods. Arguments of a
-    parameter hinted with the class, or `other` of a binary special method, are instances made
-    by a constructor call of the plan."""
+    parameter hinted with a class of the unit, or `other` of a binary special method, are instances
+    made by a constructor call of the plan (`_Draws`)."""
     rng = random.Random(seed)
     unbound = blank(cls)
     for name in ["__init__", *methods_of(cls)] if "__init__" in members(cls) else methods_of(cls):
         try:
-            params = generate.params_of(getattr(unbound, name), frozenset(n for _, n, _ in _instance_params(cls, name)))
+            params = generate.params_of(getattr(unbound, name), frozenset(n for _, n, *_ in _instance_params(cls, name)))
         except generate.Unrecordable:  # refused below, with its own reason
             continue
         for p in params:
             if generate._holds_array(p.shape):
                 raise generate.Unrecordable(generate.method_array_reason(p.name, p.shape))
-    ctor = generate.calls_for(unbound.__init__, max(count, 1), seed) if "__init__" in members(cls) else [([], {})] * max(count, 1)
+    draws = _Draws(cls, count, seed, rng)
+    ctor, init_params = draws.calls(cls)
     methods = methods_of(cls)
     instance_params = {m: _instance_params(cls, m) for m in methods}
-    per_method = {m: generate.calls_for(getattr(unbound, m), max(count, 1), seed + k + 1, frozenset(n for _, n, _ in instance_params[m]))
+    per_method = {m: generate.calls_for(getattr(unbound, m), max(count, 1), seed + k + 1, frozenset(n for _, n, *_ in instance_params[m]))
                   for k, m in enumerate(methods)}
-    partners: dict[type, list] = {cls: ctor}
     # A parameter hinted with a base takes an instance of any class of its hierarchy
     # (docs/hierarchies.md), each built by its own constructor.
     for params in instance_params.values():
-        for _, _, hinted in params:
+        for _, _, hinted, _ in params:
             for other in family(hinted):
-                if other not in partners and not abstract(other):  # an abstract class has no instances
-                    partners[other] = generate.calls_for(blank(other).__init__, max(count, 1), seed) if "__init__" in members(other) else [([], {})]
+                if not abstract(other):  # an abstract class has no instances
+                    draws.calls(other)
     sequences = []
     for i in range(max(1, count // 4)):
         steps = []
         for _ in range(rng.randint(0, STEPS) if methods else 0):
             m = rng.choice(methods)
             args, kwargs = rng.choice(per_method[m])
-            args = list(args)
-            for index, name, hinted in instance_params[m]:
-                kinds = family(hinted)
-                other = rng.choice(kinds) if len(kinds) > 1 else hinted  # a class on its own draws as before
-                partner = rng.choice(partners[other])
-                value = {"$new": [other.__name__, [encode_value(a) for a in partner[0]], {k: encode_value(v) for k, v in partner[1].items()}]}
-                if index < len(args):
-                    args[index] = value
-                elif name in kwargs:
-                    kwargs[name] = value
-            steps.append([m, [a if isinstance(a, dict) and "$new" in a else encode_value(a) for a in args],
-                          {k: v if isinstance(v, dict) and "$new" in v else encode_value(v) for k, v in kwargs.items()}])
+            steps.append([m, *draws.fill(args, kwargs, instance_params[m])])
         a, k = ctor[i % len(ctor)]
-        sequences.append({"cls": cls.__name__, "init": [[encode_value(x) for x in a], {n: encode_value(v) for n, v in k.items()}],
-                          "steps": [] if abstract(cls) else steps})  # an abstract class: its constructor raises
+        init = draws.fill(a, k, init_params) if init_params else [[encode_value(x) for x in a], {n: encode_value(v) for n, v in k.items()}]
+        sequences.append({"cls": cls.__name__, "init": init, "steps": [] if abstract(cls) else steps})  # an abstract class: its constructor raises
     return {"sequences": sequences[:2] if abstract(cls) else sequences, "abstract": abstract(cls)}
 
 
-def _instance_params(cls: type, method: str) -> list[tuple[int, str, type]]:
-    """Parameters that take an instance of a class of the unit: (index, name, class)."""
+class _Draws:
+    """Instances drawn for a call's instance parameters, each a constructor call of the plan
+    (`$new`), its own instance parameters drawn the same way. For a graph class (docs/hierarchies.md,
+    part 2) the draws build DAGs: an instance built earlier in the call again (`{"$new": name}`),
+    or an equal one built apart, so a port that breaks or adds sharing differs; `None` for a
+    parameter that may be None, and tuples of instances."""
+
+    DEPTH = 3  # nested constructor calls, at most, before only instances without instance parameters are drawn
+    LIMIT = 8  # past it, a hierarchy draws no instance: refused
+
+    def __init__(self, cls: type, count: int, seed: int, rng: random.Random):
+        self.count, self.seed, self.rng = count, seed, rng
+        self.module = sys.modules[cls.__module__]
+        self.graph = graph_names(self.module)
+        self._calls: dict[type, tuple[list, list]] = {}
+
+    def is_graph(self, cls: type) -> bool:
+        return cls.__name__ in self.graph and getattr(self.module, cls.__name__, None) is cls
+
+    def calls(self, cls: type) -> tuple[list, list]:
+        """The constructor calls drawn for `cls` (an instance parameter left as None, to fill), and
+        its instance parameters."""
+        if cls not in self._calls:
+            if "__init__" in members(cls):
+                params = _instance_params(cls, "__init__")
+                calls = generate.calls_for(blank(cls).__init__, max(self.count, 1), self.seed, frozenset(n for _, n, *_ in params))
+                self._calls[cls] = (calls, params)
+            else:
+                self._calls[cls] = ([([], {})] * max(self.count, 1), [])
+        return self._calls[cls]
+
+    def fill(self, args: list, kwargs: dict, params: list, depth: int = 0, named: list | None = None) -> list:
+        """A call's arguments, encoded, each instance parameter given an instance."""
+        named = [] if named is None else named  # (name, class, $new) of the call's graph instances
+        args, kwargs = list(args), dict(kwargs)
+        drawn: set = set()
+        for index, name, hinted, shape in params:
+            mark = len(named)
+            value = self.value(hinted, shape, depth, named)
+            if index < len(args):
+                args[index] = value
+                drawn.add(("a", index))
+            elif name in kwargs:
+                kwargs[name] = value
+                drawn.add(("k", name))
+            else:  # left out, its default given: the instances it named are not built
+                del named[mark:]
+        return [[a if ("a", i) in drawn else encode_value(a) for i, a in enumerate(args)],
+                {k: v if ("k", k) in drawn else encode_value(v) for k, v in kwargs.items()}]
+
+    def value(self, hinted: type, shape: str, depth: int, named: list) -> Any:
+        if self.is_graph(hinted):
+            if shape == "optional" and (depth >= self.DEPTH or self.rng.random() < 0.2):
+                return None
+            if shape == "tuple":
+                return {"$tuple": [self.instance(hinted, depth, named) for _ in range(0 if depth >= self.DEPTH else self.rng.randint(0, 3))]}
+        return self.instance(hinted, depth, named)
+
+    def instance(self, hinted: type, depth: int, named: list) -> dict:
+        kinds = family(hinted)
+        graph = self.is_graph(hinted)
+        if graph:
+            if depth > self.LIMIT:
+                raise generate.Unrecordable(f"no instance of {hinted.__name__} can be drawn: each constructor of its hierarchy takes "
+                                            "another instance")
+            earlier = [n for n in named if n[1] in kinds]
+            if earlier and self.rng.random() < 0.3:
+                label, _, spec = self.rng.choice(earlier)
+                return {"$new": label} if self.rng.random() < 0.5 else {"$new": _unnamed(spec)}  # the same, or an equal one apart
+            kinds = [c for c in kinds if not abstract(c)] or kinds
+            if depth >= self.DEPTH:  # deep enough: instances without instance parameters, when there are
+                kinds = [c for c in kinds if not any(shape == "one" for *_, shape in self.calls(c)[1])] or kinds
+        other = self.rng.choice(kinds) if len(kinds) > 1 else kinds[0] if graph else hinted
+        calls, params = self.calls(other)
+        a, k = self.rng.choice(calls)
+        spec = [other.__name__, *self.fill(a, k, params, depth + 1, named)]
+        if self.is_graph(other):
+            label = f"n{len(named)}"
+            named.append((label, other, spec))
+            spec = [*spec, label]
+        return {"$new": spec}
+
+
+def _unnamed(spec: list) -> list:
+    """A `$new` spec built apart: the instances it names are built again, unnamed (the names it
+    gives back stay: those instances were built before)."""
+    def walk(v):
+        if isinstance(v, dict) and set(v) == {"$new"} and isinstance(v["$new"], list):
+            return {"$new": _unnamed(v["$new"])}
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        return v
+    return [spec[0], walk(spec[1]), walk(spec[2])]
+
+
+def _instance_params(cls: type, method: str) -> list[tuple[int, str, type, str]]:
+    """Parameters that take an instance of a class of the unit: (index, name, class, shape), the
+    shape `optional` for one that may be None, `tuple` for a tuple of them, `one` otherwise."""
     fn = members(cls)[method]
     params = list(inspect.signature(fn).parameters.values())[1:]
     try:
@@ -392,27 +583,33 @@ def _instance_params(cls: type, method: str) -> list[tuple[int, str, type]]:
     out = []
     for index, p in enumerate(params):
         hint = hints.get(p.name)
-        named = [c for c in [hint, *getattr(hint, "__args__", ())] if c in module_classes]
+        args = getattr(hint, "__args__", ())
+        named = [c for c in [hint, *args] if c in module_classes]
         if named:
-            out.append((index, p.name, named[0]))
+            shape = "tuple" if get_origin(hint) is tuple else "optional" if type(None) in args else "one"
+            out.append((index, p.name, named[0], shape))
         elif method in BINARY and index == 0 and p.name == "other":
             # Any class of its hierarchy (`Lit == Add`), so a dispatch that tells them apart is tested.
             top = cls
             while unit_base(top) is not None:
                 top = unit_base(top)
-            out.append((index, p.name, top))
+            out.append((index, p.name, top, "one"))
     return out
 
 
 def run(module, classes: Classes, seq: dict) -> list[dict]:
     """Run one sequence: the case lines (without `src`), the constructor's first. Raises
-    NotRecordable when a state breaks a rule or the fields are not the whole state."""
+    NotRecordable when a state breaks a rule or the fields are not the whole state. `numbered`
+    in `seq`: whether its encodings are numbered (recording@4), the unit's own way when absent."""
     cls = getattr(module, seq["cls"])
     classes.register(cls)
     init_args, init_kwargs = seq["init"]
+    numbering = seq.get("numbered")
     lines = []
     try:
-        line, obj = _call(classes, cls, None, "__init__", init_args, init_kwargs)
+        line, obj = _call(classes, cls, None, "__init__", init_args, init_kwargs, numbering=numbering)
+    except _NoPartner:
+        return lines  # an instance argument the plan could not build: the sequence is left out
     except NotRecordable as e:
         e.fn = f"{cls.__name__}.__init__"
         raise
@@ -425,8 +622,7 @@ def run(module, classes: Classes, seq: dict) -> list[dict]:
             e.fn = f"{cls.__name__}.{method}"
             raise e
         try:
-            before = classes.state(obj)
-            line, _ = _call(classes, cls, obj, method, args, kwargs, before)
+            line, _ = _call(classes, cls, obj, method, args, kwargs, numbering=numbering)
         except _NoPartner:
             continue  # an instance argument the plan could not build: the step is left out
         except NotRecordable as e:  # the step that broke a rule: what fuzz counts it against
@@ -436,13 +632,14 @@ def run(module, classes: Classes, seq: dict) -> list[dict]:
     return lines
 
 
-def rerun(module, classes: Classes, cls_name: str, method: str, state_enc: dict, args: list, kwargs: dict) -> dict:
+def rerun(module, classes: Classes, cls_name: str, method: str, state_enc: dict, args: list, kwargs: dict,
+          numbering: bool | None = None) -> dict:
     """One method call on an instance rebuilt from a recorded state (in a process of its own, so
-    its effects cannot reach the recorded run)."""
+    its effects cannot reach the recorded run). The state and the arguments are one case's, decoded
+    together (`numbering`: whether they are numbered, the unit's own way when None)."""
     cls = getattr(module, cls_name)
     classes.register(cls)
-    state = {k: decode_value(v) for k, v in state_enc.items()}
-    line, _ = _call(classes, cls, classes.rebuild(cls, state), method, args, kwargs, state)
+    line, _ = _call(classes, cls, None, method, args, kwargs, state_enc=state_enc, numbering=numbering)
     return line
 
 
@@ -467,39 +664,111 @@ def world(cls: type, module) -> str:
     return "\n".join(out)
 
 
-def _fresh(state: dict) -> dict:
-    return {k: decode_value(encode_value(v)) for k, v in state.items()}
+def _fresh_value(value: Any) -> Any:
+    with numbered(False):  # a field of a class that holds no instance: a copy of its value
+        return decode_value(encode_value(value))
+
+
+def graph_names(module) -> set[str]:
+    """The unit's graph classes (graphs.graph_classes), by name; none when its source cannot be
+    read (its classes are then not recorded either: field_kinds)."""
+    import ast
+
+    from mojo_anything import graphs
+
+    try:
+        tree = ast.parse(inspect.getsource(module))
+    except (OSError, TypeError, SyntaxError):
+        return set()
+    return graphs.graph_classes({n.name: n for n in tree.body if isinstance(n, ast.ClassDef)})
 
 
 def _decode_args(classes: Classes, cls: type, args_enc: list, kwargs_enc: dict) -> tuple[list, dict]:
+    """The arguments of a call. `{"$new": [Class, args, kwargs]}` is an instance its constructor
+    builds (its arguments may hold `$new` too); a fourth element names it, and a later
+    `{"$new": name}` in the same call is that instance again: a graph class's, whose instances a
+    call may share (docs/hierarchies.md). Anything else is a recorded value."""
+    module = sys.modules[cls.__module__]
+    names: dict[str, Any] = {}
+
+    def has_new(v) -> bool:
+        if isinstance(v, dict):
+            return "$new" in v or any(has_new(x) for x in v.values())
+        return isinstance(v, list) and any(has_new(x) for x in v)
+
     def one(v):
         if isinstance(v, dict) and "$new" in v:
-            name, a, k = v["$new"]
-            other = getattr(sys.modules[cls.__module__], name)
+            new = v["$new"]
+            if isinstance(new, str):
+                if new not in names:
+                    raise NotRecordable(f"{{\"$new\": {new!r}}} names no instance built earlier in the call")
+                return names[new]
+            name, a, k, *label = new
+            other = getattr(module, name)
             classes.register(other)
+            if label and not classes.is_graph(other):
+                raise NotRecordable(f"a {name} is named to be given twice: only an instance of a class whose fields hold instances "
+                                    "may be shared (docs/hierarchies.md); a port copies any other")
+            built_args, built_kwargs = [one(x) for x in a], {n: one(x) for n, x in k.items()}
             try:
-                return other(*[decode_value(x) for x in a], **{n: decode_value(x) for n, x in k.items()})
+                built = other(*built_args, **built_kwargs)
             except Exception:  # noqa: BLE001 - never pass something the plan did not mean
                 raise _NoPartner from None
+            if label:
+                names[label[0]] = built
+            return built
+        if isinstance(v, dict) and set(v) == {"$tuple"} and has_new(v):
+            return tuple(one(x) for x in v["$tuple"])
+        if isinstance(v, list) and has_new(v):
+            return [one(x) for x in v]
         return classes.from_value(decode_value(v))
     return [one(a) for a in args_enc], {k: one(v) for k, v in kwargs_enc.items()}
 
 
-def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kwargs_enc: dict, before: dict | None = None,
-          opened=None) -> tuple[dict, Any]:
-    args, kwargs = _decode_args(classes, cls, args_enc, kwargs_enc)
+def _apart(classes: Classes, value: Any, me: Any, on: bool) -> Any:
+    """`value`'s encoding in a numbering of its own: what it is now, to compare."""
+    with classes.apart(), numbered(on):
+        return encode_value(classes.to_value(value, me))
+
+
+def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kwargs_enc: dict, opened=None,
+          state_enc: dict | None = None, numbering: bool | None = None) -> tuple[dict, Any]:
+    """One call: on `obj`, on an instance rebuilt from `state_enc`, or the constructor (neither).
+    The case is decoded and encoded whole, each in its walk order (recording@4, when `numbering`
+    or the unit's own way says so): self, the arguments, then the outcome and the states after."""
+    on = classes.numbered if numbering is None else numbering
+    classes.begin(obj)
+    with numbered(on):
+        if state_enc is not None:
+            obj = classes.rebuild(cls, {k: classes.from_value(decode_value(v)) for k, v in state_enc.items()})
+            classes.me = obj
+        args, kwargs = _decode_args(classes, cls, args_enc, kwargs_enc)
+    classes.begin(obj)
+    with numbered(on):
+        return _run_call(classes, cls, obj, method, args, kwargs, opened, on)
+
+
+def _run_call(classes: Classes, cls: type, obj: Any, method: str, args: list, kwargs: dict, opened, on: bool) -> tuple[dict, Any]:
     module = sys.modules[cls.__module__]
     world_before = world(cls, module)
     out = io.StringIO()
     fn = f"{cls.__name__}.{method}"
+    graph = classes.is_graph(cls)
+    me = obj if graph else None  # a graph class's `self` is `$self` wherever an instance may be
+    line: dict[str, Any] = {"fn": fn}
+    before = None
+    if obj is not None:
+        before = classes.state(obj)
+        line["self"] = {k: encode_value(v) for k, v in before.items()}
     try:
-        enc_args = [encode_value(classes.to_value(a)) for a in args]
-        enc_kwargs = {k: encode_value(classes.to_value(v)) for k, v in kwargs.items()}
+        line["args"] = [encode_value(classes.to_value(a, me)) for a in args]
+        line["kwargs"] = {k: encode_value(classes.to_value(v, me)) for k, v in kwargs.items()}
+        # An instance given changed: a port's copy would not show it. A graph class's instances are
+        # immutable, each checked once the call returns (`unchanged`).
+        watched = [(v, _apart(classes, v, me, on)) for v in [*args, *kwargs.values()]
+                   if any(not classes.is_graph(type(i)) for i in _instances(classes, [v]))]
     except UnencodableValue as e:
         raise NotRecordable(f"{fn}: an argument record cannot hold: {e}") from None
-    line: dict[str, Any] = {"fn": fn, "args": enc_args, "kwargs": enc_kwargs}
-    if before is not None:
-        line["self"] = {k: encode_value(v) for k, v in before.items()}
     built = None
     opened = opened or _OPENED
     opened.paths, opened.imports = set(), set()
@@ -518,7 +787,9 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
         line["err"] = {"type": exception_type_name(e), "message": str(e)}
     else:
         given = [v for v in _instances(classes, [*args, *kwargs.values()]) if v is not obj]
-        if any(v is g for v in _instances(classes, [result]) for g in given):
+        # An immutable instance of a graph class may be returned as given (docs/hierarchies.md):
+        # its port shares it as well.
+        if any(v is g and not classes.is_graph(type(v)) for v in _instances(classes, [result]) for g in given):
             raise SharesRows(f"{fn} returns an instance it was given, itself: a port gets a copy of it, so the caller would hold another object")
         try:
             line["ok"] = encode_value(classes.to_value(result, me=obj))
@@ -526,14 +797,13 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
             raise NotRecordable(f"{fn} returned a value record cannot hold: {e}") from None
     line["stdout"] = out.getvalue()
     try:
-        line["args_after"] = [encode_value(classes.to_value(a)) for a in args]
-        line["kwargs_after"] = {k: encode_value(classes.to_value(v)) for k, v in kwargs.items()}
+        line["args_after"] = [encode_value(classes.to_value(a, me)) for a in args]
+        line["kwargs_after"] = {k: encode_value(classes.to_value(v, me)) for k, v in kwargs.items()}
+        changed = any(_apart(classes, value, me, on) != was for value, was in watched)
     except UnencodableValue as e:
         raise NotRecordable(f"{fn} left an argument record cannot hold: {e}") from None
-    for value, before_v, after_v in zip([*args, *kwargs.values()], [*enc_args, *enc_kwargs.values()],
-                                        [*line["args_after"], *line["kwargs_after"].values()]):
-        if _instances(classes, [value]) and before_v != after_v:
-            raise SharesRows(f"{fn} changes an instance passed to it: a port gets a copy of it, so the change would not reach the caller")
+    if changed:
+        raise SharesRows(f"{fn} changes an instance passed to it: a port gets a copy of it, so the change would not reach the caller")
     shared = _shared_containers(classes, obj if obj is not None else built, [*args, *kwargs.values()], result if "err" not in line else None)
     if shared:
         raise SharesRows(f"{fn}: {shared}: a port holds its own copies, so the two would come apart")
@@ -544,6 +814,16 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
         line["self_after"] = {k: encode_value(v) for k, v in classes.state(obj).items()}
     elif "err" not in line:  # a constructor that returned
         line["self_after"] = {k: encode_value(v) for k, v in classes.state(built).items()}
+    changed_node = classes.unchanged()
+    if changed_node is None and graph and obj is not None:
+        with classes.apart(), numbered(on):
+            now = {k: encode_value(v) for k, v in classes.state(obj).items()}
+        with numbered(on):
+            was = {k: encode_value(v) for k, v in before.items()}
+        changed_node = cls.__name__ if now != was else None
+    if changed_node is not None:
+        raise Unmatchable(f"{fn} changes a {changed_node} once built: instances of a class whose fields hold instances are immutable "
+                          "(docs/hierarchies.md), so a port may share them")
     if world(cls, module) != world_before:
         raise Unmatchable(f"{fn} changes a class attribute or a module global (a cache counts): state outside the fields, "
                           "which are all mojo-anything compares, so it cannot be ported as is")
