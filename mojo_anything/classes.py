@@ -201,17 +201,18 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
     graph = graphs.graph_classes(unit_classes) if original.name in unit_classes else set()
     if original.name in graph:  # fields holding instances (docs/hierarchies.md, part 2)
         if tree is not None:
-            cached = getattr(tree, "_mojo_anything_graph_rules", None)
+            # Once per tree and graph: every class of the unit asks.
+            memo = tree.__dict__.setdefault("_mojo_anything_graph_rules", {})
+            cached = memo.get(frozenset(graph))
             if cached is None:
-                cached = graphs.rules(graph, unit_classes, tree)
-                tree._mojo_anything_graph_rules = cached
+                cached = memo[frozenset(graph)] = graphs.rules(graph, unit_classes, tree)
             plan.blocks += cached.get(original.name, [])
         plan.block(original, "fields holding instances", graphs.NOT_BUILT)
     selfnames = {name: (fn.args.posonlyargs + fn.args.args)[0].arg for name, fn in methods.items() if fn.args.posonlyargs or fn.args.args}
     for name, fn in methods.items():
         if name in selfnames:
             _method_rules(plan, cls, name, fn, selfnames[name], methods)
-    _field_kinds(plan, methods, selfnames, set(unit_classes))
+    _field_kinds(plan, methods, selfnames, set(unit_classes), graph)
     module_names = set(module_values or {}) | set(module_functions or {}) | set(unit_classes)
     if tree is not None:
         module_names |= {(a.asname or a.name).split(".")[0] for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
@@ -379,14 +380,11 @@ def _none_only(assignments: list, attr: str, methods: dict, unit_classes: set[st
     def instance_or_none(name, v):
         if isinstance(v, ast.Constant):
             return v.value is None
-        if isinstance(v, ast.Call):
-            return isinstance(v.func, ast.Name) and v.func.id in unit_classes
-        params = _params(methods[name])
-        return isinstance(v, ast.Name) and v.id in params and bool(_hint_names(params[v.id]) & unit_classes)
+        return bool(graphs.instance_value(v, _params(methods[name]), unit_classes))
     return all(instance_or_none(name, v) for name, _, a, v in assignments if a == attr)
 
 
-def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: set[str]) -> None:
+def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: set[str], graph: set[str] = frozenset()) -> None:
     """Each field is a scalar, a container the class owns, or an untyped parameter; anything else
     (a value analyze cannot classify) blocks, since a caller might hold a reference into it."""
     seen: dict[str, set[str]] = {}
@@ -413,8 +411,7 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
                 kind = "unknown"
             elif isinstance(value, ast.Name) and value.id in params and value.id in rebound:
                 kind = "unknown"  # a parameter given another value in the body: its hint no longer says what it holds
-            elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in unit_classes \
-                    or isinstance(value, ast.Name) and value.id in params and _hint_names(params[value.id]) & unit_classes:
+            elif graphs.instance_value(value, params, unit_classes):
                 kind = "instance"
             elif _fresh_container(value, selfname, containers):
                 kind = "container"
@@ -440,6 +437,8 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
         what = f"field {attr}"
         if "instance" in kinds and kinds - {"instance"} and not (kinds == {"instance", "scalar"} and _none_only(assignments, attr, methods, unit_classes)):
             plan.block(stmt, what, "holds an instance of a class and, elsewhere, another value than None: a field has one kind")
+        elif "instance" in kinds and plan.name not in graph:
+            plan.block(stmt, what, "holds an instance of a class: a field cannot (docs/classes.md)")  # graphs found no such field
         elif "instance" in kinds:
             pass  # a node of the arena (docs/hierarchies.md, part 2): graphs.rules judges the class
         elif "caller" in kinds and isinstance(value, ast.Name):

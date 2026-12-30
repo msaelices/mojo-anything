@@ -47,26 +47,43 @@ def _selfname(fn: ast.FunctionDef) -> str | None:
     return args[0].arg if args else None
 
 
+def instance_value(value: ast.expr | None, params: dict[str, ast.expr | None], classes) -> set[str]:
+    """The classes of the unit whose instance `value` is, when a field given it holds one: a
+    parameter hinted with them (`a: Expr`, `Expr | None`, `tuple[Expr, ...]`), or a direct call of
+    one (`Lit(v)`). The one test analyze's field kinds and graph classes share; anything else a
+    field is given is judged by classes.md's rules."""
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in classes:
+        return {value.func.id}
+    if isinstance(value, ast.Name) and value.id in params:
+        return _names(params[value.id]) & set(classes)
+    return set()
+
+
 def held(cls: ast.ClassDef, classes: dict[str, ast.ClassDef]) -> set[str]:
-    """The classes of the unit whose instances a field of `cls` holds, from its own `__init__`: a
-    field given a parameter hinted with them, or one built by calling them."""
-    init = next((s for s in cls.body if isinstance(s, ast.FunctionDef) and s.name == "__init__"), None)
-    if init is None:
-        return set()
-    selfname, params, out = _selfname(init), _params(init), set()
-    for node in ast.walk(init):
-        if isinstance(node, (ast.Assign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if not any(isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == selfname for t in targets):
-                continue
-            value = node.value
-            if value is None:
-                continue
-            for n in ast.walk(value):
-                if isinstance(n, ast.Name) and n.id in params:
-                    out |= _names(params[n.id]) & set(classes)
-                elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in classes:
-                    out.add(n.func.id)
+    """The classes of the unit whose instances a field of `cls` holds: a `self.x = ...` in any of
+    its methods given an instance (`instance_value`). Outside `__init__` that is a change `rules`
+    refuses, but the class is a graph class all the same."""
+    out = set()
+    for fn in [s for s in cls.body if isinstance(s, ast.FunctionDef)]:
+        selfname, params = _selfname(fn), _params(fn)
+        for node in ast.walk(fn):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == selfname for t in targets):
+                    out |= instance_value(node.value, params, classes)
+    return out
+
+
+def instance_fields(graph: set[str], classes: dict[str, ast.ClassDef]) -> set[str]:
+    """The names of the graph classes' fields that hold instances."""
+    out = set()
+    for n in graph:
+        for fn in [s for s in classes[n].body if isinstance(s, ast.FunctionDef)] if n in classes else []:
+            selfname, params = _selfname(fn), _params(fn)
+            for node in ast.walk(fn):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None and instance_value(node.value, params, classes):
+                    out |= {t.attr for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                            if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == selfname}
     return out
 
 
@@ -96,16 +113,33 @@ def _fields(name: str, classes: dict[str, ast.ClassDef]) -> set[str]:
 
 
 def _owners(tree: ast.Module) -> dict[int, tuple[str | None, ast.FunctionDef | None]]:
-    """For each node (by id), the top-level class and the innermost function it is in."""
+    """For each node (by id), the innermost class and function it is in."""
     out: dict[int, tuple[str | None, ast.FunctionDef | None]] = {}
 
     def visit(node: ast.AST, cls: str | None, fn: ast.FunctionDef | None) -> None:
         out[id(node)] = (cls, fn)
         for child in ast.iter_child_nodes(node):
-            visit(child, cls, child if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn)
+            visit(child, child.name if isinstance(child, ast.ClassDef) else cls,
+                  child if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else fn)
 
-    for top in tree.body:
-        visit(top, top.name if isinstance(top, ast.ClassDef) else None, top if isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef)) else None)
+    visit(tree, None, None)
+    return out
+
+
+def _module_level(tree: ast.Module) -> list[ast.AST]:
+    """Every node that runs when the module loads: not inside a def, a lambda or a class body's
+    methods (a class body itself runs, so it is walked)."""
+    out = []
+
+    def visit(node: ast.AST) -> None:
+        out.append(node)
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                visit(child)
+
+    for stmt in tree.body:
+        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            visit(stmt)
     return out
 
 
@@ -115,12 +149,18 @@ def _own_eq_and_hash(name: str, classes: dict[str, ast.ClassDef]) -> bool:
     return {"__eq__", "__hash__"} <= defined
 
 
+IDENTITY_CONSTANTS = (None, True, False, Ellipsis)
+# Calls that hash their argument, or key a set or dict by it.
+HASHING_CALLS = {"set", "frozenset", "hash"}
+HASHING_METHODS = {"add", "discard", "get", "setdefault", "pop", "fromkeys", "remove", "index", "count"}
+
+
 def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -> dict[str, Blocks]:
     """Each graph class's reasons to be refused: changed after `__init__`, or identity used."""
     out: dict[str, Blocks] = {n: [] for n in graph}
     where = _owners(tree)
 
-    def _owner_of(node, _tree):
+    def owner_of(node):
         return where.get(id(node), (None, None))
 
     fields = {n: _fields(n, classes) for n in graph}
@@ -131,7 +171,14 @@ def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -
 
     def refuse(names, line, what, why):
         for n in sorted(names):
-            out[n].append((line, what, why))
+            if (line, what, why) not in out[n]:
+                out[n].append((line, what, why))
+
+    def own_self(t: ast.Attribute, node) -> tuple[bool, bool]:
+        """(in an __init__ of a graph class on its own self, on self of a class outside the graph)."""
+        cls, fn = owner_of(node)
+        on_self = fn is not None and isinstance(t.value, ast.Name) and t.value.id == _selfname(fn) and cls in classes
+        return (on_self and fn.name == "__init__" and cls in graph, on_self and cls not in graph)
 
     # Immutability: no field assigned or deleted outside an __init__ of a graph class, on any
     # instance, and no container field changed in place by a method.
@@ -147,14 +194,17 @@ def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -
             owners = by_field.get(t.attr)
             if not owners:
                 continue
-            cls, fn = _owner_of(node, tree)
-            in_own_init = fn is not None and fn.name == "__init__" and cls in graph and isinstance(t.value, ast.Name) and t.value.id == _selfname(fn)
-            if not in_own_init:
+            in_own_init, other_class = own_self(t, node)
+            if not (in_own_init or other_class):  # another class's own field of the same name is not a node's
                 refuse(owners, node.lineno, f"field {t.attr} changed",
                        f"`{ast.unparse(t)}` is assigned or deleted outside __init__: a node of the arena never changes once built "
                        "(docs/hierarchies.md, part 2)")
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("setattr", "delattr"):
-            refuse(graph, node.lineno, f"{node.func.id}()", "changes an attribute by name: a node of the arena never changes once built")
+        if isinstance(node, ast.Call):
+            f = node.func
+            by_name = (isinstance(f, ast.Name) and f.id in ("setattr", "delattr")
+                       or isinstance(f, ast.Attribute) and f.attr in ("setattr", "delattr", "__setattr__", "__delattr__"))
+            if by_name:
+                refuse(graph, node.lineno, f"{ast.unparse(f)}()", "changes an attribute by name: a node of the arena never changes once built")
         # A container field changed in place (`self.xs.append(...)`, `self.xs[i] = v`).
         changed = None
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATING:
@@ -164,58 +214,111 @@ def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -
                 if isinstance(t, ast.Subscript):
                     changed = t.value
         if isinstance(changed, ast.Attribute) and changed.attr in by_field:
-            cls, fn = _owner_of(node, tree)
-            if not (fn is not None and fn.name == "__init__" and cls in graph):
+            in_own_init, other_class = own_self(changed, node)
+            if not (in_own_init or other_class):
                 refuse(by_field[changed.attr], node.lineno, f"field {changed.attr} changed",
                        f"`{ast.unparse(changed)}` is changed in place outside __init__: a node of the arena never changes once built")
 
-    # Identity: no `is` between instances, no id(), no module-level instance, no instance as a
-    # dict key or set member of a class without its own __eq__ and __hash__.
+    # Identity: no `is` between instances, no id(), no module-level instance, no weakref.
     for node in ast.walk(tree):
         if isinstance(node, ast.Compare):
             operands = [node.left, *node.comparators]
             for op, a, b in zip(node.ops, operands, operands[1:]):
-                if isinstance(op, (ast.Is, ast.IsNot)) and not any(isinstance(x, ast.Constant) and x.value is None for x in (a, b)):
+                if isinstance(op, (ast.Is, ast.IsNot)) and not any(isinstance(x, ast.Constant) and x.value in IDENTITY_CONSTANTS
+                                                                    and type(x.value) in (type(None), bool, type(Ellipsis)) for x in (a, b)):
                     refuse(graph, node.lineno, "identity", f"`{ast.unparse(node)}` compares by identity: the port's nodes keep it only "
                                                            "partly (docs/hierarchies.md, part 2); compare with `is None` or `==`")
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "id":
-            refuse(graph, node.lineno, "identity", "id() reads an object's identity, which the port's nodes keep only partly")
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
-            built = sorted({n.func.id for n in ast.walk(stmt.value) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in graph})
-            if built:
-                refuse(graph, stmt.lineno, "module-level instance",
-                       f"`{ast.unparse(stmt)[:60]}` builds an instance of {', '.join(built)} at module level: a shared node "
-                       "callers may compare by identity")
+        elif isinstance(node, ast.Name) and node.id == "id" and isinstance(node.ctx, ast.Load):
+            refuse(graph, node.lineno, "identity", "id reads an object's identity, which the port's nodes keep only partly")
+        elif isinstance(node, ast.Attribute) and node.attr in ("is_", "is_not") or isinstance(node, ast.alias) and node.name in ("is_", "is_not"):
+            refuse(graph, getattr(node, "lineno", 1), "identity", "operator.is_ compares by identity, which the port's nodes keep only partly")
+        elif isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                (a.name.split(".")[0] if isinstance(node, ast.Import) else (node.module or "").split(".")[0]) == "weakref" for a in node.names):
+            refuse(graph, node.lineno, "identity", "weakref refers to objects by identity, which the port's nodes keep only partly")
+    for node in _module_level(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in graph:
+            refuse(graph, node.lineno, "module-level instance",
+                   f"`{ast.unparse(node)[:60]}` builds an instance of {node.func.id} at module level: a shared node "
+                   "callers may compare by identity")
+
+    # An instance as a set member, a dict key, a cache's argument or hashed, for a class without
+    # its own __eq__ and __hash__ (then that is its identity). What may hold one, by what the code
+    # shows: a parameter, a local or a loop variable whose hint or value names such a class, a
+    # field holding one, a call building one or hinted to return one, `self`.
     hashed_by_identity = {n for n in graph if not _own_eq_and_hash(n, classes)}
-    if hashed_by_identity:
-        for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
-            params = _params(fn)
-            cls, _ = _owner_of(fn, tree)
-            selfname = _selfname(fn) if cls in graph else None
-            typed = {p: _names(h) & hashed_by_identity for p, h in params.items()}
-            if selfname:
-                typed[selfname] = {cls} & hashed_by_identity
-            typed = {p: t for p, t in typed.items() if t}
+    if not hashed_by_identity:
+        return out
+    returns = {f.name: _names(f.returns) & hashed_by_identity for f in ast.walk(tree)
+               if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and _names(f.returns) & hashed_by_identity}
+    node_fields = instance_fields(graph, classes)  # read through any receiver: such a field may hold one
+    for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+        cls, _ = owner_of(fn)
+        env: dict[str, set[str]] = {p: _names(h) & hashed_by_identity for p, h in _params(fn).items()}
+        if cls in hashed_by_identity and _selfname(fn):
+            env[_selfname(fn)] = {cls}
+        env = {k: v for k, v in env.items() if v}
 
-            def keyed(e):
-                return isinstance(e, ast.Name) and e.id in typed
+        def holds(e: ast.expr | None) -> set[str]:
+            if e is None:
+                return set()
+            if isinstance(e, ast.Name):
+                return env.get(e.id, set())
+            if isinstance(e, ast.Attribute) and e.attr in node_fields:
+                return set(hashed_by_identity)
+            if isinstance(e, ast.Call):
+                callee = e.func.id if isinstance(e.func, ast.Name) else e.func.attr if isinstance(e.func, ast.Attribute) else None
+                if callee in hashed_by_identity:
+                    return {callee}
+                if callee in returns:
+                    return returns[callee]
+            if isinstance(e, (ast.Tuple, ast.List, ast.Set, ast.Starred, ast.IfExp, ast.BoolOp, ast.Subscript, ast.GeneratorExp,
+                              ast.ListComp, ast.SetComp)):
+                return {c for child in ast.iter_child_nodes(e) if isinstance(child, ast.expr) for c in holds(child)}
+            return set()
 
+        # Locals and loop variables, settled by passes (a name assigned from another).
+        for _ in range(3):
             for node in ast.walk(fn):
-                keys = []
-                if isinstance(node, ast.Set):
-                    keys = node.elts
-                elif isinstance(node, ast.Dict):
-                    keys = [k for k in node.keys if k is not None]
-                elif isinstance(node, ast.Subscript):
-                    keys = [node.slice]
-                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("add", "discard", "get", "setdefault", "pop") and node.args:
-                    keys = [node.args[0]]
-                elif isinstance(node, ast.Compare) and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
-                    keys = [node.left]
-                for k in keys:
-                    if keyed(k):
-                        refuse(typed[k.id], node.lineno, "identity",
-                               f"`{ast.unparse(node)[:60]}` uses an instance as a key or member: without its own __eq__ and __hash__ "
-                               "that is its identity, which the port's nodes keep only partly")
+                if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+                    got = holds(node.value) | (_names(node.annotation) & hashed_by_identity if isinstance(node, ast.AnnAssign) else set())
+                    for t in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                        for n in ast.walk(t):
+                            if isinstance(n, ast.Name) and got:
+                                env[n.id] = env.get(n.id, set()) | got
+                elif isinstance(node, (ast.For, ast.comprehension)):
+                    got = holds(node.iter)
+                    for n in ast.walk(node.target):
+                        if isinstance(n, ast.Name) and got:
+                            env[n.id] = env.get(n.id, set()) | got
+                elif isinstance(node, ast.NamedExpr) and holds(node.value):
+                    env[node.target.id] = env.get(node.target.id, set()) | holds(node.value)
+
+        why = ("uses an instance as a set member, dict key or cache argument, or hashes it: without its own __eq__ and "
+               "__hash__ that is its identity, which the port's nodes keep only partly (docs/hierarchies.md, part 2)")
+        for deco in fn.decorator_list:
+            name = ast.unparse(deco.func if isinstance(deco, ast.Call) else deco)
+            if name.split(".")[-1] in ("cache", "lru_cache", "cached_property") and env:
+                refuse(set().union(*env.values()), deco.lineno, "identity", f"@{name} on {fn.name}: {why}")
+        for node in ast.walk(fn):
+            keys = []
+            if isinstance(node, ast.Set):
+                keys = node.elts
+            elif isinstance(node, ast.Dict):
+                keys = [k for k in node.keys if k is not None]
+            elif isinstance(node, (ast.SetComp,)):
+                keys = [node.elt]
+            elif isinstance(node, ast.DictComp):
+                keys = [node.key]
+            elif isinstance(node, ast.Subscript):
+                keys = [node.slice]
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in HASHING_CALLS:
+                keys = node.args[:1]
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in HASHING_METHODS:
+                keys = node.args[:1]
+            elif isinstance(node, ast.Compare) and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
+                keys = [node.left]
+            for k in keys:
+                found = holds(k)
+                if found:
+                    refuse(found, node.lineno, "identity", f"`{ast.unparse(node)[:60]}` {why}")
     return out

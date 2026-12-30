@@ -1345,10 +1345,23 @@ NODE = "class Node:\n    def __init__(self, v: int, nxt: \"Node | None\"):\n    
     ("\n    def drop(self) -> None:\n        del self.nxt\n", "field nxt changed", "is assigned or deleted outside __init__"),
     ("\n\ndef poke(n: Node) -> None:\n    setattr(n, 'v', 1)\n", "setattr()", "changes an attribute by name"),
     ("\n    def same(self, other: \"Node\") -> bool:\n        return self.nxt is other\n", "identity", "compares by identity"),
-    ("\n\ndef ident(n: Node) -> int:\n    return id(n)\n", "identity", "id() reads an object's identity"),
+    ("\n\ndef ident(n: Node) -> int:\n    return id(n)\n", "identity", "id reads an object's identity"),
     ("\n\nEMPTY = Node(0, None)\n", "module-level instance", "builds an instance of Node at module level"),
-    ("\n\ndef count(ns: list[Node], n: Node) -> int:\n    return len({n})\n", "identity", "uses an instance as a key or member"),
-    ("\n\ndef has(d: dict, n: Node) -> bool:\n    return n in d\n", "identity", "uses an instance as a key or member"),
+    ("\n\ndef count(ns: list[Node], n: Node) -> int:\n    return len({n})\n", "identity", "uses an instance as a set member"),
+    ("\n\ndef has(d: dict, n: Node) -> bool:\n    return n in d\n", "identity", "uses an instance as a set member"),
+    # Review of #161: what holds a node, beyond a bare parameter.
+    ("\n\ndef walk(ns: list[Node]) -> int:\n    seen = set()\n    for n in ns:\n        seen.add(n)\n    return len(seen)\n", "identity", "uses an instance as a set member"),
+    ("\n\ndef uniq(ns: list[Node]) -> int:\n    return len(set(ns))\n", "identity", "uses an instance as a set member"),
+    ("\n\ndef keys(ns: list[Node]) -> int:\n    return len(dict.fromkeys(ns))\n", "identity", "uses an instance as a set member"),
+    ("\n    def known(self, seen: set) -> bool:\n        return self.nxt in seen\n", "identity", "uses an instance as a set member"),
+    ("\n\ndef local(n: Node) -> int:\n    x = Node(1, None)\n    return hash(x)\n", "identity", "uses an instance as a set member"),
+    ("\n\nimport functools\n\n\n@functools.cache\ndef memo(n: Node) -> int:\n    return n.v\n", "identity", "@functools.cache on memo"),
+    ("\n\ndef order(ns: list[Node]) -> list:\n    return sorted(ns, key=id)\n", "identity", "id reads an object's identity"),
+    ("\n\nimport operator\n\n\ndef same(a: Node, b: Node) -> bool:\n    return operator.is_(a, b)\n", "identity", "operator.is_"),
+    ("\n\ndef poke(n: Node) -> None:\n    object.__setattr__(n, 'v', 1)\n", "object.__setattr__()", "changes an attribute by name"),
+    ("\n\nif True:\n    EMPTY = Node(0, None)\n", "module-level instance", "builds an instance of Node at module level"),
+    ("\n\nprint(E := Node(0, None))\n", "module-level instance", "builds an instance of Node at module level"),
+    ("\n    def grow(self, v: int) -> None:\n        self.nxt = Node(v, None)\n", "field nxt changed", "is assigned or deleted outside __init__"),
 ])
 def test_a_graph_class_changed_or_used_by_identity_is_refused(tmp_path, extra, what, why):
     blocks = _graph_blocks(tmp_path, NODE + extra)
@@ -1376,3 +1389,31 @@ def test_a_field_holding_an_instance_or_another_value_is_refused(tmp_path):
               "        else:\n            self.nxt = 0\n")
     blocks = _graph_blocks(tmp_path, source)
     assert any("holds an instance of a class and, elsewhere, another value than None" in f["why"] for f in blocks), blocks
+
+
+def test_a_field_given_an_instance_only_in_a_method_makes_a_graph_class(tmp_path):
+    """Review of #161: `held` reads every method, so the class is a graph class and the change is
+    refused, as on main a field holding an instance was."""
+    source = ("class Leaf:\n    def __init__(self, v: int):\n        self.v = v\n\n\n"
+              "class H:\n    def __init__(self, v: int):\n        self.n = None\n\n"
+              "    def grow(self, v: int) -> None:\n        self.n = Leaf(v)\n")
+    blocks = _graph_blocks(tmp_path, source)
+    assert any(f["what"] == "field n changed" and "H" in f["functions"] for f in blocks), blocks
+
+
+def test_a_parameter_used_in_a_scalar_field_makes_no_graph_class(tmp_path):
+    source = ("class Leaf:\n    def __init__(self, v: int):\n        self.v = v\n\n\n"
+              "class Bag:\n    def __init__(self, ns: list[Leaf]):\n        self.count = len(ns)\n")
+    blocks = _graph_blocks(tmp_path, source)
+    assert not [f for f in blocks if f["what"] == "fields holding instances"], blocks
+
+
+def test_a_field_name_shared_with_another_class_does_not_refuse_a_graph_class(tmp_path):
+    source = (NODE + "\n\nclass Other:\n    def __init__(self):\n        self.v = 0\n\n    def bump(self) -> None:\n        self.v += 1\n")
+    blocks = _graph_blocks(tmp_path, source)
+    assert not [f for f in blocks if f["what"] == "field v changed" and "Node" in f["functions"]], blocks
+
+
+def test_is_true_and_is_false_are_no_identity_of_a_node(tmp_path):
+    blocks = _graph_blocks(tmp_path, NODE + "\n    def flag(self, b: bool) -> bool:\n        return b is True or b is not False\n")
+    assert not [f for f in blocks if f["what"] == "identity"], blocks

@@ -217,7 +217,7 @@ class Classes:
     def __init__(self, module):
         self.module = module
         self.fields: dict[type, list[str] | None] = {}  # None until a first instance shows them
-        self.kinds: dict[type, dict[str, str]] = {}  # analyze's kind of each field: scalar, untyped, container
+        self.kinds: dict[type, dict[str, str]] = {}  # analyze's kind of each field: scalar, untyped, container, instance
         self.typed: dict[type, bool] = {}  # typed_only, per class
 
     def register(self, cls: type) -> None:
