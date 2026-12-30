@@ -13,7 +13,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 
-from mojo_anything import hierarchies
+from mojo_anything import graphs, hierarchies
 
 # Special methods a port may define, with the rules docs/classes.md gives each (the shim defines
 # exactly those the original defines, so Python's own fallbacks stay).
@@ -147,7 +147,7 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
                 theirs = plan_class(unit_classes[other], unit_classes, tree, module_values, module_functions, whole=False)
                 if siblings is not None:
                     siblings[other] = theirs
-            first = next(((line, what) for line, what, _ in theirs.blocks if what != "hierarchy"), None)
+            first = next(((line, what) for line, what, _ in theirs.blocks if what not in ("hierarchy", "fields holding instances")), None)
             if first is not None:
                 plan.block(cls, "hierarchy", f"refused with its hierarchy: {other} is refused at line {first[0]} ({first[1]})")
         cls, flat_blocks = hierarchies.flatten(cls.name, unit_classes)
@@ -198,6 +198,15 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
         _fields_of_init(plan, init)
     if group:
         plan.blocks += hierarchies.unassigned_reads(cls, plan.fields)
+    graph = graphs.graph_classes(unit_classes) if original.name in unit_classes else set()
+    if original.name in graph:  # fields holding instances (docs/hierarchies.md, part 2)
+        if tree is not None:
+            cached = getattr(tree, "_mojo_anything_graph_rules", None)
+            if cached is None:
+                cached = graphs.rules(graph, unit_classes, tree)
+                tree._mojo_anything_graph_rules = cached
+            plan.blocks += cached.get(original.name, [])
+        plan.block(original, "fields holding instances", graphs.NOT_BUILT)
     selfnames = {name: (fn.args.posonlyargs + fn.args.args)[0].arg for name, fn in methods.items() if fn.args.posonlyargs or fn.args.args}
     for name, fn in methods.items():
         if name in selfnames:
@@ -364,6 +373,19 @@ def _fresh_container(value: ast.expr, selfname: str, containers: set[str]) -> bo
     return False
 
 
+def _none_only(assignments: list, attr: str, methods: dict, unit_classes: set[str]) -> bool:
+    """Every value of the field is an instance of a class of the unit (built here or a parameter
+    hinted with one) or the constant None."""
+    def instance_or_none(name, v):
+        if isinstance(v, ast.Constant):
+            return v.value is None
+        if isinstance(v, ast.Call):
+            return isinstance(v.func, ast.Name) and v.func.id in unit_classes
+        params = _params(methods[name])
+        return isinstance(v, ast.Name) and v.id in params and bool(_hint_names(params[v.id]) & unit_classes)
+    return all(instance_or_none(name, v) for name, _, a, v in assignments if a == attr)
+
+
 def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: set[str]) -> None:
     """Each field is a scalar, a container the class owns, or an untyped parameter; anything else
     (a value analyze cannot classify) blocks, since a caller might hold a reference into it."""
@@ -416,8 +438,10 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
         if value is None or not kinds:
             continue
         what = f"field {attr}"
-        if "instance" in kinds:
-            plan.block(stmt, what, "holds an instance of a class: a field cannot (docs/classes.md)")
+        if "instance" in kinds and kinds - {"instance"} and not (kinds == {"instance", "scalar"} and _none_only(assignments, attr, methods, unit_classes)):
+            plan.block(stmt, what, "holds an instance of a class and, elsewhere, another value than None: a field has one kind")
+        elif "instance" in kinds:
+            pass  # a node of the arena (docs/hierarchies.md, part 2): graphs.rules judges the class
         elif "caller" in kinds and isinstance(value, ast.Name):
             plan.block(stmt, what, f"keeps the caller's `{value.id}` itself: the caller could change it later; store a copy (`list({value.id})`)")
         elif value == "unpacked":
@@ -432,7 +456,7 @@ def _field_kinds(plan: ClassPlan, methods: dict, selfnames: dict, unit_classes: 
             plan.block(stmt, what, "holds a container the class builds and, elsewhere, another value: a field has one kind")
     for f in plan.fields:
         kinds = seen.get(f, {"scalar"})
-        plan.kinds[f] = "container" if "container" in kinds else "untyped" if "untyped" in kinds else "scalar"
+        plan.kinds[f] = "instance" if "instance" in kinds else "container" if "container" in kinds else "untyped" if "untyped" in kinds else "scalar"
         if plan.kinds[f] == "untyped":
             plan.risks.append((plan.line, f"untyped field {f}", f"kept as the caller passed it: record checks that it holds an immutable value in every state (annotate it to say so)"))
     # A container field handed to a new instance of a class of the unit: the two would share it.

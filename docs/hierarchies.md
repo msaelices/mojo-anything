@@ -317,6 +317,16 @@ Each step is its own pull request, gated by the checks above.
 4. Part 1 demo: a small real hierarchy (shapes or an expression evaluator) under `demo/`.
 5. Part 2: the graph encoding (`$n` and `$ref`, `recording@4`), analyze's immutability and
    identity rules, the arena and wrapper table in bridge, the sharing draws and selftest rows.
+   5a. analyze (`graphs.py`): a graph class is a class with a field holding an instance of the
+   unit's classes (a parameter hinted with one, `None` or a tuple of them, or one it builds),
+   a class whose instances such a field holds, and their hierarchies. Refused, each with its
+   reason: a field assigned or deleted outside an `__init__` of a graph class (on any instance,
+   `setattr` and `delattr` included), a container field changed in place outside it, `is` or
+   `is not` with no `None` side, `id()`, an instance built at module level, and an instance used
+   as a set member, dict key or `in` operand (by a parameter's hint or `self`) of a class without
+   its own `__eq__` and `__hash__`. The last is what the code shows; the rest waits for record.
+   Until record, bridge, diff, fuzz and gate port them, every graph class is refused with that
+   reason (`graphs.NOT_BUILT`).
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2
