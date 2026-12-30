@@ -137,7 +137,8 @@ class Obj:
         return dict(self.fields)
 
     # Equal when their encodings are: `1` and `True`, `0.0` and `-0.0` differ, NaN equals NaN.
-    # In a numbering of their own, so the sharing inside each counts.
+    # In a numbering of their own, so the sharing inside each counts; two values holding several
+    # instances (`[a, a]` and `[a, b]`) compare by their whole encodings, never by `==`.
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Obj):
             return False
@@ -175,10 +176,11 @@ _IN_SET: ContextVar[bool] = ContextVar("mojo_anything_in_set", default=False)
 def numbered(on: bool = True):
     """Encode and decode instances numbered, as recording@4 does, until the block ends: one case's
     values, walked in the case's order (`Case.to_json`, `Case.from_json`), share one numbering."""
-    token = _NODES.set(_Nodes() if on else None)
+    token, outside = _NODES.set(_Nodes() if on else None), _IN_SET.set(False)
     try:
         yield
     finally:
+        _IN_SET.reset(outside)
         _NODES.reset(token)
 
 
@@ -455,8 +457,12 @@ def _short(data: Any) -> str:
 
 
 def snapshot(value: Any) -> Any:
-    """A deep, independent copy of a recordable value, taken through the encoding."""
-    return decode_value(encode_value(value))
+    """A deep, independent copy of a recordable value, taken through the encoding. Outside any
+    numbering: instances shared within `value` come back as copies, so a case whose sharing counts
+    (recording@4) is built from its line (`Case.from_json`), never through `Case.returned` or
+    `Case.raised`, which snapshot each value apart."""
+    with _numbering(False):
+        return decode_value(encode_value(value))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -714,10 +720,14 @@ def case_line(case: Case, numbered: bool | None = None) -> str:
     return json.dumps(case.to_json(numbered), ensure_ascii=False, allow_nan=False)
 
 
-def _call_key(case: Case) -> str:
-    if case.numbered:  # self, args and kwargs open the walk: their encodings are the line's
-        line = case.to_json()
-        return _canonical([case.fn, line["args"], line["kwargs"], *([line["self"]] if "self" in line else [])])
+def _call_key(case: Case, numbered: bool | None = None) -> str:
+    """What makes two cases the same call. `numbered` (recording@4; the case's own flag when None):
+    `self`, `args` and `kwargs` open the case's walk, so their numbered encodings, sharing
+    included, are the line's; keys only compare between cases of the same flag."""
+    if case.numbered if numbered is None else numbered:
+        with _numbering():
+            before = [{k: encode_value(v) for k, v in case.self_.items()}] if case.self_ is not None else []
+            return _canonical([case.fn, [encode_value(a) for a in case.args], {k: encode_value(v) for k, v in case.kwargs.items()}, *before])
     key = [case.fn, [encode_value(a) for a in case.args], {k: encode_value(v) for k, v in case.kwargs.items()}]
     if case.self_ is not None:  # the same method and arguments on two states are two calls
         key.append({k: encode_value(v) for k, v in case.self_.items()})
@@ -804,8 +814,10 @@ def _validate_header(unit, fingerprint, settings) -> None:
         if "nodes" in keys:
             for name, info in classes.items():
                 nodes = info["nodes"]
-                if type(nodes) is not list or not all(type(f) is str and f in info["fields"] for f in nodes) or len(set(nodes)) != len(nodes):
-                    raise RecordingError(f"`unit.classes.{name}.nodes` must list distinct fields of the class (those holding instances): {RECORD_AGAIN}")
+                if type(nodes) is not list or not all(type(f) is str and f in info["fields"] for f in nodes) \
+                        or nodes != [f for f in info["fields"] if f in nodes]:
+                    raise RecordingError(f"`unit.classes.{name}.nodes` must list distinct fields of the class (those holding instances), "
+                                         f"in the fields' order: {RECORD_AGAIN}")
         if "base" in keys:
             for name, info in classes.items():
                 seen, up = {name}, info["base"]
@@ -954,12 +966,16 @@ def _check_classes(case: Case, classes: dict) -> None:
     graphs = any("nodes" in info for info in classes.values())
     method = case.fn.partition(".")[2]
 
-    def walk(value, holds: bool, in_result: bool = False):
-        """`holds`: an instance may be here (an argument, a result, a field listed in `nodes`)."""
+    on_instance = bool(method) and method != "__init__"
+
+    def walk(value, holds: bool):
+        """`holds`: an instance may be here (an argument, a result, a field listed in `nodes`; never
+        a set member or a dict key). In recording@4, `$self` may be wherever an instance may, in a
+        method's arguments and result: `self` is never numbered."""
         if value is SELF:
-            if not (graphs and in_result):
+            if not (graphs and holds and on_instance):
                 raise RecordingError(f"{case.fn}: `$self` is only the whole result of a method that returns the instance itself"
-                                     + (", or inside the result of one" if graphs else ""))
+                                     + (", or where an instance may be in a method's arguments or result" if graphs else ""))
             return
         if value is NotImplemented and not classes:
             raise RecordingError(f"{case.fn}: `$NotImplemented` belongs to recordings with classes (recording@2 and @3)")
@@ -971,14 +987,17 @@ def _check_classes(case: Case, classes: dict) -> None:
             if info is None or [k for k, _ in value.fields] != info["fields"]:
                 raise RecordingError(f"an instance of {value.qualname} that is not a ported class with those fields")
             for k, v in value.fields:
-                walk(v, k in info.get("nodes", ()), in_result)
-        elif isinstance(value, (list, tuple, set, frozenset)):
+                walk(v, k in info.get("nodes", ()))
+        elif isinstance(value, (list, tuple)):
             for v in value:
-                walk(v, holds, in_result)
+                walk(v, holds)
+        elif isinstance(value, (set, frozenset)):
+            for v in value:
+                walk(v, False)
         elif isinstance(value, dict):
             for k, v in value.items():
-                walk(k, holds, in_result)
-                walk(v, holds, in_result)
+                walk(k, False)
+                walk(v, holds)
 
     def walk_state(state: dict | None):
         nodes = set(classes[case.fn.partition(".")[0]].get("nodes", ())) if "." in case.fn else set()
@@ -989,7 +1008,7 @@ def _check_classes(case: Case, classes: dict) -> None:
         if not method or method == "__init__":
             raise RecordingError(f"{case.fn}: `$self` is the result of a method, never of a function or a constructor")
     else:
-        walk(case.ok, True, in_result=bool(method) and method != "__init__")
+        walk(case.ok, True)
     if method == "__init__" and case.has_ok and case.ok is not None:
         raise RecordingError(f"{case.fn}: a constructor returns None")
     for value in [*case.args, *case.kwargs.values(), *case.args_after, *case.kwargs_after.values()]:

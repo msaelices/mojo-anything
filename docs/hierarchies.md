@@ -259,7 +259,8 @@ it too: an unshared DAG can be exponentially larger.
 - **Only instances are numbered.** Lists, dicts and other values are copied values, as in
   classes.md (a field's container is never shared: the no-repeated-row rule stays).
 - **Markers.** A method whose result is `self` is `{"$self": true}`, as today, and so is `self`
-  inside a result (a node built on it: `Add(self, other)`), since `self` is never numbered; a
+  wherever else an instance may be in the method's arguments and result (`Add(self, other)`
+  returned, `n.combine(n)`), since `self` is never numbered; a
   result that is a node inside `self` (or inside an argument) is a `$ref` to its number. A case's values are then not
   self-contained: a case is decoded and compared whole.
 - **Comparing** is by encoding, so sharing is compared exactly; there is no known difference that

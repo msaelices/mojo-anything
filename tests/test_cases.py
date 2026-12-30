@@ -665,7 +665,7 @@ def test_not_implemented_needs_a_recording_with_classes(tmp_path):
 # recording@4: fields holding instances, numbered per case (docs/hierarchies.md, part 2)
 # ---------------------------------------------------------------------------------------------
 
-from mojo_anything.cases import SCHEMA_GRAPHS, case_line, numbered  # noqa: E402
+from mojo_anything.cases import SCHEMA_GRAPHS, _call_key, case_line, numbered  # noqa: E402
 
 TREE = {
     "Expr": {"qualname": "m.Expr", "fields": [], "base": None, "nodes": []},
@@ -710,6 +710,41 @@ def test_self_is_walked_first_and_a_node_of_it_returned_is_a_ref():
     assert back.ok is back.self_["a"] is back.self_after["b"]
 
 
+@pytest.mark.parametrize(("case", "says"), [
+    # $self only where an instance may be: never in a field outside `nodes`, a set or a dict key.
+    (lambda n: Case("Lit.f", [], {}, [], {}, ok=Obj.of("m.Lit", {"v": SELF}), has_ok=True, self_={"v": 1}, self_after={"v": 1}, numbered=True), "`$self`"),
+    (lambda n: Case("Lit.f", [], {}, [], {}, ok=frozenset({SELF, 1}), has_ok=True, self_={"v": 1}, self_after={"v": 1}, numbered=True), "`$self`"),
+    (lambda n: Case("Lit.f", [], {}, [], {}, ok={SELF: 1}, has_ok=True, self_={"v": 1}, self_after={"v": 1}, numbered=True), "`$self`"),
+    (lambda n: Case("Lit.__init__", [SELF], {}, [SELF], {}, ok=None, has_ok=True, self_after={"v": 1}, numbered=True), "`$self`"),
+    (lambda n: Case("Lit.f", [], {}, [], {}, ok=None, has_ok=True, self_={"v": SELF}, self_after={"v": 1}, numbered=True), "`$self`"),
+])
+def test_self_is_refused_where_no_instance_may_be(tmp_path, case, says):
+    with pytest.raises((RecordingError, UnencodableValue), match=re.escape(says) + "|set or a dict key"):
+        write_recording(tmp_path, Recording(cases=[case(None)], fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
+
+
+def test_self_given_to_its_own_method_or_put_in_an_argument_is_recorded(tmp_path):
+    """`n.combine(n)` and `lst.append(self)`: `self` is `$self` in the arguments too, so a port
+    that copies it differs."""
+    n = Obj.of("m.Lit", {"v": 1})
+    cases = [Case("Add.combine", [SELF], {}, [SELF], {}, ok=None, has_ok=True, self_={"a": n, "b": n}, self_after={"a": n, "b": n}, numbered=True),
+             Case("Add.keep", [[]], {}, [[SELF]], {}, ok=None, has_ok=True, self_={"a": n, "b": n}, self_after={"a": n, "b": n}, numbered=True)]
+    write_recording(tmp_path, Recording(cases=cases, fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
+    back = read_recording(tmp_path).cases
+    assert back[0].args == [SELF] and back[1].args_after == [[SELF]]
+
+
+def test_a_fresh_case_has_the_key_of_the_recorded_one(tmp_path):
+    """fuzz, gate and diff match fresh cases against recorded ones by key; a case with no
+    outcome yet (diff's probe) has one too."""
+    write_recording(tmp_path, Recording(cases=[_shared_add()[1]], fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
+    recorded = read_recording(tmp_path).cases[0]
+    n = Obj.of("m.Lit", {"v": 1})
+    probe = Case("Add.__init__", [n, n], {}, [], {})
+    assert _call_key(probe, numbered=True) == _call_key(recorded)
+    assert _call_key(Case("Add.__init__", [n, Obj.of("m.Lit", {"v": 1})], {}, [], {}), numbered=True) != _call_key(recorded)
+
+
 def test_self_inside_a_result_is_allowed_in_recording_4_only(tmp_path):
     n = Obj.of("m.Lit", {"v": 1})
     built = Obj.of("m.Add", {"a": SELF, "b": n})
@@ -748,7 +783,7 @@ def test_an_instance_in_a_field_not_listed_in_nodes_is_refused(tmp_path):
         write_recording(tmp_path, Recording(cases=[case], fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
 
 
-@pytest.mark.parametrize("nodes", [["zz"], "a", ["a", "a"]])
+@pytest.mark.parametrize("nodes", [["zz"], "a", ["a", "a"], ["b", "a"]])
 def test_nodes_must_list_distinct_fields(tmp_path, nodes):
     classes = {**TREE, "Add": {**TREE["Add"], "nodes": nodes}}
     with pytest.raises(RecordingError, match="nodes"):

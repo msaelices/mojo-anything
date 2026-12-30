@@ -76,7 +76,7 @@ anything else: `{"$int": 1.9}`, `{"$set": "abc"}`, an unsorted set, a small int 
 | any other `dict` | `{"$dict": [[key, value], ...]}`, order kept |
 | an instance of a ported class (`recording@2`) | `{"$obj": ["module.QualName", {"field": value, ...}]}`, fields in the class's order; compared by fields, never by `__eq__` |
 | an instance, `recording@4` | `{"$obj": ["module.QualName", {"field": value, ...}, k]}` the first time the case's walk meets it, `k` counting from 0; `{"$ref": k}` each later time (see `recording@4` below) |
-| a method's result that **is** `self` | `{"$self": true}`: identity, which a copy does not match; only as the whole result of a method (not a constructor's, not nested, not in arguments or fields); in `recording@4` also inside a method's result (a node built on `self`) |
+| a method's result that **is** `self` | `{"$self": true}`: identity, which a copy does not match; only as the whole result of a method (not a constructor's, not nested, not in arguments or fields); in `recording@4` also wherever an instance may be in a method's arguments and result (inside a result: a node built on `self`; in arguments: `n.combine(n)`, or `self` put in a list argument), never in a field outside `nodes`, a set or a dict key |
 | `NotImplemented` (`recording@2` only) | `{"$NotImplemented": true}` |
 
 An instance is never a field of another (a field cannot hold an instance, docs/classes.md; in `recording@4`, only a field its class lists in `nodes`), a set member or a dict key (at any depth, in `recording@4`): such a case is refused and counted, since two distinct instances with equal fields are two members in Python and one here.
@@ -143,10 +143,13 @@ An instance is never a field of another (a field cannot hold an instance, docs/c
   `kwargs`, `ok`, `args_after`, `kwargs_after`, then `self_after` (whatever order the line's keys
   have), each value depth first, an instance's fields in order. The first meeting of an instance
   is `$obj` with its number, `k` counting from 0 in that order; each later one is `{"$ref": k}`.
-  `self` itself is never numbered: it is `$self`, as the whole result or inside it. A case is
+  `self` itself is never numbered: it is `$self` wherever it is met (in a method's arguments or
+  result), so a port that copies it differs. `nodes` lists fields in the class's order. A case is
   decoded whole, so a `$ref` names one object of the case: `App(n, n)` reads back with its two
   fields one object, `App(n, Lit(1))` with two. The call key is the encoding of `self`, `args` and
-  `kwargs`, sharing included. A `$ref` to an instance still being walked (a cycle), a number out of
+  `kwargs` in one numbering, sharing included (a fresh case gets the same key as the recorded one).
+  Sharing between values is kept only through a case's line: a case built from separate snapshots
+  (`Case.returned`) holds copies. A `$ref` to an instance still being walked (a cycle), a number out of
   walk order, and an instance inside a set or a dict key are refused.
 
 **What the hashes do and do not stop.** Plain, unkeyed SHA-256 catches accidental edits and an
