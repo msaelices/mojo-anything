@@ -1,0 +1,52 @@
+{
+  "schema": "mojo-anything/recording@3",
+  "unit": {
+    "language": "python",
+    "module": "heap",
+    "target": "heap.py",
+    "functions": [],
+    "skipped": {},
+    "generator": {
+      "cases_per_function": 200,
+      "seed": 0
+    },
+    "timeout": 5.0,
+    "classes": {
+      "AbstractHeap": {
+        "qualname": "heap.AbstractHeap",
+        "fields": [],
+        "base": null
+      },
+      "BinaryHeap": {
+        "qualname": "heap.BinaryHeap",
+        "fields": [
+          "current_size",
+          "heap"
+        ],
+        "base": "AbstractHeap"
+      }
+    }
+  },
+  "fingerprint": {
+    "files": {
+      "heap.py": "a4d35d93569797d3cdda9fdc478717f3cba9c56aad84a88be9d26edef97f6e88"
+    },
+    "python": "3.13.18",
+    "implementation": "CPython",
+    "platform": "linux-x86_64",
+    "tz": "CET/CEST",
+    "locale": "LC_CTYPE=en_US.UTF-8;LC_NUMERIC=C;LC_TIME=C;LC_COLLATE=C;LC_MONETARY=C;LC_MESSAGES=C;LC_PAPER=C;LC_NAME=C;LC_ADDRESS=C;LC_TELEPHONE=C;LC_MEASUREMENT=C;LC_IDENTIFICATION=C"
+  },
+  "settings": {
+    "compare_messages": true,
+    "float_tolerance": null
+  },
+  "cases": {
+    "count": 1305,
+    "sha256": "a7477c54e5f71f59e2b317c0c269153446f9ca4a3254348167f90880b165a04c"
+  },
+  "appended": {
+    "count": 0,
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}

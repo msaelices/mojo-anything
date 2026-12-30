@@ -1,0 +1,5 @@
+{"fn": "BinaryHeap.insert", "condition": "int-beyond-i64", "reason": "heap values and positions are 64-bit ints in the port; the original takes any int"}
+{"fn": "BinaryHeap.perc_up", "condition": "int-beyond-i64", "reason": "heap values and positions are 64-bit ints in the port; the original takes any int"}
+{"fn": "BinaryHeap.perc_down", "condition": "int-beyond-i64", "reason": "heap values and positions are 64-bit ints in the port; the original takes any int"}
+{"fn": "BinaryHeap.min_child", "condition": "int-beyond-i64", "reason": "heap values and positions are 64-bit ints in the port; the original takes any int"}
+{"fn": "BinaryHeap.remove_min", "condition": "int-beyond-i64", "reason": "heap values and positions are 64-bit ints in the port; the original takes any int"}

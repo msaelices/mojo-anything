@@ -30,6 +30,10 @@ tolerance.
 
 The more work a call does, the bigger the gain. Very short calls gain little (6-letter words,
 5x; 16 characters of text, 3.7x), because the time goes to getting into and out of Mojo.
+Below the cost of that crossing, the port loses: a [binary heap](demo/binary_heap/README.md),
+a class hierarchy with an abstract root, matches its original but runs an `insert` in 1.4 µs
+against Python's 0.2 µs, so it is worth calling from Mojo, not one operation at a time from
+Python.
 
 And one C port, called from C, against the original built with `cc -O2`:
 
