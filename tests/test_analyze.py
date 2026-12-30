@@ -1331,9 +1331,62 @@ def test_a_tree_of_immutable_instances_is_judged_a_graph():
     report = analyze.analyze_unit(str(FIXTURES / "graph_expr.py"), None, matrix=MATRIX)
     blocks = [f for f in report["findings"] if f["kind"] == "blocks"]
     graph = {n for f in blocks if f["what"] == "fields holding instances" for n in f["functions"]}
-    assert graph == {"Expr", "Lit", "Add", "Pair"}, blocks
-    assert {f["what"] for f in blocks} <= {"fields holding instances", "record"}, blocks
+    # The functions taking them (pick, double) wait for the bindings too (step 5c's stubs give
+    # them the arena), as does a function reading a hierarchy's instances.
+    assert graph == {"Expr", "Lit", "Add", "Pair", "pick", "double"}, blocks
+    assert {f["what"] for f in blocks} == {"fields holding instances"}, blocks
     assert all(graphs.NOT_BUILT == f["why"] for f in blocks if f["what"] == "fields holding instances")
+
+
+def _graph_unit(tmp_path, extra: str):
+    unit = tmp_path / "graph_unit.py"
+    unit.write_text((FIXTURES / "graph_expr.py").read_text() + extra)
+    return unit
+
+
+def test_a_class_taking_graph_instances_waits_for_the_bindings(tmp_path):
+    """A class that is not a graph class, but whose method takes or returns their instances, takes
+    the arena: it waits for the bindings like a function holding them (review of #165)."""
+    unit = _graph_unit(tmp_path, "\n\nclass Evaluator:\n    def run(self, e: Expr) -> int:\n        return e.eval()\n")
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX)
+    blocks = [f for f in report["findings"] if f["kind"] == "blocks" and "Evaluator" in f["functions"]]
+    assert [(f["what"], f["why"]) for f in blocks] == [("fields holding instances", graphs.NOT_BUILT)], report["findings"]
+
+
+def test_a_function_holding_a_class_not_named_says_to_name_its_root(tmp_path):
+    """`--fn pick` without the classes: the reason names the hierarchy's root (pick takes Expr),
+    says how to name it, and is the arena's, not record's (review of #165)."""
+    report = analyze.analyze_unit(str(FIXTURES / "graph_expr.py"), ["pick"], matrix=MATRIX)
+    blocks = [f for f in report["findings"] if f["kind"] == "blocks" and "pick" in f["functions"]]
+    assert [f["what"] for f in blocks] == ["fields holding instances"], blocks
+    assert "holds an instance of Expr, whose classes are not bridged: name Expr too (with --fn)" in blocks[0]["why"], blocks
+    assert "record cannot observe" not in blocks[0]["why"]
+
+
+def test_a_function_may_name_a_parameter_me(tmp_path):
+    """Only a graph class's method takes `me`: a function's parameter may be so named (review of #165)."""
+    unit = _graph_unit(tmp_path, "\n\ndef twice(me: Expr) -> Expr:\n    return Add(me, me)\n")
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX)
+    blocks = [f for f in report["findings"] if f["kind"] == "blocks" and "twice" in f["functions"]]
+    assert [(f["what"], f["why"]) for f in blocks] == [("fields holding instances", graphs.NOT_BUILT)], blocks
+
+
+@pytest.mark.parametrize("body, builds", [
+    ("def f(n: int) -> tuple[Lit, ...]:\n    return tuple(map(Lit, range(n)))\n", True),
+    ("MkLit = Lit\n\n\ndef f(n: int) -> Expr:\n    return MkLit(n)\n", True),
+    ("def f(e: Lit) -> Expr:\n    return type(e)(1)\n", True),
+    ("def f(e: Lit) -> Expr:\n    return e.__class__(1)\n", True),
+    ("def g(e: Lit) -> Expr:\n    return type(e)(1)\n\n\ndef f(e: Lit) -> Expr:\n    return g(e)\n", True),
+    ("def f(e: Expr) -> bool:\n    return isinstance(e, Lit)\n", False),
+    ("def f(e: Lit) -> Lit:\n    x: Lit = e\n    return x\n", False),
+])
+def test_builders_count_every_way_to_build_a_node(body, builds):
+    """A class handed on, aliased, or taken from a value builds a node too: its port takes `mut
+    arena` (review of #165); a hint or an isinstance builds nothing."""
+    import ast
+
+    tree = ast.parse((FIXTURES / "graph_expr.py").read_text() + "\n\n" + body)
+    assert ((None, "f") in graphs.builders({"Expr", "Lit", "Add", "Pair"}, tree)) == builds
 
 
 NODE = "class Node:\n    def __init__(self, v: int, nxt: \"Node | None\"):\n        self.v = v\n        self.nxt = nxt\n"

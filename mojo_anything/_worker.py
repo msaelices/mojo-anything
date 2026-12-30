@@ -419,16 +419,23 @@ def handle(state: State, target: str, request) -> object:
     if kind == "describe":
         _, only = request
         module, functions, skipped = state.module, {}, {}
+        mine = {n: o for n, o in vars(module).items() if inspect.isclass(o) and o.__module__ == module.__name__ and o.__name__ == n}
+        # Graph classes (docs/hierarchies.md, part 2): their instances are typed indices into the
+        # arena, one id type per hierarchy, named after its root.
+        graph = cw.graph_names(module)
+        ids = {o: f"{describe.mojo_name(_root(o).__name__ if cw.in_hierarchy(o) else n)}Id" for n, o in mine.items() if n in graph}
+        arena_reasons: set[str] = set()  # left out for the arena's reasons, not record's (docs/hierarchies.md, part 2)
         for name, fn in vars(module).items():
             if not _exported(name, fn, module, only):
                 continue
             try:
-                functions[name] = describe.describe(fn, module)
+                functions[name] = describe.describe(fn, module, ids=ids)
             except generate.Unrecordable as e:
                 skipped[name] = str(e)
+                if isinstance(e, describe.NoIndexType):
+                    arena_reasons.add(name)
         # Classes (docs/classes.md): each method gets the rule a function gets.
         classes, skipped_classes = {}, {}
-        mine = {n: o for n, o in vars(module).items() if inspect.isclass(o) and o.__module__ == module.__name__ and o.__name__ == n}
         named = {n for n in mine if (n in (only or []) if only else not n.startswith("_"))}
         for n in list(named):  # naming one class of a hierarchy names it all (docs/hierarchies.md)
             if cw.in_hierarchy(mine[n]):
@@ -471,23 +478,34 @@ def handle(state: State, target: str, request) -> object:
                         del classes[n]
                         skipped_classes[n] = f"refused with its hierarchy: {why}"
         structs = {obj: describe.mojo_name(roots.get(name, name)) for name, obj in classes.items()}  # a hierarchy's classes: its union
+        structs.update({obj: i for obj, i in ids.items() if obj in structs.keys()})  # a graph class's: its id
         for name, obj in list(classes.items()):
             try:
                 if name in roots:
-                    classes[name] = describe.describe_hierarchy_class(obj, module, structs, flats[name])
+                    classes[name] = describe.describe_hierarchy_class(obj, module, structs, flats[name], ids)
                 else:
-                    classes[name] = describe.describe_class(obj, module, structs)
+                    classes[name] = describe.describe_class(obj, module, structs, ids)
             except Exception as e:  # noqa: BLE001 - a class that cannot be described is left out, with why
                 del classes[name]
                 skipped_classes[name] = str(e) if isinstance(e, generate.Unrecordable) else f"cannot be described: {type(e).__name__}: {e}"
-        for name in list(classes):  # one class left out leaves its hierarchy out
-            gone = next((n for n in skipped_classes if name in roots and roots.get(n) == roots[name]), None)
-            if gone is not None:
-                del classes[name]
-                skipped_classes[name] = f"refused with its hierarchy: {gone} {skipped_classes[gone]}"
+                if isinstance(e, describe.NoIndexType):
+                    arena_reasons.add(name)
+        while True:
+            # One class left out leaves its hierarchy out; then whatever holds that hierarchy's ids
+            # is left out too (_arena_parameters), which may leave out another class: to a fixpoint.
+            for name in list(classes):
+                gone = next((n for n in skipped_classes if name in roots and roots.get(n) == roots[name]), None)
+                if gone is not None:
+                    del classes[name]
+                    skipped_classes[name] = f"refused with its hierarchy: {gone} {skipped_classes[gone]}"
+            left = len(skipped) + len(skipped_classes)
+            _arena_parameters(module, graph, ids, functions, skipped, classes, skipped_classes, arena_reasons)
+            if len(skipped) + len(skipped_classes) == left:
+                break
         for name in sorted(set(only or []) - set(functions) - set(skipped) - set(classes) - set(skipped_classes)):
             skipped[name] = "is not an exported function of the unit"
-        return {"module": module.__name__, "functions": functions, "skipped": skipped, "classes": classes, "skipped_classes": skipped_classes}
+        return {"module": module.__name__, "functions": functions, "skipped": skipped, "classes": classes, "skipped_classes": skipped_classes,
+                **({"arena_reasons": sorted(arena_reasons)} if arena_reasons else {})}
     if kind == "params":
         # For fuzz: each function's parameters and the shape of their values (generate.shape_of).
         _, names = request
@@ -504,6 +522,91 @@ def handle(state: State, target: str, request) -> object:
     if kind == "recheck":
         return recheck(state.module, state.before, request[1])
     raise RuntimeError(f"unknown request {kind!r}")
+
+
+def _arena_parameters(module, graph: set[str], ids: dict, functions: dict, skipped: dict, classes: dict, skipped_classes: dict,
+                      arena_reasons: set[str]) -> None:
+    """For a unit with graph classes (docs/hierarchies.md, part 2): each graph class's id type
+    (`node`); each method of one, and each function or method whose signature holds an id, how it
+    takes the arena (`arena`: "mut" when it builds a node, `graphs.builders`); a graph class's
+    method that returns `self` returns its id instead. A function or class whose signature names
+    an id no bridged class gives, or a parameter the arena's take, is left out, with why (its name
+    in `arena_reasons`: the reason is the arena's, not record's)."""
+    import ast
+    import re
+
+    from mojo_anything import graphs
+
+    if not ids:
+        return
+    try:
+        building = graphs.builders(graph, ast.parse(inspect.getsource(module)))
+    except (OSError, TypeError, SyntaxError):
+        building = None  # every one takes `mut arena`
+    given = {ids[getattr(module, n)] for n in classes if getattr(module, n, None) in ids}
+    names = {ids[o]: (_root(o) if cw.in_hierarchy(o) else o).__name__ for o in ids}  # each id's root
+
+    def held(fn: dict) -> set[str]:
+        return {t for p in [*fn["params"], {"mojo": fn["returns"]}] for t in re.findall(r"\b\w+Id\b", p["mojo"]) if t in names}
+
+    def how(owner: str | None, name: str) -> str:
+        return "mut" if building is None or (owner, name) in building else "read"
+
+    def missing(fns: list[dict], methods: list[dict] = ()) -> str | None:
+        """`methods`: a graph class's, which take `me` too."""
+        gone = sorted({names[t] for fn in fns for t in held(fn)} - {names[t] for t in given})
+        if gone:
+            return (f"holds an instance of {', '.join(gone)}, whose classes are not bridged: name {', '.join(gone)} too "
+                    "(with --fn), or see why it is left out")
+        clash = next((p["name"] for fn in fns for p in fn["params"] if p.get("name") == "arena"), None) \
+            or next((p["name"] for fn in methods for p in fn["params"] if p.get("name") == "me"), None)
+        return f"has a parameter named {clash}, which the port's arena parameters take (docs/hierarchies.md, part 2): rename it" if clash else None
+
+    for name, fn in list(functions.items()):
+        why = missing([fn]) if held(fn) else None
+        if why:
+            del functions[name]
+            skipped[name] = why
+            arena_reasons.add(name)
+        elif held(fn):
+            fn["arena"] = how(None, name)
+    for name, info in list(classes.items()):
+        obj = getattr(module, name)
+        fns = [info["init"], *info["methods"].values(), *info.get("copies", {}).values()]
+        fields = {"params": [{"mojo": t} for _, t in info["fields"]], "returns": ""}
+        methods = [*info["methods"].values(), *info.get("copies", {}).values()] if obj in ids else []
+        why = missing(fns + [fields], methods) if obj in ids or any(held(fn) for fn in fns + [fields]) else None
+        if why:
+            del classes[name]
+            skipped_classes[name] = why
+            arena_reasons.add(name)
+            continue
+        node = ids.get(obj)
+        if node is not None:
+            info["node"] = node
+            for m in info["returns_self"]:  # every case of a union has one signature: the id
+                info["methods"][m]["returns"] = node
+            info["returns_self"] = []
+        chain = [c.__name__ for c in cw.lineage(obj)]
+        init_owner = next((c for c in chain if (c, "__init__") in (building or set())), None)
+        if node is not None or held(info["init"]):
+            info["init"]["arena"] = "mut" if building is None or init_owner else "read"
+        for m, fn in info["methods"].items():
+            if node is not None or held(fn):
+                fn["arena"] = how(info.get("defined_in", {}).get(m, name), m)
+        for fn in info.get("copies", {}).values():
+            if node is not None or held(fn):
+                fn["arena"] = how(fn["owner"], fn["method"])
+    # A method of a hierarchy has one signature in every case of its union: `mut arena` when any
+    # class's builds.
+    building_methods: dict[str, set[str]] = {}
+    for info in classes.values():
+        if "node" in info:
+            building_methods.setdefault(info["node"], set()).update(m for m, fn in info["methods"].items() if fn.get("arena") == "mut")
+    for info in classes.values():
+        for m, fn in info["methods"].items():
+            if m in building_methods.get(info.get("node"), ()):
+                fn["arena"] = "mut"
 
 
 def _root(cls: type) -> type:

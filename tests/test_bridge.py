@@ -1519,6 +1519,172 @@ def test_two_hierarchies_whose_roots_clash_when_renamed_get_the_same_names_from_
     assert "union Foo(Copyable, Movable, Writable):\n    case Foo(Foo__)" in text and "union Foo_(Copyable, Movable, Writable):\n    case Foo_(Foo___)" in text
 
 
+GRAPH_EXPR = FIXTURES / "analyze" / "graph_expr.py"
+
+
+def _graph_new(tmp_path, monkeypatch, source: Path = GRAPH_EXPR):
+    """bridge new on a unit with graph classes (docs/hierarchies.md, part 2). analyze blocks them
+    until the bindings exist (graphs.NOT_BUILT), so its verdict is skipped here; refresh, inside,
+    checks the stubs it just wrote and then stops at the bindings."""
+    from mojo_anything import graphs
+
+    unit = tmp_path / source.name
+    shutil.copy(source, unit)
+    monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
+    with pytest.raises(BridgeFailed, match="no bindings are written yet") as e:
+        bridge.new(str(unit), tmp_path / "port")
+    assert graphs.NOT_BUILT in str(e.value)
+    return tmp_path / "port"
+
+
+def test_graph_classes_hold_typed_ids_and_take_the_arena(tmp_path, monkeypatch):
+    """A field, parameter or result holding instances of a graph class is its hierarchy's id
+    (`ExprId`, `Optional[ExprId]`, `List[ExprId]`); a graph class's method takes a read-only
+    `self`, its own id and the arena (`mut` when it builds a node, as any method of that name in
+    the hierarchy does); a method returning `self` returns its id; a function holding ids takes
+    the arena first."""
+    out = _graph_new(tmp_path, monkeypatch)
+    spec = json.loads((out / "bridge.json").read_text())
+    classes = spec["classes"]
+    assert classes["Add"]["fields"] == [["a", "ExprId"], ["b", "ExprId"]] and classes["Add"]["node"] == "ExprId"
+    assert classes["Pair"]["fields"] == [["items", "List[ExprId]"], ["tag", "Optional[ExprId]"]] and classes["Pair"]["node"] == "PairId"
+    assert classes["Expr"]["returns_self"] == [] and classes["Expr"]["methods"]["whnf"]["returns"] == "ExprId"
+    assert {c: classes[c]["methods"]["whnf"]["arena"] for c in ("Expr", "Lit", "Add")} == {"Expr": "mut", "Lit": "mut", "Add": "mut"}
+    assert classes["Add"]["methods"]["eval"]["arena"] == "read"
+    assert spec["functions"]["pick"]["arena"] == "read" and spec["functions"]["double"]["arena"] == "mut"
+    stubs = (out / "port.mojo").read_text()
+    for line in ["def pick(arena: Arena, e: ExprId, f: ExprId, first: Bool) raises -> ExprId:",
+                 "def double(mut arena: Arena, e: ExprId) raises -> ExprId:",
+                 "    def eval(self, me: ExprId, arena: Arena) raises -> Int:",
+                 "    def whnf(self, me: ExprId, mut arena: Arena) raises -> ExprId:",
+                 "    def __init__(out self, arena: Arena, a: ExprId, b: ExprId) raises:",
+                 "    def __init__(out self, *, from_state: FromState, var a: ExprId, var b: ExprId):\n        self.a = a\n",
+                 "    var _nodes_Expr: List[Expr]\n    var _nodes_Pair: List[Pair]\n",
+                 "    def __getitem__(self, id: ExprId) -> ref[origin_of(self._nodes_Expr[0])] Expr:",
+                 "    def add(mut self, var node: Pair) -> PairId:",
+                 "@fieldwise_init\nstruct ExprId(Equatable, TrivialRegisterPassable, Writable):\n    var i: Int\n"]:
+        assert line in stubs, line
+    # The stubs compile, and the arena holds both hierarchies' nodes.
+    program = out.parent / "program.mojo"
+    program.write_text(stubs + "\n\ndef main() raises:\n    var arena = Arena()\n"
+                       "    var two = arena.add(Expr.Lit(Lit(from_state=FromState(), v=2)))\n"
+                       "    var p = arena.add(Pair(from_state=FromState(), items=[two, two], tag=Optional(two)))\n"
+                       "    print(len(arena[p].items), arena[two])\n")
+    run = subprocess.run(["mojo", "run", str(program)], capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0 and run.stdout.strip() == "2 Expr.Lit(Lit)", run.stdout + run.stderr
+
+
+PICK = "def pick(arena: Arena, e: ExprId, f: ExprId, first: Bool) raises -> ExprId:"
+LEFT = "def left(self, me: ExprId, arena: Arena) raises -> ExprId:"
+
+
+@pytest.mark.parametrize("old, new, why", [
+    ("def whnf(self, me: ExprId, mut arena: Arena) raises -> ExprId:\n        \"\"\"Original: whnf() -> graph_expr.Expr",
+     "def whnf(self, me: ExprId, arena: Arena) raises -> ExprId:\n        \"\"\"Original: whnf() -> graph_expr.Expr",
+     "Add.whnf: its first parameters must be `me: ExprId, mut arena: Arena` (it builds a node)"),
+    (LEFT, LEFT.replace("(self", "(mut self"), "Add.left: must take a read-only `self`"),
+    (LEFT, LEFT.replace("(self", "(ref self"), "Add.left: must take a read-only `self`"),
+    (LEFT, LEFT.replace("self, me", "me"), "Add.left: must take a read-only `self`"),  # a static method
+    (LEFT, LEFT.replace("self, me: ExprId, ", "self, "), "Add.left: its first parameters must be `me: ExprId, arena: Arena`"),
+    (LEFT, LEFT.replace("arena: Arena", "ref arena: Arena"), "Add.left: its first parameters must be `me: ExprId, arena: Arena`"),
+    (LEFT, LEFT.replace("-> ExprId", "-> PairId"), "Add.left: the result is PairId, the original's is ExprId"),
+    ("def __init__(out self, arena: Arena, a: ExprId, b: ExprId)", "def __init__(out self, arena: Arena, a: PairId, b: ExprId)",
+     "Add.__init__: a is PairId, the original's is ExprId"),
+    ("tag: Optional[ExprId]) raises:", "tag: ExprId) raises:", "Pair.__init__: tag is ExprId, the original's is Optional[ExprId]"),
+    ("def double(mut arena: Arena", "def double(arena: Arena", "double: its first parameters must be `mut arena: Arena`"),
+    (PICK, PICK.replace("arena: Arena", "ref arena: Arena"), "pick: its first parameters must be `arena: Arena`"),
+    (PICK, PICK.replace("e: ExprId", "e: PairId"), "pick: e is PairId, the original's is ExprId"),
+    (PICK, PICK.replace("e: ExprId", "e: Int"), "pick: e is Int, the original's is ExprId"),
+    (PICK, PICK.replace("e: ExprId", "mut e: ExprId"), "pick: e must be read-only"),
+    (PICK, PICK.replace("e: ExprId", "ref e: ExprId"), "pick: e must be read-only"),
+    ("def __init__(out self, arena: Arena, a: ExprId, b: ExprId)",
+     "def __init__(out self, arena: Arena, ref a: ExprId, b: ExprId)", "Add.__init__: a must be read-only"),
+    (PICK, PICK.replace("first: Bool", "first: ExprId"), "pick: first is ExprId, the original's is Bool: it holds no instance"),
+    (PICK, PICK.replace("first: Bool", "first: NoneType"), "pick: first is NoneType"),
+    (PICK, PICK.replace("first: Bool", "mut first: Bool"), "pick: first is mut"),
+    (PICK, PICK.replace("-> ExprId", "-> Optional[ExprId]"), "pick: the result is Optional[ExprId], the original's is ExprId"),
+    (PICK, PICK.replace("-> ExprId", "-> Int"), "pick: the result is Int, the original's is ExprId"),
+    ("        return self._nodes_Expr[id.i]", "        return self._nodes_Pair[id.i]", "`struct Arena` must be exactly"),
+    ("@fieldwise_init\nstruct PairId", "struct PairId", "`struct PairId` must be exactly"),
+])
+def test_refresh_checks_the_arena_and_its_parameters(tmp_path, monkeypatch, old, new, why):
+    """The generated arena block is bridge's, statement for statement; the `me` and arena
+    parameters are as the original's code needs them, `self` read-only; every id has the type and
+    shape bridge wrote, and the other parameters get the checks any parameter gets."""
+    out = _graph_new(tmp_path, monkeypatch)
+    port = out / "port.mojo"
+    text = port.read_text()
+    assert old in text, old
+    port.write_text(text.replace(old, new, 1))
+    with pytest.raises(BridgeFailed, match="does not match") as e:
+        bridge.refresh(out)
+    assert why in str(e.value), str(e.value)
+
+
+def test_refresh_takes_the_stubs_formatted_and_a_mut_arena_where_bridge_wrote_a_read(tmp_path, monkeypatch):
+    """`mojo format`'s layout does not count; `mut arena` where bridge wrote `arena` is the port's
+    choice (it may build where the original shows no constructor), kept for the bindings."""
+    out = _graph_new(tmp_path, monkeypatch)
+    port = out / "port.mojo"
+    port.write_text(port.read_text().replace(PICK, PICK.replace("arena: Arena", "mut arena: Arena"), 1)
+                    .replace(LEFT, LEFT.replace("arena: Arena", "mut arena: Arena"), 1))
+    subprocess.run(["mojo", "format", str(port)], capture_output=True, timeout=120)
+    with pytest.raises(BridgeFailed, match="no bindings are written yet"):
+        bridge.refresh(out)
+    spec = json.loads((out / "bridge.json").read_text())
+    port_sigs = bridge.parse_port(port.read_text(), set(spec["functions"]))
+    typed, _ = bridge._check_signatures(spec, port_sigs)
+    assert typed["pick"]["arena"] == "mut" and typed["double"]["arena"] == "mut"
+
+
+def test_a_graph_hierarchys_union_dispatches_each_common_method(tmp_path, monkeypatch):
+    """Each method every class of a graph hierarchy has, on the union, matching on the case."""
+    out = _graph_new(tmp_path, monkeypatch)
+    text = (out / "port.mojo").read_text()
+    union = text[text.index("union Expr("):]
+    assert "    def whnf(self, me: ExprId, mut arena: Arena) raises -> ExprId:\n        match self:\n" \
+           "            case .Expr(p):\n                return p.whnf(me, arena)\n" in union, union
+    assert "def eval(self, me: ExprId, arena: Arena) raises -> Int:" in union and "def left(" not in union  # Lit has no `left`
+
+
+def test_a_field_holding_two_hierarchies_has_no_id_type(tmp_path, monkeypatch):
+    """One index type per field: a field given instances of two hierarchies refuses its class."""
+    unit = tmp_path / "two_kinds.py"
+    unit.write_text(GRAPH_EXPR.read_text() + "\n\nclass Ty:\n    def __init__(self, name: str):\n        self.name = name\n\n\n"
+                    "class Both:\n    def __init__(self, x: Expr | Ty):\n        self.x = x\n")
+    answer = bridge.describe_unit(str(unit), None, 60)
+    why = answer["skipped_classes"]["Both"]
+    assert "Both" not in answer["classes"] and "no one index type" in why, answer["skipped_classes"]
+    assert ", which holds an instance of a class" in why and "Both" in answer["arena_reasons"], why  # the arena's reason, not record's
+
+
+def test_what_holds_a_dropped_hierarchys_ids_is_left_out(tmp_path):
+    """A class left out (here for a method's parameter named `me`) leaves its hierarchy out, and
+    then every function and class holding that hierarchy's ids, with why: port.mojo never names
+    an id it does not define (review of #165)."""
+    unit = tmp_path / "dropped.py"
+    unit.write_text(GRAPH_EXPR.read_text() + "\n\ndef collect(e: Expr, out: list[int]) -> None:\n    out.append(e.eval())\n\n\n"
+                    "class Bad(Expr):\n    def __init__(self, v: int):\n        self.v = v\n\n    def f(self, me: int) -> int:\n        return me\n")
+    answer = bridge.describe_unit(str(unit), None, 60)
+    assert answer["functions"] == {} and answer["classes"] == {}, answer
+    for name in ("pick", "double", "collect"):
+        assert answer["skipped"][name].startswith("holds an instance of Expr, whose classes are not bridged"), answer["skipped"]
+    assert "parameter named me" in answer["skipped_classes"]["Bad"]
+    assert answer["skipped_classes"]["Expr"].startswith("refused with its hierarchy: Bad")
+    assert answer["skipped_classes"]["Pair"].startswith("holds an instance of Expr")
+
+
+def test_a_function_taking_the_arena_keeps_its_mut_list(tmp_path):
+    """A List the original changes in place stays `mut` when the function takes the arena too:
+    only a tuple of instances becomes ids, a `list` of them is refused (review of #165)."""
+    unit = tmp_path / "grow.py"
+    unit.write_text(GRAPH_EXPR.read_text() + "\n\ndef grow(xs: list[int], e: Expr) -> Expr:\n    xs.append(1)\n    return e\n\n\n"
+                    "def grow2(xs: list[Expr], e: Expr) -> Expr:\n    xs.append(e)\n    return e\n")
+    answer = bridge.describe_unit(str(unit), None, 60)
+    assert bridge.stub("grow", answer["functions"]["grow"]).startswith("def grow(arena: Arena, mut xs: List[Int], e: ExprId)")
+    assert "no one index type" in answer["skipped"]["grow2"]
+
+
 ABSTRACT = FIXTURES / "analyze" / "abstract_shapes.py"
 
 

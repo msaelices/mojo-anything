@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import inspect
 import textwrap
+import types
 import typing
 
 from mojo_anything import _classes_worker as cw
@@ -63,13 +64,65 @@ def mojo_name(name: str) -> str:
     return name + "_" if name in MOJO_RESERVED else name
 
 
-def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool = False) -> dict:
+class NoIndexType(generate.Unrecordable):
+    """A value holding instances of graph classes in a way no one index type takes
+    (docs/hierarchies.md, part 2): the arena's reason, not record's."""
+
+
+def _mentions(hint, ids: dict[type, str]) -> bool:
+    if hint in ids:
+        return True
+    return any(_mentions(a, ids) for a in typing.get_args(hint) if a is not Ellipsis)
+
+
+def graph_type(hint, ids: dict[type, str]) -> str | None:
+    """The Mojo type of a value hinted with a graph class (docs/hierarchies.md, part 2), whose
+    instances the port holds as typed indices into the arena: `X` is `XId` (any class of X's
+    hierarchy), `X | None` is `Optional[XId]`, `tuple[X, ...]` is `List[XId]` and `tuple[X | None,
+    ...]` is `List[Optional[XId]]`. None for a hint that names no graph class; `Unrecordable` for
+    one that does in any other way (two hierarchies, or a graph class with another type): no one
+    index type takes it."""
+    if not ids or hint is None or hint is inspect.Parameter.empty or not _mentions(hint, ids):
+        return None
+    unions = (typing.Union, types.UnionType)
+
+    def one(h) -> str | None:
+        if h in ids:
+            return ids[h]
+        if typing.get_origin(h) in unions:
+            found = {ids.get(a) for a in typing.get_args(h)}
+            return found.pop() if len(found) == 1 and None not in found else None
+        return None
+
+    def item(h) -> str | None:
+        found = one(h)
+        if found is None and typing.get_origin(h) in unions and type(None) in typing.get_args(h):
+            rest = tuple(a for a in typing.get_args(h) if a is not type(None))
+            inner = one(typing.Union[rest] if len(rest) > 1 else rest[0])
+            found = f"Optional[{inner}]" if inner else None
+        return found
+
+    found = item(hint)
+    args = typing.get_args(hint)
+    if found is None and typing.get_origin(hint) is tuple and len(args) == 2 and args[1] is Ellipsis:
+        inner = item(args[0])
+        found = f"List[{inner}]" if inner else None
+    if found is None:
+        name = getattr(hint, "__name__", None) if not typing.get_args(hint) else None
+        raise NoIndexType(
+            f"{name or repr(hint).replace('typing.', '')}, which holds an instance of a class whose fields hold instances in a way no one index "
+            "type takes: a class of one hierarchy, `X | None`, `tuple[X, ...]` or `tuple[X | None, ...]` (docs/hierarchies.md, part 2)")
+    return found
+
+
+def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool = False, ids: dict[type, str] | None = None) -> dict:
     """The function's signature and the Mojo types its stub starts with. Raises
     `generate.Unrecordable` with the reason when it cannot be bridged. `classes`: the unit's
     ported classes and their struct names, for parameters and results that are instances.
     `method`: a method's or constructor's, whose bindings write nothing back, so a bytearray
-    parameter stays PythonObject (a function's is a `mut List[UInt8]`)."""
-    classes = classes or {}
+    parameter stays PythonObject (a function's is a `mut List[UInt8]`). `ids`: the graph classes and
+    their id types (`graph_type`): a parameter or result holding their instances takes those."""
+    classes, ids = classes or {}, ids or {}
     generate.check_recordable(fn, module)
     sig = inspect.signature(fn)
     if len(sig.parameters) > MAX_PARAMS:
@@ -79,7 +132,16 @@ def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool
     except Exception:  # noqa: BLE001 - unresolvable hints: treated as missing
         hints = {}
     params, bytearrays = [], set()
-    instances = {name: classes[h] for name, h in hints.items() if h in classes}
+    instances = {name: classes[h] for name, h in hints.items() if h in classes and name != "return"}
+    for name, h in hints.items():
+        if name == "return":
+            continue
+        try:
+            found = graph_type(h, ids)
+        except generate.Unrecordable as e:
+            raise NoIndexType(f"has a parameter {name}: {e}") from None
+        if found is not None:
+            instances[name] = found
     for p, shaped in zip(sig.parameters.values(), generate.params_of(fn, frozenset(instances))):
         # A default is never a bytearray (one would be shared by every call): that parameter
         # takes something else too, so it stays PythonObject.
@@ -115,7 +177,13 @@ def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool
         params.append(entry)
     returns = hints.get("return", inspect.Parameter.empty)
     try:
-        if returns in classes:
+        graph_result = graph_type(returns, ids)
+    except generate.Unrecordable as e:
+        raise NoIndexType(f"returns {e}") from None
+    try:
+        if graph_result is not None:
+            returns_mojo = graph_result
+        elif returns in classes:
             returns_mojo = classes[returns]
         else:
             returns_mojo = mojo_types.from_shape(generate.shape_of(returns), is_return=True) if returns is not inspect.Parameter.empty else "PythonObject"
@@ -142,13 +210,13 @@ SPECIAL_RESULTS = {"__eq__": "Bool", "__ne__": "Bool", "__lt__": "Bool", "__le__
                    "__repr__": "String", "__str__": "String"}
 
 
-def describe_class(cls, module, classes: dict[type, str]) -> dict:
+def describe_class(cls, module, classes: dict[type, str], ids: dict[type, str] | None = None) -> dict:
     """A class to port as a struct (docs/classes.md): its constructor's and methods' signatures
     (without `self`), the methods that return the instance itself, and its fields with the Mojo
     types `__init__`'s hints give them (PythonObject where none does: the port must choose)."""
     unbound = cw.blank(cls)
     init = vars(cls).get("__init__")
-    out = {"init": describe(unbound.__init__, module, classes, method=True) if init is not None else
+    out = {"init": describe(unbound.__init__, module, classes, method=True, ids=ids) if init is not None else
            {"params": [], "returns": "NoneType", "mutates": [], "doc": "", "signature": f"{cls.__name__}()"},
            "methods": {}, "fields": {}, "returns_self": [], "doc": (cls.__doc__ or "").strip().splitlines()[:1], "constants": {}}
     out["doc"] = out["doc"][0] if out["doc"] else ""
@@ -161,7 +229,7 @@ def describe_class(cls, module, classes: dict[type, str]) -> dict:
                 out["constants"][name] = literal
     for name, member in vars(cls).items():
         if inspect.isfunction(member) and name != "__init__" and (not name.startswith("_") or (name.startswith("__") and name.endswith("__"))):
-            out["methods"][name] = describe(getattr(unbound, name), module, classes, method=True)
+            out["methods"][name] = describe(getattr(unbound, name), module, classes, method=True, ids=ids)
             params = out["methods"][name]["params"]
             if name in BINARY_SPECIAL and params and params[0]["name"] == "other" and params[0]["mojo"] == "PythonObject":
                 params[0]["mojo"] = classes[cls]  # recorded with instances; the shim hands back NotImplemented for others
@@ -185,12 +253,12 @@ def describe_class(cls, module, classes: dict[type, str]) -> dict:
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 for t in targets:
                     if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == selfname and t.attr not in out["fields"]:
-                        out["fields"][_mangle(t.attr, cls.__name__)] = _field_type(stmt, hints)
+                        out["fields"][_mangle(t.attr, cls.__name__)] = _field_type(stmt, hints, ids, t.attr)
     out["fields"] = [[name, t] for name, t in out["fields"].items()]  # a list: bridge.json sorts keys, and the order matters
     return out
 
 
-def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.ClassDef) -> dict:
+def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.ClassDef, ids: dict[type, str] | None = None) -> dict:
     """A class of a hierarchy (docs/hierarchies.md), as `describe_class` describes a class on its
     own, with what it inherits: every method it has (`defined_in` names the class each comes
     from), the copies `super()` calls need (`copies`, each with the class that defines it), its
@@ -198,7 +266,7 @@ def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.Cl
     unbound = cw.blank(cls)
     chain = list(reversed(cw.lineage(cls)))  # the root first (no `abc.ABC`)
     init_owner = next((c for c in reversed(chain) if "__init__" in vars(c)), None)
-    out = {"init": describe(unbound.__init__, module, classes, method=True) if init_owner is not None else
+    out = {"init": describe(unbound.__init__, module, classes, method=True, ids=ids) if init_owner is not None else
            {"params": [], "returns": "NoneType", "mutates": [], "doc": "", "signature": f"{cls.__name__}()"},
            "methods": {}, "fields": {}, "returns_self": [], "doc": (cls.__doc__ or "").strip().splitlines()[:1] if "__doc__" in vars(cls) else [],
            "constants": {}, "defined_in": {}, "copies": {}}
@@ -225,11 +293,11 @@ def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.Cl
             out["abstract"] = str(e)
     for name, owner_name in out["defined_in"].items():
         member = vars(next(c for c in chain if c.__name__ == owner_name))[name]
-        out["methods"][name] = _method_info(out, name, member, getattr(unbound, name), cls, module, classes)
+        out["methods"][name] = _method_info(out, name, member, getattr(unbound, name), cls, module, classes, ids)
     for copy_name, (owner_name, name) in sorted(flat.copies.items()):
         owner = next(c for c in chain if c.__name__ == owner_name)
         member = vars(owner)[name]
-        info = describe(member.__get__(unbound, cls), module, classes, method=True)
+        info = describe(member.__get__(unbound, cls), module, classes, method=True, ids=ids)
         info["owner"], info["method"] = owner_name, name
         out["copies"][copy_name] = info
     init = next((stmt for stmt in flat.body if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init__"), None)
@@ -257,7 +325,7 @@ def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.Cl
                     if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and getattr(stmt, "value", None) is not None:
                         for t in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
                             if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == own_self:
-                                found = _field_type(stmt, own_hints)
+                                found = _field_type(stmt, own_hints, ids, t.attr)
                                 if found != "PythonObject":
                                     inherited.setdefault(t.attr, found)
         for stmt in init.body:
@@ -265,7 +333,7 @@ def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.Cl
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 for t in targets:
                     if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == selfname and t.attr not in out["fields"]:
-                        found = _field_type(stmt, hints)
+                        found = _field_type(stmt, hints, ids, t.attr)
                         if found == "PythonObject" and t.attr in inherited and _literal_fits(stmt.value, inherited[t.attr]):
                             found = inherited[t.attr]
                         out["fields"][t.attr] = found
@@ -273,11 +341,11 @@ def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.Cl
     return out
 
 
-def _method_info(out: dict, name: str, member, bound, cls, module, classes: dict[type, str]) -> dict:
+def _method_info(out: dict, name: str, member, bound, cls, module, classes: dict[type, str], ids: dict[type, str] | None = None) -> dict:
     """A method's description, as `describe_class` gives it (an untyped `other` of a binary special
     method takes an instance; a special method's result the type Python requires; `Self` for one
     that returns the instance itself)."""
-    info = describe(bound, module, classes, method=True)
+    info = describe(bound, module, classes, method=True, ids=ids)
     params = info["params"]
     if name in BINARY_SPECIAL and params and params[0]["name"] == "other" and params[0]["mojo"] == "PythonObject":
         params[0]["mojo"] = classes[cls]
@@ -300,8 +368,22 @@ def _literal_fits(value: ast.expr, mojo: str) -> bool:
     return isinstance(value, ast.Constant) and own.get(type(value.value)) == mojo
 
 
-def _field_type(stmt, hints: dict) -> str:
-    """The Mojo type of a field: from its annotation, or the hint of the parameter it is set from."""
+def _field_type(stmt, hints: dict, ids: dict[type, str] | None = None, field: str = "") -> str:
+    """The Mojo type of a field: from its annotation, or the hint of the parameter it is set from;
+    a graph class's id type (`graph_type`) for a field holding its instances, given one or built
+    there (`self.x = Lit(1)`)."""
+    ids = ids or {}
+    if isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name):
+        built = next((i for c, i in ids.items() if c.__name__ == stmt.value.func.id), None)
+        if built is not None:
+            return built
+    if isinstance(stmt.value, ast.Name) and stmt.value.id in hints:
+        try:
+            found = graph_type(hints[stmt.value.id], ids)
+        except generate.Unrecordable as e:
+            raise NoIndexType(f"its field {field}: {e}") from None
+        if found is not None:
+            return found
     hint = None
     if isinstance(stmt, ast.AnnAssign):
         try:
