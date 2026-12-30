@@ -278,7 +278,8 @@ def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("__") \
                         and item.name.endswith("__") and item.name != "__init__":
                     refuse({n}, item.lineno, f"special method {item.name}",
-                           f"{c}.{item.name}: a class whose fields hold instances takes no special method but __init__ in its port "
+                           f"{c}.{item.name}{'' if c == n else f' (inherited by {n})'}: a class whose fields hold instances "
+                           "takes no special method but __init__ in its port "
                            "(its methods take the node's id and the arena, which Mojo's operators cannot)")
 
     # Immutability: no field assigned or deleted outside an __init__ of a graph class, on any
