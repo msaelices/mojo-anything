@@ -214,19 +214,26 @@ instance as a set member or a dict key stays refused, as there.
 ### The Mojo shape
 
 Instances live in **one arena per extension module**, and a field holding an instance holds its
-index (`Int`), so `App` is `struct App: var f: Int; var a: Int`. Mojo has no global variables
-(the matrix's `global-variables`), so the arena is a value of a generated `Arena` type that the
+index, typed by its hierarchy (a class on its own is a hierarchy of one): `ExprId` (a struct of
+one `Int`), `Optional[ExprId]` for a field that may be None, `List[ExprId]` for a tuple. So `App`
+is `struct App: var f: ExprId; var a: ExprId`, and a field of one hierarchy cannot be given an
+index of another. Mojo has no global variables (the matrix's `global-variables`), so the arena is a value of a generated `Arena` type that the
 bindings create once, inside a Python object the shim module holds, and pass to the port: every
 method and function of a graph class takes it as its first parameter (`arena: Arena` to read
 nodes, `mut arena: Arena` to build them), and bridge generates those signatures. Each wrapper
 holds its index; the arena outlives every wrapper, since the module holds it.
 
-The generated `Arena` gives the port only `arena[i]` (a read) and `arena.add(node) -> Int` (an
-append that returns the new index): nothing changes a node once added. Mojo has no private fields
+The generated `Arena` holds a `List` per hierarchy and gives the port only `arena[id]` (a read)
+and `arena.add(node) -> ExprId` (an append that returns the new index), each overloaded on the
+index and node types: nothing changes a node once added. Mojo has no private fields
 (a struct's storage field can be assigned from anywhere), so gate refuses, in the port's files,
 any mention of the storage field outside the generated `Arena`, and any pointer, `rebind`,
-`bitcast` or origin cast taken from an `Arena` value; each has a selftest row. Whether `arena[i]`
-returns a reference or a copy is settled by step 2's probe.
+`bitcast` or origin cast taken from an `Arena` value; each has a selftest row. `arena[id]`
+returns a copy of the node (the matrix's `arena-typed-ids`): Mojo 1.3 refused every form tried of
+a method's result that is a reference into a `List` field, and a copy refuses assignment through
+it. A node holds indices, so the
+copy is small, but a node with a tuple field copies its `List`; a reference is the better shape
+once Mojo takes one.
 
 Indices and no pointers are what the fastest kernels use. A node is never copied into another
 arena, so each node has one index for its whole life, and sharing is exactly what the code built:
@@ -365,6 +372,10 @@ Each step is its own pull request, gated by the checks above.
      ([classes.md](classes.md));
    - `unit.classes` gives each class its `nodes` (fields holding instances, in field order) and
      its `base`.
+   5c. bridge. First the arena's shape, compiler-checked (the matrix's `arena-typed-ids`): typed
+   indices, a `List` per hierarchy, `arena[id]` a copy. Then the stubs (`port.mojo`'s `Arena`,
+   the id structs, the fields and the `arena` parameters, refresh's checks), then the bindings
+   (the module's arena, the wrapper table, `_state` with indices numbered by the walk).
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2
