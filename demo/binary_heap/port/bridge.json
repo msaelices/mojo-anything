@@ -1,0 +1,123 @@
+{
+  "classes": {
+    "AbstractHeap": {
+      "abstract": "Can't instantiate abstract class AbstractHeap without an implementation for abstract methods 'insert', 'min_child', 'perc_down', 'perc_up', 'remove_min'",
+      "base": null,
+      "constants": {},
+      "copies": {},
+      "defined_in": {},
+      "doc": "Abstract base class for binary heap implementations.",
+      "fields": [],
+      "init": {
+        "doc": "Initialize the abstract heap.",
+        "mutates": [],
+        "params": [],
+        "returns": "NoneType",
+        "signature": "__init__() -> 'None'"
+      },
+      "methods": {},
+      "returns_self": []
+    },
+    "BinaryHeap": {
+      "base": "AbstractHeap",
+      "constants": {},
+      "copies": {},
+      "defined_in": {
+        "insert": "BinaryHeap",
+        "min_child": "BinaryHeap",
+        "perc_down": "BinaryHeap",
+        "perc_up": "BinaryHeap",
+        "remove_min": "BinaryHeap"
+      },
+      "doc": "Min binary heap using array representation.",
+      "fields": [
+        [
+          "current_size",
+          "Int"
+        ],
+        [
+          "heap",
+          "List[Int]"
+        ]
+      ],
+      "init": {
+        "doc": "Initialize the binary heap with a sentinel at index 0.",
+        "mutates": [],
+        "params": [],
+        "returns": "NoneType",
+        "signature": "__init__() -> 'None'"
+      },
+      "methods": {
+        "insert": {
+          "doc": "Insert a value into the heap.",
+          "mutates": [],
+          "params": [
+            {
+              "default": null,
+              "kind": "positional",
+              "mojo": "Int",
+              "name": "val"
+            }
+          ],
+          "returns": "NoneType",
+          "signature": "insert(val: 'int') -> 'None'"
+        },
+        "min_child": {
+          "doc": "Return the index of the smaller child of a parent node.",
+          "mutates": [],
+          "params": [
+            {
+              "default": null,
+              "kind": "positional",
+              "mojo": "Int",
+              "name": "index"
+            }
+          ],
+          "returns": "Int",
+          "signature": "min_child(index: 'int') -> 'int'"
+        },
+        "perc_down": {
+          "doc": "Percolate element down to maintain the min-heap invariant.",
+          "mutates": [],
+          "params": [
+            {
+              "default": null,
+              "kind": "positional",
+              "mojo": "Int",
+              "name": "index"
+            }
+          ],
+          "returns": "NoneType",
+          "signature": "perc_down(index: 'int') -> 'None'"
+        },
+        "perc_up": {
+          "doc": "Percolate element up to maintain the min-heap invariant.",
+          "mutates": [],
+          "params": [
+            {
+              "default": null,
+              "kind": "positional",
+              "mojo": "Int",
+              "name": "index"
+            }
+          ],
+          "returns": "NoneType",
+          "signature": "perc_up(index: 'int') -> 'None'"
+        },
+        "remove_min": {
+          "doc": "Remove and return the minimum element from the heap.",
+          "mutates": [],
+          "params": [],
+          "returns": "Int",
+          "signature": "remove_min() -> 'int'"
+        }
+      },
+      "returns_self": []
+    }
+  },
+  "functions": {},
+  "module": "heap",
+  "schema": "mojo-anything/bridge@1",
+  "skipped": {},
+  "unit": "heap.py"
+}
