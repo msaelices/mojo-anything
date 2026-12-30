@@ -215,31 +215,36 @@ instance as a set member or a dict key stays refused, as there.
 
 Instances live in **one arena per extension module**, and a field holding an instance holds its
 index, typed by its hierarchy (a class on its own is a hierarchy of one): `ExprId` (a struct of
-one `Int`), `Optional[ExprId]` for a field that may be None, `List[ExprId]` for a tuple. So `App`
-is `struct App: var f: ExprId; var a: ExprId`, and a field of one hierarchy cannot be given an
-index of another. Mojo has no global variables (the matrix's `global-variables`), so the arena is a value of a generated `Arena` type that the
-bindings create once, inside a Python object the shim module holds, and pass to the port: every
-method and function of a graph class takes it as its first parameter (`arena: Arena` to read
-nodes, `mut arena: Arena` to build them), and bridge generates those signatures. Each wrapper
-holds its index; the arena outlives every wrapper, since the module holds it.
+one `Int`), `Optional[ExprId]` for a field that may be None, `List[ExprId]` for a tuple
+(`List[Optional[ExprId]]` when an item may be None). So `App` is `struct App: var f: ExprId; var
+a: ExprId`, and a field of one hierarchy cannot be given another's index by mistake (an id built
+by hand, `ExprId(k)`, still compiles: gate's rule below). A field holding instances of two
+hierarchies has no one index type: bridge refuses it, with the reason. Mojo has no global
+variables (the matrix's `global-variables`), so the arena is a value of a generated `Arena` type
+that the bindings create once, inside a Python object the shim module holds, and pass to the
+port: every method and function of a graph class takes it as its first parameter (`arena: Arena`
+to read nodes, `mut arena: Arena` to build them), and bridge generates those signatures. Each
+wrapper holds its index; the arena outlives every wrapper, since the module holds it.
 
 The generated `Arena` holds a `List` per hierarchy and gives the port only `arena[id]` (a read)
 and `arena.add(node) -> ExprId` (an append that returns the new index), each overloaded on the
-index and node types: nothing changes a node once added. Mojo has no private fields
-(a struct's storage field can be assigned from anywhere), so gate refuses, in the port's files,
-any mention of the storage field outside the generated `Arena`, and any pointer, `rebind`,
-`bitcast` or origin cast taken from an `Arena` value; each has a selftest row. `arena[id]`
-returns a copy of the node (the matrix's `arena-typed-ids`): Mojo 1.3 refused every form tried of
-a method's result that is a reference into a `List` field, and a copy refuses assignment through
-it. A node holds indices, so the
-copy is small, but a node with a tuple field copies its `List`; a reference is the better shape
-once Mojo takes one.
+index and node types: nothing changes a node once added. `arena[id]` is a read-only reference
+into its `List` (the matrix's `arena-typed-ids`), so a read copies nothing: assignment through
+it is refused, a reference held across an `add` is refused (the `List` may move), and a port
+that wants a node of its own writes `arena[id].copy()`. The getter takes a read-only `self`:
+with `ref self` the same getter is mutable, so bridge generates it and refresh checks it is
+unchanged. Mojo has no private fields (a struct's storage fields can be assigned from anywhere),
+so gate refuses, in the port's files, any mention of the storage fields (one `List` per
+hierarchy) outside the generated `Arena`, any id built by hand or its index read (`ExprId(k)`,
+`id.i`), and any pointer, `rebind`, `bitcast` or origin cast taken from an `Arena` value or from
+a reference `arena[id]` returns (it points into the storage); each has a selftest row.
 
 Indices and no pointers are what the fastest kernels use. A node is never copied into another
 arena, so each node has one index for its whole life, and sharing is exactly what the code built:
 `App(n, App(n, m))` holds `n` once.
 
-The shim keeps **one wrapper per node** (a `WeakValueDictionary` from index to Python object), so
+The shim keeps **one wrapper per node** (a `WeakValueDictionary` from (hierarchy, index) to Python object: each hierarchy counts
+from 0), so
 reading the same field twice gives the same object: `app.f is app.f`, `app.f == app.f` and
 `{app.f: 1}[app.f]` behave as in the original, for classes with identity equality too. Two nodes
 built apart are two objects, as in Python (`App(n, n) == App(n, n)` is `False` without an `__eq__`),
@@ -274,21 +279,22 @@ it too: an unshared DAG can be exponentially larger.
   loosens it. A port whose results the original's identity rules cannot tell apart from a shared
   one (a unit with its own structural `__eq__` and `__hash__`, no identity use) would be a reason
   to add one later, bounded as V5 asks.
-- The port's `_state` reports arena indices, so the bindings number the port's graph by the same
-  walk.
+- The port's `_state` reports arena indices with their hierarchy (a node is a (hierarchy, index)
+  pair), so the bindings number the port's graph by the same walk.
 - **Nodes from earlier calls.** With one arena for the process, a port could return a node an
   earlier call built (hash-consing across calls), and per-case numbering would not show it, while a
   caller would (`mk(x) == mk(x)` is `False` in the original, `True` in the port). The original
   cannot (module-level instance constants and mutable module state are refused), so the bindings
-  note the arena's length before each call, and every node in `ok`, `args_after`, `kwargs_after`
-  and `self_after` must either be met by the walk of `self`, `args` and `kwargs` or have an index at
-  or above that length. Anything else is a difference, reported as the port's.
+  note each hierarchy's length in the arena before each call, and every node in `ok`,
+  `args_after`, `kwargs_after` and `self_after` must either be met by the walk of `self`, `args`
+  and `kwargs` or have an index at or above its hierarchy's length. Anything else is a difference, reported as the port's.
 
 ### Checks this part needs
 
 - Selftest rows: a port that copies a node the original shares, one that shares nodes the
   original keeps apart, and one that returns a node an earlier call built; diff must refuse each.
-  A port that reaches the arena's storage is refused by gate.
+  A port that reaches the arena's storage fields, builds an id by hand or reads its index is
+  refused by gate.
 - Draws (generated cases, fuzz, gate's held-out checks) build DAGs with repeated nodes and equal
   but distinct subtrees, each built through the constructors, so a port that breaks or adds
   sharing only on fresh inputs is caught.
@@ -373,9 +379,11 @@ Each step is its own pull request, gated by the checks above.
    - `unit.classes` gives each class its `nodes` (fields holding instances, in field order) and
      its `base`.
    5c. bridge. First the arena's shape, compiler-checked (the matrix's `arena-typed-ids`): typed
-   indices, a `List` per hierarchy, `arena[id]` a copy. Then the stubs (`port.mojo`'s `Arena`,
-   the id structs, the fields and the `arena` parameters, refresh's checks), then the bindings
-   (the module's arena, the wrapper table, `_state` with indices numbered by the walk).
+   indices, a `List` per hierarchy, `arena[id]` a read-only reference. Then the stubs
+   (`port.mojo`'s `Arena`, the id structs, the fields and the `arena` parameters, a field of two
+   hierarchies refused, refresh's checks), then the bindings (the module's arena, the wrapper
+   table keyed by (hierarchy, index), `_state` with each index's hierarchy, numbered by the walk,
+   and each hierarchy's length noted before a call).
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2
