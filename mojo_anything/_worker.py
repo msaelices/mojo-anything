@@ -349,8 +349,11 @@ def handle(state: State, target: str, request) -> object:
             obj = mine[name]
             try:
                 cw.recordable_class(obj, module)
-                cw.field_kinds(obj, module)  # its fields can be judged: refused here, with the reason, if not
+                kinds = cw.field_kinds(obj, module)  # its fields can be judged: refused here, with the reason, if not
                 planned[name] = cw.plan(obj, count, seed)
+                nodes = [f for f, kind in kinds.items() if kind == "instance"]  # fields holding instances (recording@4)
+                if nodes:
+                    planned[name]["nodes"] = nodes
                 if name in groups:
                     base = cw.unit_base(obj)
                     planned[name]["base"] = base.__name__ if base is not None else None
@@ -370,9 +373,9 @@ def handle(state: State, target: str, request) -> object:
             state.classes.register(getattr(state.module, name))
         return None
     if kind == "rerun_step":
-        _, cls_name, method, state_enc, args, kwargs = request
+        _, cls_name, method, state_enc, args, kwargs, *numbering = request  # whether the encodings are numbered
         try:
-            return {"line": cw.rerun(state.module, state.classes, cls_name, method, state_enc, args, kwargs)}
+            return {"line": cw.rerun(state.module, state.classes, cls_name, method, state_enc, args, kwargs, *numbering)}
         except cw.NotRecordable as e:
             return {"refused": str(e), **({"shares": True} if isinstance(e, cw.Unmatchable) else {})}
     if kind == "run_seq":
@@ -383,7 +386,8 @@ def handle(state: State, target: str, request) -> object:
             return {"refused": str(e), **({"fn": e.fn} if getattr(e, "fn", None) else {}),
                     **({"shares": True} if isinstance(e, cw.Unmatchable) else {})}
         fields = {cls.__name__: names for cls, names in state.classes.fields.items() if names is not None}
-        return {"lines": lines, "fields": fields, "qualnames": {cls.__name__: state.classes.qualname(cls) for cls in state.classes.fields}}
+        return {"lines": lines, "fields": fields, "qualnames": {cls.__name__: state.classes.qualname(cls) for cls in state.classes.fields},
+                "numbered": state.classes.numbered if seq.get("numbered") is None else seq["numbered"]}
     if kind == "bench":
         from mojo_anything import _timing
 

@@ -315,30 +315,40 @@ def _fingerprint_of(original: Original) -> dict:
 def _sequence_problem(seq: dict, classes: set[str]) -> str | None:
     """Why a sequence from --inputs cannot be run: it must reach every state by calls. An instance
     argument is a constructor call (`{"$new": [Class, args, kwargs]}`) of a class being recorded,
-    never a state (`$obj`) or `$self`."""
-    def walk(value):
+    never a state (`$obj`) or `$self`; a fourth element names it, and `{"$new": name}` later in the
+    same call gives that instance again (a graph class's, docs/hierarchies.md). It stands for an
+    argument, or an item of a list or a tuple: not inside another value (a dict, a set)."""
+    def walk(value, placed=True):
         if isinstance(value, dict):
-            if "$obj" in value or "$self" in value:
-                return "an instance is given as a state ($obj, $self): give it as a constructor call, {\"$new\": [Class, args, kwargs]}"
+            if "$obj" in value or "$self" in value or "$ref" in value:
+                return "an instance is given as a state ($obj, $ref, $self): give it as a constructor call, {\"$new\": [Class, args, kwargs]}"
             if "$new" in value:
                 new = value["$new"]
-                if not (type(new) is list and len(new) == 3 and type(new[0]) is str and type(new[1]) is list and type(new[2]) is dict):
-                    return '$new is [Class, args, kwargs]'
+                if not placed:
+                    return "an instance ($new) is given inside a dict, a set or another value: give it as an argument, or in a list or a tuple"
+                if type(new) is str:
+                    return None  # an instance named earlier in the call: the run refuses a name it does not know
+                if not (type(new) is list and len(new) in (3, 4) and type(new[0]) is str and type(new[1]) is list and type(new[2]) is dict
+                        and (len(new) == 3 or type(new[3]) is str)):
+                    return '$new is [Class, args, kwargs], with a name as a fourth element to give it again as {"$new": name}'
                 if new[0] not in classes:
                     return f"$new names {new[0]!r}, which is not a class being recorded"
                 return walk(new[1]) or walk(new[2])
-            return next((p for p in map(walk, value.values()) if p), None)
+            inside = placed and all(k == "$tuple" or not k.startswith("$") for k in value)  # kwargs, or a tuple's items
+            return next((p for p in (walk(v, inside) for v in value.values()) if p), None)
         if isinstance(value, list):
-            return next((p for p in map(walk, value) if p), None)
+            return next((p for p in (walk(v, placed) for v in value) if p), None)
         return None
     return walk([seq["init"], [step[1:] for step in seq["steps"]]])
 
 
-def call_original(original: Original, fn: str, args: list, kwargs: dict, self_: dict | None, registered: set) -> tuple[str, Any]:
+def call_original(original: Original, fn: str, args: list, kwargs: dict, self_: dict | None, registered: set,
+                  numbered: bool | None = None) -> tuple[str, Any]:
     """One recorded call again on the original: a function, a constructor, or a method on an
     instance rebuilt from its recorded state (docs/classes.md). (status, line); a line record
     could not hold is `{"dropped": ...}`, as for functions. `registered`: the classes this
-    process knows already, updated."""
+    process knows already, updated. `numbered`: whether the encodings are numbered, and the line
+    is to be (recording@4); not when None."""
     if "." not in fn:
         return original.request(("call", fn, args, kwargs))
     cls, _, method = fn.partition(".")
@@ -348,10 +358,11 @@ def call_original(original: Original, fn: str, args: list, kwargs: dict, self_: 
         original.request(("register_classes", sorted(wanted - registered)))
         registered |= wanted
     if method == "__init__":
-        status, answer = original.request(("run_seq", {"cls": cls, "init": [args, kwargs], "steps": []}))
+        seq = {"cls": cls, "init": [args, kwargs], "steps": []} | ({} if numbered is None else {"numbered": numbered})
+        status, answer = original.request(("run_seq", seq))
         key = "lines"
     else:
-        status, answer = original.request(("rerun_step", cls, method, self_, args, kwargs))
+        status, answer = original.request(("rerun_step", cls, method, self_, args, kwargs, *([] if numbered is None else [numbered])))
         key = "line"
     if status != "ok":
         return status, answer
@@ -372,8 +383,12 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
 
     kept: dict[str, list[Case]] = {}
     unit: dict[str, dict] = {}
+    nodes: dict[str, list[str]] = {}  # each class's fields holding instances
     opened: list[str] = []
     names = list(planned)
+    # Numbered (recording@4) when an instance of a graph class is in any planned call: the whole
+    # file is, so its lines decode alike; otherwise as before, whatever else the source holds.
+    numbered = any(p.get("numbered") for p in planned.values())
     rerunner = Original(target, timeout, load_timeout)
     try:
         for original in (first, second, rerunner):
@@ -393,7 +408,7 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
             for original, indexes in ((first, list(range(len(sequences)))), (second, [i for i in order for _ in (0, 1)])):
                 for i in indexes:
                     calls = 1 + len(sequences[i]["steps"])  # --timeout is per call
-                    status, answer = original.request(("run_seq", sequences[i]), timeout * calls)
+                    status, answer = original.request(("run_seq", {**sequences[i], "numbered": numbered}), timeout * calls)
                     if status != "ok":
                         refused = (f"a sequence of {calls} calls did not finish within {timeout}s per call: raise --timeout"
                                    if status == "timeout" else f"could not be run: {status}: {answer}")
@@ -413,7 +428,7 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
                         seen_fields.setdefault(other, names_)
                     seen_qualnames.update(a["qualnames"])
             if not refused:
-                refused = _rerun_rebuilt(rerunner, name, runs, compare_messages, timeout)
+                refused = _rerun_rebuilt(rerunner, name, runs, compare_messages, timeout, numbered)
             if refused:
                 report.skipped[name] = refused
                 continue
@@ -429,7 +444,7 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
                     for line in runs[i][0]["lines"]:
                         opened += line.get("_opened", []) + ["?" + n for n in line.get("_absent", [])]
                         data = {k: v for k, v in line.items() if not k.startswith("_")} | {"src": sequences[i].get("src", "generated")}
-                        case = Case.from_json(data)
+                        case = Case.from_json(data, numbered=numbered)
                         key, outcome = _call_key(case), _outcome_key(data, compare_messages)
                         if seen.setdefault(key, outcome) != outcome:
                             raise RecordingError(f"{case.fn} gives two outcomes for the same call on the same state: "
@@ -441,9 +456,11 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
             kept[name] = mine
             qualname = next((a["qualnames"][name] for answers in runs.values() for a in answers if name in a["qualnames"]), None)
             unit[name] = {"qualname": qualname or seen_qualnames.get(name) or f"{Path(target).stem}.{name}", "fields": fields}
+            nodes[name] = _nodes(planned[name], fields)
         for name in deferred:  # its instances only as arguments of another class's calls
             if name in seen_fields:
                 kept[name], unit[name] = [], {"qualname": seen_qualnames[name], "fields": seen_fields[name]}
+                nodes[name] = _nodes(planned[name], seen_fields[name])
             else:
                 report.skipped[name] = "no calls on it: give a sequence on it in --inputs, or record with --cases above 0"
     finally:
@@ -477,19 +494,23 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
                     report.skipped[name] = f"refused with its hierarchy: {gone} " + report.skipped.get(gone, "was not recorded")
                     del kept[name], unit[name]
                     changed = True
-    if any(name in bases for name in unit):
+    graphs = numbered or any(nodes.get(name) for name in unit)  # recording@4: every class says its base and its nodes
+    if graphs or any(name in bases for name in unit):
         for name, info in unit.items():
             info["base"] = bases.get(name)
+    if graphs:
+        for name, info in unit.items():
+            info["nodes"] = nodes.get(name, [])
     return [c for cases in kept.values() for c in cases], unit, opened
 
 
-def _rerun_rebuilt(rerunner: Original, name: str, runs: dict, compare_messages: bool, timeout: float) -> str | None:
+def _rerun_rebuilt(rerunner: Original, name: str, runs: dict, compare_messages: bool, timeout: float, numbered: bool) -> str | None:
     for i in sorted(runs):
         for line in runs[i][0]["lines"]:
             if "self" not in line:
                 continue  # a constructor: nothing to rebuild
             method = line["fn"].partition(".")[2]
-            status, answer = rerunner.request(("rerun_step", name, method, line["self"], line["args"], line["kwargs"]), timeout)
+            status, answer = rerunner.request(("rerun_step", name, method, line["self"], line["args"], line["kwargs"], numbered), timeout)
             if status != "ok":
                 return f"{line['fn']} could not be run again on a rebuilt instance: {status}: {answer}"
             if "refused" in answer:
@@ -499,6 +520,12 @@ def _rerun_rebuilt(rerunner: Original, name: str, runs: dict, compare_messages: 
                 return (f"{line['fn']} does something else on an instance rebuilt from its fields: "
                         "its behavior depends on state the fields do not hold")
     return None
+
+
+def _nodes(planned: dict, fields: list[str]) -> list[str]:
+    """`nodes` of a class in `unit.classes`: its fields holding instances, in field order
+    (recording@4, docs/hierarchies.md)."""
+    return [f for f in fields if f in planned.get("nodes", ())]
 
 
 def _holds_other(case: Case, qualnames: set[str]) -> bool:

@@ -83,7 +83,7 @@ def _rerun(rec: Recording, target: str, load_timeout: float) -> tuple[list[str],
     try:
         for case in rec.cases:
             expected = json.loads(case_line(case))
-            status, line = call_original(original, case.fn, expected["args"], expected["kwargs"], expected.get("self"), registered)
+            status, line = call_original(original, case.fn, expected["args"], expected["kwargs"], expected.get("self"), registered, case.numbered)
             if status == "ok":
                 line = {k: v for k, v in line.items() if not k.startswith("_")}
             compared += 1

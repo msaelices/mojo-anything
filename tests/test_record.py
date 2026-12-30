@@ -987,3 +987,151 @@ def test_an_unhinted_other_is_any_class_of_the_hierarchy(tmp_path):
     lines = [json.loads(line) for line in (out / CASES_FILE).read_text().splitlines()]
     given = {c["args"][0]["$obj"][0] for c in lines if c["fn"] == "Lit.__eq__"}
     assert "unit.Add" in given, given
+
+
+GRAPH_UNIT = """\
+    class Expr:
+        def size(self) -> int:
+            return 1
+
+
+    class Lit(Expr):
+        def __init__(self, v: int):
+            self.v = v
+
+
+    class Add(Expr):
+        def __init__(self, a: Expr, b: Expr):
+            self.a = a
+            self.b = b
+
+        def size(self) -> int:
+            return 1 + self.a.size() + self.b.size()
+
+        def left(self) -> Expr:
+            return self.a
+
+        def pick(self, e: Expr, first: bool) -> Expr:
+            return e if first else self
+
+        def wrap(self, e: Expr) -> Expr:
+            return Add(self, e)
+    """
+
+
+def _lines(rec):
+    return [json.loads(ln) for ln in (rec / CASES_FILE).read_text().splitlines() if ln.strip()]
+
+
+def test_a_graph_class_is_recorded_with_its_sharing(tmp_path):
+    """docs/hierarchies.md, part 2: recording@4, each class's nodes, DAGs drawn through the
+    constructors, a node of self or an argument handed back as a `$ref`, `$self` inside a result,
+    and the recording read back and run again on the original."""
+    unit = _unit(tmp_path, GRAPH_UNIT)
+    record(unit, tmp_path / "rec", functions=["Expr"], count=40)
+    header = json.loads((tmp_path / "rec" / "recording.json").read_text())
+    assert header["schema"] == "mojo-anything/recording@4"
+    classes = header["unit"]["classes"]
+    assert classes["Add"]["nodes"] == ["a", "b"] and classes["Lit"]["nodes"] == [] and classes["Add"]["base"] == "Expr"
+    lines = _lines(tmp_path / "rec")
+    texts = [json.dumps(c) for c in lines]
+    assert any('"$ref"' in json.dumps(c["args"]) for c in lines), "no call was given a node twice"
+    assert any(c["fn"] == "Add.left" and set(c.get("ok") or {}) == {"$ref"} for c in lines)
+    assert any(c["fn"] == "Add.pick" and set(c.get("ok") or {}) == {"$ref"} for c in lines)  # an argument, returned
+    assert any(c["fn"] == "Add.wrap" and '"a": {"$self": true}' in t for c, t in zip(lines, texts))
+    rec = read_recording(tmp_path / "rec")
+    assert {c.fn for c in rec.cases} >= {"Add.__init__", "Add.left", "Add.pick", "Add.wrap", "Lit.__init__"}
+    verify(tmp_path / "rec", unit)
+
+
+def test_given_nodes_are_shared_in_the_inputs(tmp_path):
+    """A `$new` with a name, given again as `{"$new": name}` in the same call, is one instance."""
+    unit = _unit(tmp_path, GRAPH_UNIT)
+    lit = ["Lit", [1], {}, "x"]
+    seq = {"seq": {"cls": "Add", "init": [[{"$new": lit}, {"$new": "x"}], {}], "steps": [["size", [], {}]]}}
+    others = "".join(json.dumps({"seq": {"cls": c, "init": [a, {}], "steps": []}}) + "\n" for c, a in (("Expr", []), ("Lit", [2])))
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text(json.dumps(seq) + "\n" + others)
+    record(unit, tmp_path / "rec", functions=["Expr"], count=0, inputs=inputs)
+    init = next(c for c in _lines(tmp_path / "rec") if c["fn"] == "Add.__init__" and c["src"] == "inputs")
+    assert init["args"] == [{"$obj": ["unit.Lit", {"v": 1}, 0]}, {"$ref": 0}], init
+    assert init["self_after"] == {"a": {"$ref": 0}, "b": {"$ref": 0}}, init
+    seq["seq"]["init"][0][1] = {"$new": "y"}
+    inputs.write_text(json.dumps(seq) + "\n" + others)
+    with pytest.raises(RecordFailed, match="names no instance built earlier"):
+        record(unit, tmp_path / "rec2", functions=["Expr"], count=0, inputs=inputs)
+
+
+def test_a_graph_class_next_to_others_leaves_their_recording_as_it_was(tmp_path):
+    """The recording decides the numbering, not the source: a class recorded next to a graph
+    class it never meets is written unnumbered, and the tools that call the original without
+    saying (fuzz, gate) read and run its lines; a recording@4 is refused by diff until 5d."""
+    from mojo_anything import diff
+    from mojo_anything.record import Original, call_original
+
+    unit = _unit(tmp_path, GRAPH_UNIT + """
+
+    class Pair:
+        def __init__(self, x: int, y: int):
+            self.x = x
+            self.y = y
+
+        def plus(self, other: "Pair") -> "Pair":
+            return Pair(self.x + other.x, self.y + other.y)
+    """)
+    record(unit, tmp_path / "rec", functions=["Pair"], count=20)
+    header = json.loads((tmp_path / "rec" / "recording.json").read_text())
+    assert header["schema"] != "mojo-anything/recording@4" and set(header["unit"]["classes"]) == {"Pair"}
+    verify(tmp_path / "rec", unit)
+    original, registered = Original(unit, 10, 30), set()
+    try:
+        for line in _lines(tmp_path / "rec"):
+            status, answer = call_original(original, line["fn"], line["args"], line["kwargs"], line.get("self"), registered)
+            assert status == "ok" and "refused" not in answer, (line, answer)
+    finally:
+        original.close()
+    record(unit, tmp_path / "all", count=20)
+    assert json.loads((tmp_path / "all" / "recording.json").read_text())["schema"] == "mojo-anything/recording@4"
+    with pytest.raises(diff.DiffFailed, match="recording@4"):
+        diff.preflight(tmp_path / "all", tmp_path / "port", unit, isolation=False, load_timeout=30)
+
+
+@pytest.mark.parametrize("init, why", [
+    ([{"$new": ["Lit", [1], {}, "x"]}, {"$new": ["Lit", [2], {}, "x"]}], "given to two instances"),
+    ([{"$dict": [["k", {"$new": ["Lit", [1], {}]}]]}, {"$new": ["Lit", [2], {}]}], "inside a dict"),
+])
+def test_given_instances_are_refused_when_misplaced(tmp_path, init, why):
+    unit = _unit(tmp_path, GRAPH_UNIT)
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text(json.dumps({"seq": {"cls": "Add", "init": [init, {}], "steps": []}}) + "\n")
+    with pytest.raises(RecordFailed, match=why):
+        record(unit, tmp_path / "rec", functions=["Expr"], count=8, inputs=inputs)
+
+
+@pytest.mark.parametrize("change, why", [
+    ("if isinstance(self.a, Lit): self.a.v = 0", "changes a Lit once built"),  # a node of self, changed in place
+    ("if isinstance(e, Lit): e.v = 0", "changes a Lit once built"),  # an argument
+    ("object.__setattr__(self, 'b', e)", "changes a Add once built"),  # self itself
+])
+def test_a_graph_class_must_keep_its_instances_unchanged(tmp_path, change, why):
+    unit = _unit(tmp_path, GRAPH_UNIT + f"""
+        def touch(self, e: Expr) -> None:
+            {change}
+    """)
+    with pytest.raises(RecordFailed, match=why):
+        record(unit, tmp_path / "rec", functions=["Expr"], count=60)
+
+
+def test_a_graph_that_reaches_itself_is_refused(tmp_path):
+    unit = _unit(tmp_path, """\
+        class Node:
+            def __init__(self, nxt: "Node | None"):
+                self.nxt = nxt
+                if nxt is not None and nxt.nxt is None:
+                    object.__setattr__(nxt, "nxt", self)
+
+            def last(self) -> bool:
+                return self.nxt is None
+        """)
+    with pytest.raises(RecordFailed, match="a cycle"):
+        record(unit, tmp_path / "rec", functions=["Node"], count=40)

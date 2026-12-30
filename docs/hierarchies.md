@@ -337,13 +337,34 @@ Each step is its own pull request, gated by the checks above.
      any other call given or called on one (`enumerate(ns)`, `todo.pop()`, `d.items()`) unless
      it is a built-in or a function of the unit known to return something else.
    `==` stays allowed, as above; for a class without its own `__eq__` it compares identity, so
-   the port's equality for such a class must compare arena indices (bridge, 5c). Until record,
-   bridge, diff, fuzz and gate port them, every graph class is refused with that reason
-   (`graphs.NOT_BUILT`).
+   the port's equality for such a class must compare arena indices (bridge, 5c). Until bridge,
+   diff, fuzz and gate port them, analyze refuses every graph class with that reason
+   (`graphs.NOT_BUILT`); record does not consult analyze, so it records them.
    5b. record. The format first (`cases.py`): `recording@4`, each class's `nodes`, `$obj` with its
    number and `$ref`, a case encoded and decoded whole in walk order, `$self` inside a method's
-   result ([cases-schema.md](cases-schema.md)). Then record's worker: states holding nodes,
-   draws that build DAGs through the constructors, sharing and cycles checked.
+   result ([cases-schema.md](cases-schema.md)). Then record's worker (`_classes_worker.py`):
+   - a recording with an instance of a graph class in any planned call is numbered whole
+     (`recording@4`); the others are written as before, whatever else the source holds, and
+     the tools number a recording's lines as its schema says, never as the source does. Until
+     5d, diff, fuzz, gate and bench refuse a `recording@4` with `graphs.NOT_BUILT`. Within one
+     call, one instance of a graph class is one value, so it is written once and `$ref`ed after,
+     and a value read back is one instance again, so the call on a rebuilt instance (`rerun`,
+     verify) has the same sharing;
+   - a field holding instances holds one of a graph class, `None` or a tuple of them; `self` is
+     `$self` anywhere in a graph class's arguments and result, and a method may return an
+     instance it was given;
+   - every instance a call meets, `self` included, must be as it was once the call returns (a
+     change is the class's, refused), and a field that leads back to its own instance is a cycle,
+     refused;
+   - draws build each instance argument by its constructor, its own instance parameters too
+     (a constructor's included, so a class whose constructor takes an instance it does not keep
+     is now recorded, where it was left out), three calls deep before only instances without one
+     are drawn: an instance built earlier in the call's arguments again (not yet one of `self`'s
+     nodes, 5d), an equal one built apart, `None` for a
+     parameter that may be None, and tuples. `--inputs` names an instance to give it again
+     ([classes.md](classes.md));
+   - `unit.classes` gives each class its `nodes` (fields holding instances, in field order) and
+     its `base`.
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2

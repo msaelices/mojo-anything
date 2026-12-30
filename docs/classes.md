@@ -114,9 +114,12 @@ several calls reach (a `pop` on a non-empty stack).
   arguments, then run a random sequence of method calls on it, each call a case. `--from-tests`
   records the calls the tests make, the state snapshotted before each. `--inputs` gives call
   sequences (`{"seq": {"cls": "Stack", "init": [args, kwargs], "steps": [["push", [1], {}]]}}`,
-  an instance argument as a constructor call `{"$new": [Class, args, kwargs]}`), never a bare
-  `self` or `$obj`: every recorded state is one the constructor and the methods reach, so no case asks the
-  port to accept a state the original could not be in.
+  an instance argument as a constructor call `{"$new": [Class, args, kwargs]}`, whose arguments
+  may hold `$new` too), never a bare `self`, `$obj` or `$ref`: every recorded state is one the
+  constructor and the methods reach, so no case asks the port to accept a state the original could
+  not be in. For a class whose fields hold instances ([hierarchies.md](hierarchies.md), part 2), a
+  fourth element names the instance, and `{"$new": name}` later in the same call gives it again:
+  one instance shared, as a DAG shares a node.
 - **Values a field may hold, checked in every state.** analyze judges fields by their source; what
   source cannot show, record checks on every state it sees (`self` and `self_after` of each call,
   each instance among the arguments after the call and in results, fuzz's states too): a scalar or
