@@ -1595,6 +1595,10 @@ LEFT = "def left(self, me: ExprId, arena: Arena) raises -> ExprId:"
     (PICK, PICK.replace("arena: Arena", "ref arena: Arena"), "pick: its first parameters must be `arena: Arena`"),
     (PICK, PICK.replace("e: ExprId", "e: PairId"), "pick: e is PairId, the original's is ExprId"),
     (PICK, PICK.replace("e: ExprId", "e: Int"), "pick: e is Int, the original's is ExprId"),
+    (PICK, PICK.replace("e: ExprId", "mut e: ExprId"), "pick: e must be read-only"),
+    (PICK, PICK.replace("e: ExprId", "ref e: ExprId"), "pick: e must be read-only"),
+    ("def __init__(out self, arena: Arena, a: ExprId, b: ExprId)",
+     "def __init__(out self, arena: Arena, ref a: ExprId, b: ExprId)", "Add.__init__: a must be read-only"),
     (PICK, PICK.replace("first: Bool", "first: ExprId"), "pick: first is ExprId, the original's is Bool: it holds no instance"),
     (PICK, PICK.replace("first: Bool", "first: NoneType"), "pick: first is NoneType"),
     (PICK, PICK.replace("first: Bool", "mut first: Bool"), "pick: first is mut"),
@@ -1652,6 +1656,22 @@ def test_a_field_holding_two_hierarchies_has_no_id_type(tmp_path, monkeypatch):
     why = answer["skipped_classes"]["Both"]
     assert "Both" not in answer["classes"] and "no one index type" in why, answer["skipped_classes"]
     assert ", which holds an instance of a class" in why and "Both" in answer["arena_reasons"], why  # the arena's reason, not record's
+
+
+def test_what_holds_a_dropped_hierarchys_ids_is_left_out(tmp_path):
+    """A class left out (here for a method's parameter named `me`) leaves its hierarchy out, and
+    then every function and class holding that hierarchy's ids, with why: port.mojo never names
+    an id it does not define (review of #165)."""
+    unit = tmp_path / "dropped.py"
+    unit.write_text(GRAPH_EXPR.read_text() + "\n\ndef collect(e: Expr, out: list[int]) -> None:\n    out.append(e.eval())\n\n\n"
+                    "class Bad(Expr):\n    def __init__(self, v: int):\n        self.v = v\n\n    def f(self, me: int) -> int:\n        return me\n")
+    answer = bridge.describe_unit(str(unit), None, 60)
+    assert answer["functions"] == {} and answer["classes"] == {}, answer
+    for name in ("pick", "double", "collect"):
+        assert answer["skipped"][name].startswith("holds an instance of Expr, whose classes are not bridged"), answer["skipped"]
+    assert "parameter named me" in answer["skipped_classes"]["Bad"]
+    assert answer["skipped_classes"]["Expr"].startswith("refused with its hierarchy: Bad")
+    assert answer["skipped_classes"]["Pair"].startswith("holds an instance of Expr")
 
 
 def test_a_function_taking_the_arena_keeps_its_mut_list(tmp_path):

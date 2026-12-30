@@ -512,7 +512,7 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
             problems.append(f"{name}: the original takes {len(fn['params'])} parameters ({', '.join(p['name'] for p in fn['params'])}), the port takes {len(params)}; keep them in the same order")
             continue
         ids = frozenset(_graph_ids(spec))
-        more = _node_problems(name, params, fn["params"], port[mname]["returns"], fn["returns"], ids)
+        more = _node_problems(name, params, fn["params"], port[mname]["returns"], fn["returns"], ids, port[mname]["conventions"])
         if more:
             problems += more
             continue
@@ -770,21 +770,21 @@ def _arena_params(label: str, fn: dict, sig: dict, node: str | None) -> tuple[li
 
 
 def _node_problems(label: str, params: list, originals: list[dict], returns: str | None, original_returns: str | None,
-                   ids: frozenset[str]) -> list[str]:
+                   ids: frozenset[str], conventions: dict[str, str]) -> list[str]:
     """A parameter or result holding graph instances has exactly the id type and shape bridge.json
     gives it, and one that holds none takes no id type (docs/hierarchies.md, part 2)."""
     from mojo_anything.bridge_classes import node_type
 
     problems = []
-    pairs = [(pname, t, original["mojo"], mut) for (pname, mut, t), original in zip(params, originals)]
+    pairs = [(pname, t, original["mojo"], conventions.get(pname, "") not in READ_ONLY) for (pname, _, t), original in zip(params, originals)]
     if returns is not None:
         pairs.append(("the result", returns, original_returns, False))
-    for pname, t, wanted, mut in pairs:
+    for pname, t, wanted, written in pairs:
         port, original = node_type(t or "", ids), node_type(wanted or "", ids)
         if (port or original) and port != original:
             problems.append(f"{label}: {pname} is {t}, the original's is {wanted}" + ("" if original else ": it holds no instance of a class whose fields hold instances"))
-        elif port and mut:
-            problems.append(f"{label}: {pname} must not be mut: it holds ids, which the port never writes back")
+        elif port and written:
+            problems.append(f"{label}: {pname} must be read-only (no mut, ref, var or out): it holds ids, which the port never writes back")
     return problems
 
 
@@ -807,7 +807,7 @@ def _check_method(label: str, fn: dict, sig: dict, struct_names: set[str], is_in
     if len(params) != len(fn["params"]):
         return {}, [f"{label}: the original takes {len(fn['params'])} parameters ({', '.join(p['name'] for p in fn['params'])}), the port takes {len(params)}; keep them in the same order"]
     graph_result = not is_init and fn.get("returns") != "Self"
-    problems = _node_problems(label, params, fn["params"], sig["returns"] if graph_result else None, fn.get("returns"), ids)
+    problems = _node_problems(label, params, fn["params"], sig["returns"] if graph_result else None, fn.get("returns"), ids, sig.get("conventions", {}))
     if problems:
         return {}, problems
 

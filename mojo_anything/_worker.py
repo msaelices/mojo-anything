@@ -490,12 +490,18 @@ def handle(state: State, target: str, request) -> object:
                 skipped_classes[name] = str(e) if isinstance(e, generate.Unrecordable) else f"cannot be described: {type(e).__name__}: {e}"
                 if isinstance(e, describe.NoIndexType):
                     arena_reasons.add(name)
-        _arena_parameters(module, graph, ids, functions, skipped, classes, skipped_classes, arena_reasons)
-        for name in list(classes):  # one class left out leaves its hierarchy out
-            gone = next((n for n in skipped_classes if name in roots and roots.get(n) == roots[name]), None)
-            if gone is not None:
-                del classes[name]
-                skipped_classes[name] = f"refused with its hierarchy: {gone} {skipped_classes[gone]}"
+        while True:
+            # One class left out leaves its hierarchy out; then whatever holds that hierarchy's ids
+            # is left out too (_arena_parameters), which may leave out another class: to a fixpoint.
+            for name in list(classes):
+                gone = next((n for n in skipped_classes if name in roots and roots.get(n) == roots[name]), None)
+                if gone is not None:
+                    del classes[name]
+                    skipped_classes[name] = f"refused with its hierarchy: {gone} {skipped_classes[gone]}"
+            left = len(skipped) + len(skipped_classes)
+            _arena_parameters(module, graph, ids, functions, skipped, classes, skipped_classes, arena_reasons)
+            if len(skipped) + len(skipped_classes) == left:
+                break
         for name in sorted(set(only or []) - set(functions) - set(skipped) - set(classes) - set(skipped_classes)):
             skipped[name] = "is not an exported function of the unit"
         return {"module": module.__name__, "functions": functions, "skipped": skipped, "classes": classes, "skipped_classes": skipped_classes,
