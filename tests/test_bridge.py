@@ -1347,7 +1347,7 @@ def test_a_method_returning_self_only_on_some_paths_is_not_a_self_return():
     assert not describe._returns_self(V.maybe) and describe._returns_self(V.chain)
 
 
-@pytest.mark.parametrize("port", sorted(str(p.parent.relative_to(ROOT)) for p in ROOT.glob("*/**/port/bridge.json") if ".pixi" not in p.parts))
+@pytest.mark.parametrize("port", sorted(str(p.parent.relative_to(ROOT)) for p in ROOT.glob("*/**/port/bridge.json") if not {".pixi", "__mojocache__"} & set(p.parts)))
 def test_every_committed_port_is_what_bridge_generates(port):
     """A committed port's bindings, shim and runtime are what this bridge writes: a change to the
     shim's template or to port_runtime.py must be followed by bridge build on each."""
