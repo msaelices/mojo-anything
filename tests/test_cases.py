@@ -1,5 +1,6 @@
 import json
 import math
+import re
 
 import pytest
 from hypothesis import given, settings
@@ -658,3 +659,149 @@ def test_a_method_name_must_be_an_identifier():
 def test_not_implemented_needs_a_recording_with_classes(tmp_path):
     with pytest.raises(RecordingError, match="recording@2"):
         write_recording(tmp_path, Recording(cases=[Case("f", [], {}, [], {}, ok=NotImplemented, has_ok=True)], fingerprint={"python": "3"}))
+
+
+# ---------------------------------------------------------------------------------------------
+# recording@4: fields holding instances, numbered per case (docs/hierarchies.md, part 2)
+# ---------------------------------------------------------------------------------------------
+
+from mojo_anything.cases import SCHEMA_GRAPHS, _call_key, case_line, numbered  # noqa: E402
+
+TREE = {
+    "Expr": {"qualname": "m.Expr", "fields": [], "base": None, "nodes": []},
+    "Lit": {"qualname": "m.Lit", "fields": ["v"], "base": "Expr", "nodes": []},
+    "Add": {"qualname": "m.Add", "fields": ["a", "b"], "base": "Expr", "nodes": ["a", "b"]},
+}
+
+
+def _shared_add():
+    """`Add(n, n)`: one Lit held twice."""
+    n = Obj.of("m.Lit", {"v": 1})
+    return n, Case("Add.__init__", [n, n], {}, [n, n], {}, ok=None, has_ok=True, self_after={"a": n, "b": n}, numbered=True)
+
+
+def test_sharing_is_numbered_in_walk_order_and_reads_back(tmp_path):
+    n, case = _shared_add()
+    line = json.loads(case_line(case))
+    assert line["args"] == [{"$obj": ["m.Lit", {"v": 1}, 0]}, {"$ref": 0}]
+    assert line["args_after"] == [{"$ref": 0}, {"$ref": 0}] and line["self_after"] == {"a": {"$ref": 0}, "b": {"$ref": 0}}
+    write_recording(tmp_path, Recording(cases=[case], fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
+    assert json.loads((tmp_path / SIDECAR_FILE).read_text())["schema"] == SCHEMA_GRAPHS
+    back = read_recording(tmp_path).cases[0]
+    assert back.numbered and back.args[0] is back.args[1] is back.self_after["a"] is back.self_after["b"]
+
+
+def test_equal_copies_and_one_shared_node_encode_apart():
+    shared = _shared_add()[1]
+    a, b = Obj.of("m.Lit", {"v": 1}), Obj.of("m.Lit", {"v": 1})
+    copies = Case("Add.__init__", [a, b], {}, [a, b], {}, ok=None, has_ok=True, self_after={"a": a, "b": b}, numbered=True)
+    assert case_line(shared) != case_line(copies)
+    assert json.loads(case_line(copies))["args"][1] == {"$obj": ["m.Lit", {"v": 1}, 1]}
+    with numbered():
+        assert Obj.of("m.Add", {"a": a, "a2": a}) != Obj.of("m.Add", {"a": a, "a2": b})  # sharing inside counts
+
+
+def test_self_is_walked_first_and_a_node_of_it_returned_is_a_ref():
+    n = Obj.of("m.Lit", {"v": 1})
+    case = Case("Add.left", [], {}, [], {}, ok=n, has_ok=True, self_={"a": n, "b": n}, self_after={"a": n, "b": n}, numbered=True)
+    line = json.loads(case_line(case))
+    assert line["self"] == {"a": {"$obj": ["m.Lit", {"v": 1}, 0]}, "b": {"$ref": 0}} and line["ok"] == {"$ref": 0}
+    back = Case.from_json(line, numbered=True)  # decoded whole: the result is self's node itself
+    assert back.ok is back.self_["a"] is back.self_after["b"]
+
+
+@pytest.mark.parametrize(("case", "says"), [
+    # $self only where an instance may be: never in a field outside `nodes`, a set or a dict key.
+    (lambda n: Case("Lit.f", [], {}, [], {}, ok=Obj.of("m.Lit", {"v": SELF}), has_ok=True, self_={"v": 1}, self_after={"v": 1}, numbered=True), "`$self`"),
+    (lambda n: Case("Lit.f", [], {}, [], {}, ok=frozenset({SELF, 1}), has_ok=True, self_={"v": 1}, self_after={"v": 1}, numbered=True), "`$self`"),
+    (lambda n: Case("Lit.f", [], {}, [], {}, ok={SELF: 1}, has_ok=True, self_={"v": 1}, self_after={"v": 1}, numbered=True), "`$self`"),
+    (lambda n: Case("Lit.__init__", [SELF], {}, [SELF], {}, ok=None, has_ok=True, self_after={"v": 1}, numbered=True), "`$self`"),
+    (lambda n: Case("Lit.f", [], {}, [], {}, ok=None, has_ok=True, self_={"v": SELF}, self_after={"v": 1}, numbered=True), "`$self`"),
+    # In a `nodes` field of self's own state, before or after: a cycle through self.
+    (lambda n: Case("Add.f", [], {}, [], {}, ok=None, has_ok=True, self_={"a": SELF, "b": None}, self_after={"a": None, "b": None}, numbered=True), "`$self`"),
+    (lambda n: Case("Add.f", [], {}, [], {}, ok=None, has_ok=True, self_={"a": None, "b": None}, self_after={"a": (SELF,), "b": None}, numbered=True), "`$self`"),
+])
+def test_self_is_refused_where_no_instance_may_be(tmp_path, case, says):
+    with pytest.raises((RecordingError, UnencodableValue), match=re.escape(says) + "|set or a dict key"):
+        write_recording(tmp_path, Recording(cases=[case(None)], fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
+
+
+def test_self_given_to_its_own_method_or_put_in_an_argument_is_recorded(tmp_path):
+    """`n.combine(n)` and `lst.append(self)`: `self` is `$self` in the arguments too, so a port
+    that copies it differs."""
+    n = Obj.of("m.Lit", {"v": 1})
+    cases = [Case("Add.combine", [SELF], {}, [SELF], {}, ok=None, has_ok=True, self_={"a": n, "b": n}, self_after={"a": n, "b": n}, numbered=True),
+             Case("Add.keep", [[]], {}, [[SELF]], {}, ok=None, has_ok=True, self_={"a": n, "b": n}, self_after={"a": n, "b": n}, numbered=True)]
+    write_recording(tmp_path, Recording(cases=cases, fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
+    back = read_recording(tmp_path).cases
+    assert back[0].args == [SELF] and back[1].args_after == [[SELF]]
+
+
+def test_a_fresh_case_has_the_key_of_the_recorded_one(tmp_path):
+    """fuzz, gate and diff match fresh cases against recorded ones by key; a case with no
+    outcome yet (diff's probe) has one too."""
+    write_recording(tmp_path, Recording(cases=[_shared_add()[1]], fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
+    recorded = read_recording(tmp_path).cases[0]
+    n = Obj.of("m.Lit", {"v": 1})
+    probe = Case("Add.__init__", [n, n], {}, [], {})
+    assert _call_key(probe, numbered=True) == _call_key(recorded)
+    assert _call_key(Case("Add.__init__", [n, Obj.of("m.Lit", {"v": 1})], {}, [], {}), numbered=True) != _call_key(recorded)
+
+
+def test_self_inside_a_result_is_allowed_in_recording_4_only(tmp_path):
+    n = Obj.of("m.Lit", {"v": 1})
+    built = Obj.of("m.Add", {"a": SELF, "b": n})
+    case = Case("Add.wrap", [n], {}, [n], {}, ok=built, has_ok=True, self_={"a": n, "b": n}, self_after={"a": n, "b": n}, numbered=True)
+    write_recording(tmp_path, Recording(cases=[case], fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
+    assert read_recording(tmp_path).cases[0].ok.state()["a"] is SELF
+
+
+@pytest.mark.parametrize(("line", "says"), [
+    ({"$obj": ["m.Lit", {"v": 1}, 1]}, "numbers count from 0 in walk order"),
+    ({"$obj": ["m.Lit", {"v": 1}]}, "needs [qualified class name, {fields}, number]"),
+    ({"$obj": ["m.Lit", {"v": 1}, True]}, "needs [qualified class name, {fields}, number]"),
+    ({"$ref": 0}, "names no instance met before it"),
+    ({"$obj": ["m.Add", {"a": {"$ref": 0}, "b": None}, 0]}, "a cycle"),
+    ({"$set": [{"$obj": ["m.Lit", {"v": 1}, 0]}]}, "inside a set"),
+    ({"$tuple": [{"$obj": ["m.Lit", {"v": 1}, 0]}, {"$obj": ["m.Lit", {"v": 1}, 1]}]}, None),  # fine: two nodes
+])
+def test_a_numbered_value_is_checked(line, says):
+    with numbered():
+        if says is None:
+            decode_value(line)
+            return
+        with pytest.raises(RecordingError, match=re.escape(says)):
+            decode_value(line)
+
+
+def test_a_ref_is_refused_outside_recording_4():
+    with pytest.raises(RecordingError, match="belongs to recording@4"):
+        decode_value({"$ref": 0})
+
+
+def test_an_instance_in_a_field_not_listed_in_nodes_is_refused(tmp_path):
+    n = Obj.of("m.Lit", {"v": Obj.of("m.Lit", {"v": 1})})
+    case = Case("Lit.__init__", [1], {}, [1], {}, ok=None, has_ok=True, self_after={"v": n}, numbered=True)
+    with pytest.raises(RecordingError, match="only a field the class lists in `nodes`"):
+        write_recording(tmp_path, Recording(cases=[case], fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
+
+
+@pytest.mark.parametrize("nodes", [["zz"], "a", ["a", "a"], ["b", "a"]])
+def test_nodes_must_list_distinct_fields(tmp_path, nodes):
+    classes = {**TREE, "Add": {**TREE["Add"], "nodes": nodes}}
+    with pytest.raises(RecordingError, match="nodes"):
+        write_recording(tmp_path, Recording(cases=[_shared_add()[1]], fingerprint={"python": "3"}, unit={"module": "m", "classes": classes}))
+
+
+def test_the_call_key_of_a_numbered_case_is_its_walk(tmp_path):
+    """The same call twice with one outcome reads back; the key holds the sharing."""
+    write_recording(tmp_path, Recording(cases=[_shared_add()[1], _shared_add()[1]], fingerprint={"python": "3"}, unit={"module": "m", "classes": TREE}))
+    assert len(read_recording(tmp_path).cases) == 2
+
+
+def test_an_instance_in_a_tuple_in_a_set_still_reads_in_recording_2(tmp_path):
+    """Review of #162: the set rule of recording@4 leaves @2 and @3 as they were."""
+    lit = Obj.of("m.Stack", {"items": []})
+    cases = [Case("f", [frozenset({(lit,)})], {}, [frozenset({(lit,)})], {}, ok={(lit,): 1}, has_ok=True)]
+    write_recording(tmp_path, _class_recording(cases=cases))
+    assert len(read_recording(tmp_path).cases) == 1
