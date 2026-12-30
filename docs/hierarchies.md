@@ -313,12 +313,14 @@ it too: an unshared DAG can be exponentially larger.
   one (a unit with its own structural `__eq__` and `__hash__`, no identity use) would be a reason
   to add one later, bounded as V5 asks.
 - The port's `_state` reports arena indices with their hierarchy (a node is a (hierarchy, index)
-  pair), so the bindings number the port's graph by the same walk.
+  pair), and the shim gives a pair's one wrapper, so diff numbers the port's graph by the same
+  walk.
 - **Nodes from earlier calls.** With one arena for the process, a port could return a node an
   earlier call built (hash-consing across calls), and per-case numbering would not show it, while a
   caller would (`mk(x) == mk(x)` is `False` in the original, `True` in the port). The original
-  cannot (module-level instance constants and mutable module state are refused), so the bindings
-  note each hierarchy's length in the arena before each call, and every node in `ok`,
+  cannot (module-level instance constants and mutable module state are refused), so the shim
+  gives each hierarchy's length in the arena (`_mojo_anything_lengths()`), which diff reads
+  before each call, and every node in `ok`,
   `args_after`, `kwargs_after` and `self_after` must either be met by the walk of `self`, `args`
   and `kwargs` or have an index at or above its hierarchy's length. Anything else is a
   difference, reported as the port's.
@@ -415,13 +417,23 @@ Each step is its own pull request, gated by the checks above.
    5c. bridge. First the arena's shape, compiler-checked (the matrix's `arena-typed-ids`): typed
    indices, a `List` per hierarchy, `arena[id]` a read-only reference. Then the stubs
    (`port.mojo`'s `Arena`, the id structs, the fields and the `me` and `arena` parameters, a
-   field of two hierarchies refused, refresh's checks; bridge build, and analyze for the classes
-   and the functions holding ids, still refuse them with `graphs.NOT_BUILT`), then the bindings
-   (the module's arena, the wrapper table keyed by (hierarchy, index), `_state` with each index's
-   hierarchy, numbered by the walk, and each hierarchy's length noted before a call).
+   field of two hierarchies refused, refresh's checks), then the bindings: the module's arena,
+   which the bindings hold in a bound struct of their own (the port's `Arena` is only Movable, a
+   bound type must be Writable) and the shim creates once; a constructor adds its node and
+   returns its index; each method, getter, `_state` and function holding ids is a module function
+   taking the arena and the node's index (one that builds runs on a copy of its node); the shim's
+   wrapper holds the index, one per (hierarchy, index) in a `WeakValueDictionary`, with read-only
+   properties, an argument taken only as a wrapper of its hierarchy, `_state` giving (hierarchy,
+   index) pairs, `_from_state` taking wrappers or those pairs, and each hierarchy's length
+   (`_mojo_anything_lengths()`). A graph class's shim cannot be subclassed, as a union's. A class
+   that is not a graph class with a method holding ids is refused (no unit has needed one). Until
+   5d, bridge refresh and build, like analyze, refuse graph classes with `graphs.NOT_BUILT`
+   (`bridge.GRAPH_BINDINGS` lifts it, for the tests).
    5d. diff, fuzz, gate and bench take `recording@4`; gate's arena rules (the storage fields, an
    id built by hand or its index read, a pointer into the storage) and their selftest rows; the
-   sharing selftest rows; analyze stops refusing graph classes (`graphs.NOT_BUILT` goes).
+   sharing selftest rows; diff numbers the port's graph from `_state` by the walk and checks
+   the nodes built before a call against the lengths it reads; analyze and bridge stop refusing
+   graph classes (`graphs.NOT_BUILT` and `bridge.GRAPH_BINDINGS` go).
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2

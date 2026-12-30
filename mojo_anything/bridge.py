@@ -556,21 +556,27 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
     return typed, warnings
 
 
-def bindings(module: str, typed: dict, classes: dict | None = None) -> str:
+def bindings(module: str, typed: dict, classes: dict | None = None, roots: list | None = None) -> str:
     from mojo_anything import bridge_classes
+    from mojo_anything.bridge_classes import is_node
 
     needed: set[MojoType] = set()
     wrappers, registrations = [], []
+    shapes = set()  # the ids' conversions (docs/hierarchies.md, part 2)
     if classes:
-        class_wrappers, class_regs, class_needed = bridge_classes.bindings(classes, ext_name(module))
+        class_wrappers, class_regs, class_needed = bridge_classes.bindings(classes, ext_name(module), roots)
         wrappers += class_wrappers
         needed |= class_needed
+        shapes |= bridge_classes.node_shapes(t for c in classes.values() for t in [
+            *c["fields"].values(), *c["init"]["types"], *(x for m in c["methods"].values() for x in [*m["types"], m["returns"]])])
     for name, fn in typed.items():
-        needed.update(t for t in fn["types"] + [fn["returns"]] if mojo_types.needs_helper(t))
-        args = [f"p{i}: PythonObject" for i in range(len(fn["types"]))]
+        needed.update(t for t in fn["types"] + [fn["returns"]] if not is_node(t) and mojo_types.needs_helper(t))
+        shapes |= bridge_classes.node_shapes([*fn["types"], fn["returns"]])
+        args = (["py_arena: PythonObject"] if fn.get("arena") else []) + [f"p{i}: PythonObject" for i in range(len(fn["types"]))]
         held = ("View", "NDArray")  # a memoryview, a NumPy array: a span over a held buffer
-        body = [f"    var a{i} = {mojo_types.to_mojo(t, f'p{i}')}" for i, t in enumerate(fn["types"]) if t.name not in held]
-        views = [(i, t) for i, t in enumerate(fn["types"]) if t.name in held]
+        body = [f"    var box = py_arena.downcast_value_ptr[{bridge_classes.ARENA_BOX}]()"] if fn.get("arena") else []
+        body += [f"    var a{i} = {bridge_classes.graph_conv(t, f'p{i}')}" for i, t in enumerate(fn["types"]) if is_node(t) or t.name not in held]
+        views = [(i, t) for i, t in enumerate(fn["types"]) if not is_node(t) and t.name in held]
         if views:  # checked, then held, after every conversion that can raise; released after the call
             pairs = ", ".join(f'p{i}, PythonObject("{t.spelled}")' for i, t in views)
             body.append(f"    _ = Python.import_module(_MOJO_ANYTHING_RUNTIME).check_views(Python.tuple({pairs}))")
@@ -578,24 +584,24 @@ def bindings(module: str, typed: dict, classes: dict | None = None) -> str:
             body += ["    try:"] + [f"        h{i}.hold[DType.{t.args[0].name.lower()}](p{i})" for i, t in views]
             body += ["    except e:"] + [f"        h{i}.release()" for i, _ in views] + ["        raise e^"]
             body += [f"    var a{i} = h{i}.span[DType.{t.args[0].name.lower()}]()" for i, t in views]
-        call = f"port.{mojo_name(name)}({', '.join(f'a{i}' for i in range(len(fn['types'])))})"
+        call = f"port.{mojo_name(name)}({bridge_classes.call_args(fn, len(fn['types']))})"
         write_back = [f"    h{i}.release()" for i, _ in views]  # first: a held view blocks a resize
         write_back += [
             f"    {mojo_types.write_back(t, f'p{i}', f'a{i}', runtime_name(module))}"
-            for i, ((_, mut, _), t) in enumerate(zip(fn["params"], fn["types"])) if mut and t.name in ("List", "ByteArray", "Array")
+            for i, ((_, mut, _), t) in enumerate(zip(fn["params"], fn["types"])) if mut and not is_node(t) and t.name in ("List", "ByteArray", "Array")
         ]
-        returns_none = fn["returns"].name == "NoneType"
+        returns_none = not is_node(fn["returns"]) and fn["returns"].name == "NoneType"
         if not write_back:
             body.append(f"    {call}" if returns_none else f"    var result = {call}")
         else:
             # Write the lists and bytearrays back even when the port raises: the original's changes before an
             # exception stay in the caller's list too. Free the held memoryviews the same way.
             if not returns_none:
-                body.append(f"    var result: {fn['returns']}")
+                body.append(f"    var result: {bridge_classes.node_mojo_type(fn['returns']) if is_node(fn['returns']) else fn['returns']}")
             body += ["    try:", f"        {call}" if returns_none else f"        result = {call}", "    except e:"]
             body += ["    " + line for line in write_back] + ["        raise e^"]
             body += write_back
-        body.append(f"    return {'Python.none()' if returns_none else mojo_types.to_python(fn['returns'], 'result')}")
+        body.append(f"    return {'Python.none()' if returns_none else bridge_classes.graph_back(fn['returns'], 'result')}")
         wrappers.append(f"def _w_{name}({', '.join(args)}) raises -> PythonObject:\n" + "\n".join(body) + "\n")
         registrations.append(f'        m.def_function[_w_{name}]("{name}")')
     ext = ext_name(module)
@@ -612,6 +618,7 @@ def bindings(module: str, typed: dict, classes: dict | None = None) -> str:
         "import port\n"
         + (f'\ncomptime _MOJO_ANYTHING_RUNTIME: StaticString = "{runtime_name(module)}"\n' if any(t.name in ("Array", "View", "NDArray") for t in needed) else ""),
         mojo_types.helpers(needed),
+        bridge_classes.node_helpers(shapes),
         *wrappers,
         f'@export\ndef PyInit_{ext}() abi("C") -> PythonObject:\n'
         "    try:\n"
@@ -636,6 +643,8 @@ def _python_signature(fn: dict) -> str:
 
 
 def shim(spec: dict, typed: dict, classes: dict | None = None) -> str:
+    from mojo_anything.bridge_classes import graph_in, graph_out, is_node
+
     ext = ext_name(spec["module"])
     lines = [
         f'"""Generated by mojo-anything bridge: the port of {spec["module"]}, with the original\'s signatures.',
@@ -684,11 +693,16 @@ def shim(spec: dict, typed: dict, classes: dict | None = None) -> str:
         names = [p["name"] for p in fn["params"]]
         lines += ["", "", f"def {name}({_python_signature(fn)}):"]
         for n, t in zip(names, typed[name]["types"]):
-            if t.name != "PythonObject":
+            if not is_node(t) and t.name != "PythonObject":
                 lines.append(f'    _mojo_anything_rt.check({n}, "{t.spelled}", "{name}", "{n}")')
         mutated = [n for n, (_, mut, _) in zip(names, typed[name]["params"]) if mut]
         if mutated and len(names) > 1:
             lines.append(f'    _mojo_anything_rt.distinct(({", ".join(names)},), {mutated!r}, {names!r}, "{name}")')
+        if typed[name].get("arena") or any(is_node(t) for t in [*typed[name]["types"], typed[name]["returns"]]):  # docs/hierarchies.md, part 2
+            args = "".join(", " + (graph_in(t, n, name) if is_node(t) else n) for n, t in zip(names, typed[name]["types"]))
+            call = f"_mojo_anything_rt.call(_mojo_anything_ext.{name}{', _mojo_anything_arena' if typed[name].get('arena') else ''}{args})"
+            lines.append(f"    return {graph_out(typed[name]['returns'], call) if is_node(typed[name]['returns']) else call}")
+            continue
         lines.append(f"    return _mojo_anything_rt.call(_mojo_anything_ext.{name}{''.join(', ' + n for n in names)})")
     if classes:
         from mojo_anything import bridge_classes
@@ -728,16 +742,23 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
             classes_typed[name], more, warn = bridge_classes.check_class(name, info, struct, raw_body, _check_method, names, struct_name, ids)
             if name in lay and classes_typed[name]:
                 classes_typed[name]["hierarchy"] = {**lay[name], "index": ci, "base": info["base"], "defined_in": info["defined_in"]}
+            if "node" in info and classes_typed[name]:  # held in the arena (docs/hierarchies.md, part 2)
+                classes_typed[name]["node"] = info["node"]
             problems += more
             warnings += warn
         if problems:
             raise BridgeFailed(f"{PORT_FILE} does not match the original's classes:\n  " + "\n  ".join(problems))
-    if _graph_ids(spec):  # docs/hierarchies.md, part 2: the stubs check, the bindings are not written yet
+    if _graph_ids(spec) and not GRAPH_BINDINGS:  # docs/hierarchies.md, part 2: diff, fuzz and gate do not take them yet
         from mojo_anything import graphs
 
-        raise BridgeFailed(f"{PORT_FILE} matches the original, but no bindings are written yet for its classes whose fields hold instances: {graphs.NOT_BUILT}")
+        raise BridgeFailed(f"{PORT_FILE} matches the original, but its classes whose fields hold instances are not built yet: {graphs.NOT_BUILT}")
+    roots = bridge_classes.arena_roots(spec["classes"], class_layout(spec["functions"], spec["classes"])) if _graph_ids(spec) else []
+    for name, info in spec.get("classes", {}).items():
+        if "node" not in info and any(fn.get("arena") for fn in [info["init"], *info["methods"].values(), *info.get("copies", {}).values()]):
+            raise BridgeFailed(f"{name}: a method of a class whose fields hold no instance takes ids, which the bindings do not convert yet "
+                               "(docs/hierarchies.md, part 2)")
     files = {
-        f"{ext_name(spec['module'])}.mojo": bindings(spec["module"], typed, classes_typed),
+        f"{ext_name(spec['module'])}.mojo": bindings(spec["module"], typed, classes_typed, roots),
         f"{shim_name(spec['module'])}.py": shim(spec, typed, classes_typed),
         f"{runtime_name(spec['module'])}.py": RUNTIME_SOURCE.read_text("utf-8"),
     }
@@ -745,6 +766,11 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
 
 
 READ_ONLY = ("", "imm", "read")  # the conventions of a read-only argument
+
+# The bindings of classes whose fields hold instances (docs/hierarchies.md, part 2) are written, but
+# diff, fuzz and gate do not take their recordings yet (step 5d): until then bridge refuses them, as
+# analyze does. Tests turn it on to build such a port.
+GRAPH_BINDINGS = False
 
 
 def _arena_params(label: str, fn: dict, sig: dict, node: str | None) -> tuple[list, list[str], str | None]:
