@@ -397,7 +397,9 @@ def _fuzz_classes(classes: list[str], spec: dict, original: Original, port: Port
     original.request(("register_classes", classes), load_timeout)
     kinds: set[tuple[str, str]] = set()
     for name in classes:  # every constructor and method must get compared: "0 compared" fails
-        for fn in [f"{name}.__init__", *(f"{name}.{m}" for m in spec["classes"][name]["methods"])]:
+        # An abstract class (docs/hierarchies.md): only its constructor, which raises; no instance calls a method.
+        methods = [] if spec["classes"][name].get("abstract") else spec["classes"][name]["methods"]
+        for fn in [f"{name}.__init__", *(f"{name}.{m}" for m in methods)]:
             result.compared.setdefault(fn, 0)
             result.undefined.setdefault(fn, 0)
             result.accepted.setdefault(fn, 0)

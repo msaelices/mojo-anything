@@ -13,6 +13,7 @@ import inspect
 import textwrap
 import typing
 
+from mojo_anything import _classes_worker as cw
 from mojo_anything import generate, mojo_types
 
 MAX_PARAMS = 6  # PythonModuleBuilder.def_function takes at most six arguments
@@ -145,7 +146,7 @@ def describe_class(cls, module, classes: dict[type, str]) -> dict:
     """A class to port as a struct (docs/classes.md): its constructor's and methods' signatures
     (without `self`), the methods that return the instance itself, and its fields with the Mojo
     types `__init__`'s hints give them (PythonObject where none does: the port must choose)."""
-    unbound = object.__new__(cls)
+    unbound = cw.blank(cls)
     init = vars(cls).get("__init__")
     out = {"init": describe(unbound.__init__, module, classes, method=True) if init is not None else
            {"params": [], "returns": "NoneType", "mutates": [], "doc": "", "signature": f"{cls.__name__}()"},
@@ -194,8 +195,8 @@ def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.Cl
     own, with what it inherits: every method it has (`defined_in` names the class each comes
     from), the copies `super()` calls need (`copies`, each with the class that defines it), its
     fields as its flattened `__init__` assigns them, and its `base`."""
-    unbound = object.__new__(cls)
-    chain = [c for c in reversed(cls.__mro__[:-1])]  # the root first
+    unbound = cw.blank(cls)
+    chain = list(reversed(cw.lineage(cls)))  # the root first (no `abc.ABC`)
     init_owner = next((c for c in reversed(chain) if "__init__" in vars(c)), None)
     out = {"init": describe(unbound.__init__, module, classes, method=True) if init_owner is not None else
            {"params": [], "returns": "NoneType", "mutates": [], "doc": "", "signature": f"{cls.__name__}()"},
@@ -204,7 +205,7 @@ def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.Cl
     out["doc"] = out["doc"][0] if out["doc"] else ""
     if init_owner is not None:
         out["init"]["doc"] = ((vars(init_owner)["__init__"].__doc__ or "").strip().splitlines() or [""])[0]
-    base = [b for b in cls.__bases__ if b is not object]
+    base = cw.bases(cls)
     out["base"] = base[0].__name__ if base else None
     for name, value in vars(cls).items():  # its own constants: the shim's class inherits the rest
         if not name.startswith("__") and not inspect.isroutine(value) and not isinstance(value, (staticmethod, classmethod, property)):
@@ -215,6 +216,13 @@ def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.Cl
         for name, member in vars(owner).items():
             if inspect.isfunction(member) and name != "__init__" and (not name.startswith("_") or (name.startswith("__") and name.endswith("__"))):
                 out["defined_in"][name] = owner.__name__
+    for name in cw.abstract(cls):  # no instance of it can call one: not ported
+        out["defined_in"].pop(name, None)
+    if cw.abstract(cls):
+        try:
+            object.__new__(cls)
+        except TypeError as e:  # Python's own words, which the shim repeats
+            out["abstract"] = str(e)
     for name, owner_name in out["defined_in"].items():
         member = vars(next(c for c in chain if c.__name__ == owner_name))[name]
         out["methods"][name] = _method_info(out, name, member, getattr(unbound, name), cls, module, classes)
@@ -234,12 +242,33 @@ def describe_hierarchy_class(cls, module, classes: dict[type, str], flat: ast.Cl
                 except Exception:  # noqa: BLE001
                     pass
         selfname = init.args.args[0].arg if init.args.args else "self"
+        # A field a subclass's call gives a literal (`super().__init__("square")`) has the type
+        # the base's own `__init__` gives it, from the parameter it is set from there.
+        inherited: dict[str, str] = {}
+        for c in chain:
+            if "__init__" in vars(c):
+                try:
+                    own = ast.parse(textwrap.dedent(inspect.getsource(vars(c)["__init__"]))).body[0]
+                    own_hints = typing.get_type_hints(vars(c)["__init__"])
+                except Exception:  # noqa: BLE001
+                    continue
+                own_self = own.args.args[0].arg if own.args.args else "self"
+                for stmt in own.body:
+                    if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and getattr(stmt, "value", None) is not None:
+                        for t in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
+                            if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == own_self:
+                                found = _field_type(stmt, own_hints)
+                                if found != "PythonObject":
+                                    inherited.setdefault(t.attr, found)
         for stmt in init.body:
             if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and getattr(stmt, "value", None) is not None:
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 for t in targets:
                     if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == selfname and t.attr not in out["fields"]:
-                        out["fields"][t.attr] = _field_type(stmt, hints)
+                        found = _field_type(stmt, hints)
+                        if found == "PythonObject" and t.attr in inherited and _literal_fits(stmt.value, inherited[t.attr]):
+                            found = inherited[t.attr]
+                        out["fields"][t.attr] = found
     out["fields"] = [[name, t] for name, t in out["fields"].items()]
     return out
 
@@ -262,6 +291,13 @@ def _method_info(out: dict, name: str, member, bound, cls, module, classes: dict
 
 def _mangle(name: str, cls: str) -> str:
     return f"_{cls.lstrip('_')}{name}" if name.startswith("__") and not name.endswith("__") and cls.strip("_") else name
+
+
+def _literal_fits(value: ast.expr, mojo: str) -> bool:
+    """A literal whose own Python type is the one the Mojo type stands for (`"square"` for
+    String): only then may a field set from it take the base's type."""
+    own = {str: "String", bool: "Bool", int: "Int", float: "Float64"}
+    return isinstance(value, ast.Constant) and own.get(type(value.value)) == mojo
 
 
 def _field_type(stmt, hints: dict) -> str:

@@ -10,6 +10,7 @@ rebuilt from the recorded state (`rerun`): it must do the same, so the fields ar
 
 from __future__ import annotations
 
+import abc
 import array
 import ast
 import contextlib
@@ -86,19 +87,52 @@ def field_kinds(cls: type, module) -> dict[str, str]:
     return dict(class_rules.plan_class(defs[cls.__name__], defs, tree, whole=False).kinds)
 
 
+def lineage(cls: type) -> list[type]:
+    """`cls.__mro__` without `object` and `abc.ABC`, which an abstract root (docs/hierarchies.md)
+    derives from and which gives it nothing to port."""
+    return [c for c in cls.__mro__ if c not in (object, abc.ABC)]
+
+
+def bases(cls: type) -> list[type]:
+    """`cls.__bases__` without `object` and `abc.ABC`."""
+    return [b for b in cls.__bases__ if b not in (object, abc.ABC)]
+
+
+def abstract(cls: type) -> list[str]:
+    """The abstract methods `cls` leaves unimplemented (an `abc.ABC` hierarchy): Python refuses
+    to build such a class."""
+    return sorted(getattr(cls, "__abstractmethods__", ()))
+
+
+def blank(cls: type) -> Any:
+    """An instance of `cls` that no `__init__` ran on, to read its methods' signatures from; an
+    abstract class's too, which Python would refuse to build."""
+    saved = getattr(cls, "__abstractmethods__", frozenset())
+    if not saved:
+        return object.__new__(cls)
+    cls.__abstractmethods__ = frozenset()
+    try:
+        return object.__new__(cls)
+    finally:
+        cls.__abstractmethods__ = saved
+
+
 def members(cls: type) -> dict[str, Any]:
     """What `cls` defines and inherits from the classes of a hierarchy (docs/hierarchies.md), as
-    `vars` of one class: a base's names first, a subclass's override in place."""
+    `vars` of one class: a base's names first, a subclass's override in place. The abstract
+    methods it leaves unimplemented are not among them: no instance of it can call one."""
     out: dict[str, Any] = {}
-    for c in reversed(cls.__mro__[:-1]):
+    for c in reversed(lineage(cls)):
         out.update(vars(c))
+    for name in abstract(cls):
+        out.pop(name, None)
     return out
 
 
 def unit_base(cls: type) -> type | None:
     """The class of the unit `cls` derives from (docs/hierarchies.md), or None for a class on its own."""
-    bases = [b for b in cls.__bases__ if b is not object]
-    return bases[0] if len(bases) == 1 and bases[0].__module__ == cls.__module__ else None
+    found = bases(cls)
+    return found[0] if len(found) == 1 and found[0].__module__ == cls.__module__ else None
 
 
 def family(cls: type) -> list[type]:
@@ -264,7 +298,7 @@ def recordable_class(cls: type, module) -> None:
     """The runtime half of analyze's rules (docs/classes.md): a plain class, or one of a closed
     single-inheritance hierarchy of the unit (docs/hierarchies.md), whose methods, its own and
     those it inherits, pass the rule a function gets."""
-    if cls.__bases__ != (object,) and unit_base(cls) is None:
+    if (bases(cls) or abc.ABC in cls.__bases__ and not in_hierarchy(cls)) and unit_base(cls) is None:
         raise NotRecordable(f"has bases {[b.__name__ for b in cls.__bases__]}: inheritance is not ported")
     # Closed: once the unit is imported, every class below it is a class of the unit's own source
     # (a caller's subclass would be a case the union does not have). A subclass defined only in
@@ -278,7 +312,7 @@ def recordable_class(cls: type, module) -> None:
     for sub in family(cls)[1:]:
         if sub.__module__ != module.__name__ or getattr(module, sub.__name__, None) is not sub or sub.__name__ not in source:
             raise NotRecordable(f"is subclassed by {sub.__module__}.{sub.__qualname__}, outside the unit's classes: a hierarchy must be closed")
-    if any("__slots__" in vars(c) for c in cls.__mro__[:-1]):
+    if any("__slots__" in vars(c) for c in lineage(cls)):
         raise NotRecordable("has __slots__")
     for name, member in members(cls).items():
         if isinstance(member, (staticmethod, classmethod, property)):
@@ -300,7 +334,7 @@ def plan(cls: type, count: int, seed: int) -> dict:
     parameter hinted with the class, or `other` of a binary special method, are instances made
     by a constructor call of the plan."""
     rng = random.Random(seed)
-    unbound = object.__new__(cls)
+    unbound = blank(cls)
     for name in ["__init__", *methods_of(cls)] if "__init__" in members(cls) else methods_of(cls):
         try:
             params = generate.params_of(getattr(unbound, name), frozenset(n for _, n, _ in _instance_params(cls, name)))
@@ -320,8 +354,8 @@ def plan(cls: type, count: int, seed: int) -> dict:
     for params in instance_params.values():
         for _, _, hinted in params:
             for other in family(hinted):
-                if other not in partners:
-                    partners[other] = generate.calls_for(object.__new__(other).__init__, max(count, 1), seed) if "__init__" in members(other) else [([], {})]
+                if other not in partners and not abstract(other):  # an abstract class has no instances
+                    partners[other] = generate.calls_for(blank(other).__init__, max(count, 1), seed) if "__init__" in members(other) else [([], {})]
     sequences = []
     for i in range(max(1, count // 4)):
         steps = []
@@ -341,8 +375,9 @@ def plan(cls: type, count: int, seed: int) -> dict:
             steps.append([m, [a if isinstance(a, dict) and "$new" in a else encode_value(a) for a in args],
                           {k: v if isinstance(v, dict) and "$new" in v else encode_value(v) for k, v in kwargs.items()}])
         a, k = ctor[i % len(ctor)]
-        sequences.append({"cls": cls.__name__, "init": [[encode_value(x) for x in a], {n: encode_value(v) for n, v in k.items()}], "steps": steps})
-    return {"sequences": sequences}
+        sequences.append({"cls": cls.__name__, "init": [[encode_value(x) for x in a], {n: encode_value(v) for n, v in k.items()}],
+                          "steps": [] if abstract(cls) else steps})  # an abstract class: its constructor raises
+    return {"sequences": sequences[:2] if abstract(cls) else sequences, "abstract": abstract(cls)}
 
 
 def _instance_params(cls: type, method: str) -> list[tuple[int, str, type]]:

@@ -1517,3 +1517,51 @@ def test_two_hierarchies_whose_roots_clash_when_renamed_get_the_same_names_from_
     bridge.new(str(unit), tmp_path / "port")  # refresh, inside, checks the unions it just wrote
     text = (tmp_path / "port" / "port.mojo").read_text()
     assert "union Foo(Copyable, Movable, Writable):\n    case Foo(Foo__)" in text and "union Foo_(Copyable, Movable, Writable):\n    case Foo_(Foo___)" in text
+
+
+ABSTRACT = FIXTURES / "analyze" / "abstract_shapes.py"
+
+
+def test_an_abstract_root_is_ported_its_struct_refusing_as_python_does(tmp_path):
+    """docs/hierarchies.md: a root deriving from ABC, with an @abstractmethod. Python refuses to
+    build the abstract class, so bridge writes its struct's bodies as that refusal and leaves the
+    abstract method out; the concrete classes are ported as any class of a hierarchy."""
+    from mojo_anything import cases, diff, gate, record
+
+    unit = tmp_path / "abstract_shapes.py"
+    shutil.copy(ABSTRACT, unit)
+    out = tmp_path / "port"
+    bridge.new(str(unit), out)
+    spec = json.loads((out / "bridge.json").read_text())["classes"]
+    assert sorted(spec["Shape"]["methods"]) == ["describe"] and sorted(spec["Square"]["methods"]) == ["area", "describe"]
+    assert spec["Shape"]["abstract"] == "Can't instantiate abstract class Shape without an implementation for abstract method 'area'"
+    stubs = (out / "port.mojo").read_text()
+    shape = stubs[stubs.index("struct Shape_("): stubs.index("struct Rect(")]
+    assert "not ported yet" not in shape and shape.count('raise Error("TypeError: Can\'t instantiate abstract class Shape') == 2, shape
+    shutil.copy(FIXTURES / "hierarchies" / "abstract_shapes_port.mojo", out / "port.mojo")
+    bridge.build(out)
+    record.record(str(unit), tmp_path / "rec", compare_messages=True)
+    shape_inits = [c for c in cases.read_recording(tmp_path / "rec").cases if c.fn == "Shape.__init__"]
+    assert shape_inits and all(c.err is not None and c.err["type"] == "TypeError" for c in shape_inits), shape_inits
+    result = diff.diff(tmp_path / "rec", out, str(unit))
+    assert result.passed, result.text()
+    assert gate.stub_lines(out, gate.faithful_not_implemented(out, str(unit))) == []
+    # Python refuses an abstract class before it reads the arguments: the shim too, whatever they are.
+    calls = ("import sys\nsys.path[:0] = sys.argv[1:]\nimport abstract_shapes_port as P\n"
+             "for args in [('x',), (), (1, 2, 3), (2**70,)]:\n"
+             "    try:\n        P.Shape(*args)\n    except TypeError as e:\n        print(e)\n"
+             "print(P.Square(2.0).describe(), isinstance(P.Square(1.0), P.Shape))\n")
+    run = subprocess.run([sys.executable, "-W", "error", "-c", calls, str(out)], capture_output=True, text=True, timeout=120)
+    message = spec["Shape"]["abstract"]
+    assert run.stdout.splitlines() == [message] * 4 + ["square: 4.0 True"], run.stdout + run.stderr
+
+
+def test_a_field_a_subclass_sets_from_a_literal_takes_the_bases_type_only_when_the_literal_has_it(tmp_path):
+    """`super().__init__("square")`: the field is the base's `name: str`, a String; a literal of
+    another type than the base's hint (2.5 for `n: int`) leaves it a PythonObject, as before."""
+    unit = tmp_path / "lit.py"
+    unit.write_text("class Base:\n    def __init__(self, name: str, n: int):\n        self.name = name\n        self.n = n\n\n\n"
+                    "class Leaf(Base):\n    def __init__(self):\n        super().__init__(\"leaf\", 2.5)\n")
+    bridge.new(str(unit), tmp_path / "port")
+    fields = dict(json.loads((tmp_path / "port" / "bridge.json").read_text())["classes"]["Leaf"]["fields"])
+    assert fields == {"name": "String", "n": "PythonObject"}, fields

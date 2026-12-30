@@ -418,6 +418,8 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
                 report.skipped[name] = refused
                 continue
             fields = next((a["fields"][name] for answers in runs.values() for a in answers if name in a["fields"]), None)
+            if fields is None and planned[name].get("abstract"):  # Python refuses to build it: no instance, no fields
+                fields = []
             if fields is None:
                 report.skipped[name] = "no generated call built an instance: every constructor call raised"
                 continue
@@ -437,7 +439,8 @@ def _record_classes(planned: dict, first: Original, second: Original, target: st
                 report.skipped[name] = str(e)
                 continue
             kept[name] = mine
-            unit[name] = {"qualname": next(a["qualnames"][name] for answers in runs.values() for a in answers), "fields": fields}
+            qualname = next((a["qualnames"][name] for answers in runs.values() for a in answers if name in a["qualnames"]), None)
+            unit[name] = {"qualname": qualname or seen_qualnames.get(name) or f"{Path(target).stem}.{name}", "fields": fields}
         for name in deferred:  # its instances only as arguments of another class's calls
             if name in seen_fields:
                 kept[name], unit[name] = [], {"qualname": seen_qualnames[name], "fields": seen_fields[name]}
@@ -692,6 +695,7 @@ def record(
             _require_named(functions if require_named else None, report.skipped)
             class_cases, classes_unit, class_opened = _record_classes(class_plan["classes"], first, second, target, load_timeout, timeout,
                                                                       seed, compare_messages, report)
+            abstract_classes = {n for n, p in class_plan["classes"].items() if p.get("abstract")}
             for path in class_opened:  # as for functions: data next to the unit is fingerprinted, the rest refused
                 if path.startswith("?"):
                     fingerprint["files"][path] = _worker.ABSENT
@@ -721,7 +725,10 @@ def record(
 
             for fn, counts in report.per_fn.items():
                 total = sum(counts.values())
-                if counts["err"] * 2 > total and "." in fn:
+                if fn.endswith(".__init__") and classes_unit.get(fn[: -len(".__init__")], {}).get("fields") == [] \
+                        and counts["err"] == total and fn[: -len(".__init__")] in abstract_classes:
+                    pass  # an abstract class (docs/hierarchies.md): Python refuses to build it, as recorded
+                elif counts["err"] * 2 > total and "." in fn:
                     report.warnings.append(f"{fn} raised in {counts['err']} of {total} cases, on the states the generated sequences reached "
                                            "(an empty container, say): type hints on its methods help the sequences reach other states")
                 elif counts["err"] * 2 > total:

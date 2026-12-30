@@ -20,8 +20,8 @@ A class is ported whole, with all its methods, or refused whole (a struct cannot
 ported), each reason at `file:line`. It is accepted when:
 
 - **No inheritance from outside the unit**: no base other than `object` or another class of
-  the unit; a closed hierarchy of the unit's classes is ported whole, as a tagged union
-  ([hierarchies.md](hierarchies.md)).
+  the unit; a closed hierarchy of the unit's classes is ported whole, as a tagged union, its root
+  abstract (`abc.ABC`, `@abc.abstractmethod`) or not ([hierarchies.md](hierarchies.md)).
 - **No magic**: no class decorator (`@dataclass` included, for now), metaclass, `__slots__`,
   `__getattr__`, `__setattr__`, `__getattribute__`, `__dict__`, `__class__` or `type(self)` use,
   and no decorated method (`@staticmethod`, `@classmethod`, `@property`, `functools.cache`,

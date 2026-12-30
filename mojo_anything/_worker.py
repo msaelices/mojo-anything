@@ -446,7 +446,7 @@ def handle(state: State, target: str, request) -> object:
             else:
                 classes[name] = obj
         for name, obj in list(classes.items()):
-            if obj.__bases__ != (object,) and cw.unit_base(obj) is None:  # exceptions, enums, mixins: not ported as structs
+            if (cw.bases(obj) or obj.__bases__ != (object,) and not cw.in_hierarchy(obj)) and cw.unit_base(obj) is None:  # exceptions, enums, mixins: not ported as structs
                 del classes[name]
                 skipped_classes[name] = f"has bases {[c.__name__ for c in obj.__bases__]}: only classes without a base become structs"
         # A hierarchy (docs/hierarchies.md) becomes a Mojo union: ported whole, or left out whole.

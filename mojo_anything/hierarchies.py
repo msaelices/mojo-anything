@@ -18,13 +18,68 @@ import copy
 Blocks = list[tuple[int, str, str]]  # (line, what, why)
 
 
-def _base(cls: ast.ClassDef) -> list[ast.expr]:
-    return [b for b in cls.bases if not (isinstance(b, ast.Name) and b.id == "object")]
+def _base(cls: ast.ClassDef, classes: dict[str, ast.ClassDef] | None = None) -> list[ast.expr]:
+    return [b for b in cls.bases if not (isinstance(b, ast.Name) and b.id == "object") and not is_abc(b, classes)]
+
+
+ABC_NAMES = ("ABC", "ABCMeta", "abstractmethod", "abc")
+
+
+def _abc_name(e: ast.expr, name: str, classes: dict | None) -> bool:
+    """`name` or `abc.name`, not shadowed by a class of the unit (`structure` refuses any other
+    rebinding of these names)."""
+    if isinstance(e, ast.Name):
+        return e.id == name and name not in (classes or {})
+    return isinstance(e, ast.Attribute) and e.attr == name and isinstance(e.value, ast.Name) and e.value.id == "abc" \
+        and "abc" not in (classes or {})
+
+
+def is_abc(e: ast.expr, classes: dict | None = None) -> bool:
+    """`ABC` or `abc.ABC`: the base of an abstract root, which gives it nothing to port."""
+    return _abc_name(e, "ABC", classes)
+
+
+def is_abcmeta(kw: ast.keyword, classes: dict | None = None) -> bool:
+    """`metaclass=ABCMeta` (or `abc.ABCMeta`): the same as deriving from `ABC`."""
+    return kw.arg == "metaclass" and _abc_name(kw.value, "ABCMeta", classes)
+
+
+def is_abstractmethod(d: ast.expr, classes: dict | None = None) -> bool:
+    return _abc_name(d, "abstractmethod", classes)
+
+
+def abstract_decorated(fn: ast.FunctionDef, classes: dict | None = None) -> bool:
+    """Decorated with `@abstractmethod` alone: another decorator may drop the mark, so a method
+    with more than that one is judged as any decorated method."""
+    return len(fn.decorator_list) == 1 and is_abstractmethod(fn.decorator_list[0], classes)
+
+
+def abstract_root(name: str, classes: dict[str, ast.ClassDef]) -> bool:
+    """Whether `name`'s root derives from `ABC` (or has `metaclass=ABCMeta`): then Python
+    enforces `@abstractmethod`."""
+    root = classes[chain(name, classes)[0]]
+    return any(is_abc(b, classes) for b in root.bases) or any(is_abcmeta(k, classes) for k in root.keywords)
+
+
+def abstract_methods(name: str, classes: dict[str, ast.ClassDef]) -> set[str]:
+    """The `@abstractmethod`s `name` leaves unimplemented (none unless its root is abstract):
+    Python refuses to build such a class, and no instance calls them."""
+    if not abstract_root(name, classes):
+        return set()
+    out: set[str] = set()
+    for c in chain(name, classes):
+        for s in classes[c].body:
+            if isinstance(s, ast.FunctionDef):
+                if abstract_decorated(s, classes):
+                    out.add(s.name)
+                else:
+                    out.discard(s.name)
+    return out
 
 
 def parent(cls: ast.ClassDef, classes: dict[str, ast.ClassDef]) -> str | None:
     """The class of the unit `cls` derives from, when it has exactly that one base."""
-    bases = _base(cls)
+    bases = _base(cls, classes)
     if len(bases) == 1 and isinstance(bases[0], ast.Name) and bases[0].id in classes and bases[0].id != cls.name:
         return bases[0].id
     return None
@@ -35,7 +90,7 @@ def members(name: str, classes: dict[str, ast.ClassDef]) -> list[str]:
     are classes of the unit (several bases included, so a hierarchy a port cannot take is refused
     together), root first and each class before those below it; [] for a class with no base in
     the unit and no subclass (its base, if any, is from elsewhere)."""
-    linked = {n: {b.id for b in _base(c) if isinstance(b, ast.Name) and b.id in classes and b.id != n} for n, c in classes.items()}
+    linked = {n: {b.id for b in _base(c, classes) if isinstance(b, ast.Name) and b.id in classes and b.id != n} for n, c in classes.items()}
     group, todo = set(), [name]
     while todo:
         c = todo.pop()
@@ -61,11 +116,14 @@ def structure(names: list[str], classes: dict[str, ast.ClassDef], tree: ast.Modu
     out: dict[str, Blocks] = {n: [] for n in names}
     for n in names:
         cls = classes[n]
-        bases = _base(cls)
+        bases = _base(cls, classes)
         if len(bases) > 1:
             out[n].append((cls.lineno, "multiple inheritance", f"class {n}({', '.join(ast.unparse(b) for b in bases)}): a union case has one base"))
         elif bases and parent(cls, classes) is None:
             out[n].append((cls.lineno, "inheritance", f"class {n}({ast.unparse(bases[0])}): a base from outside the unit, which the port cannot carry"))
+        if any(is_abc(b, classes) for b in cls.bases) and parent(cls, classes) is not None or \
+                any(is_abcmeta(k, classes) for k in cls.keywords) and parent(cls, classes) is not None:
+            out[n].append((cls.lineno, "inheritance", f"class {n}: ABC is the root's base, not a subclass's"))
         for stmt in cls.body:
             if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init_subclass__":
                 out[n].append((stmt.lineno, "__init_subclass__", "runs for every subclass, callers' included: a union is closed"))
@@ -78,6 +136,35 @@ def structure(names: list[str], classes: dict[str, ast.ClassDef], tree: ast.Modu
                                                                     "does not model yet: name it without the leading `__`"))
                 break
     if tree is not None:
+        imported = {(n.module, a.name, a.asname or a.name) for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
+        plain = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        # A name the import gives, bound again (a def, a class, an assignment, another import).
+        bound: dict[str, int] = {}
+        for node in ast.walk(tree):
+            names_ = [node.name] if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else \
+                [t.id for t in ast.walk(node) if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)] if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For, ast.With, ast.NamedExpr)) else \
+                [a.asname or a.name.split(".")[0] for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else []
+            for x in names_:
+                bound[x] = bound.get(x, 0) + 1
+        rebound = {x for x in ABC_NAMES if bound.get(x, 0) > 1}
+        if any(isinstance(n, ast.ImportFrom) and n.module != "abc" and any(a.name == "*" for a in n.names) for n in ast.walk(tree)):
+            rebound |= set(ABC_NAMES)  # `from x import *` may bind any of them
+        for n in names:  # `ABC`, `ABCMeta` and `abstractmethod` must be abc's, under their own names
+            cls = classes[n]
+            used = [b.id for b in cls.bases if is_abc(b, classes) and isinstance(b, ast.Name)] + \
+                [k.value.id for k in cls.keywords if is_abcmeta(k, classes) and isinstance(k.value, ast.Name)] + \
+                [d.id for s in cls.body if isinstance(s, ast.FunctionDef) for d in s.decorator_list if is_abstractmethod(d, classes) and isinstance(d, ast.Name)]
+            dotted = [b for b in cls.bases if is_abc(b, classes) and isinstance(b, ast.Attribute)] + \
+                [k for k in cls.keywords if is_abcmeta(k, classes) and isinstance(k.value, ast.Attribute)] + \
+                [d for s in cls.body if isinstance(s, ast.FunctionDef) for d in s.decorator_list if is_abstractmethod(d, classes) and isinstance(d, ast.Attribute)]
+            for u in sorted(set(used)):
+                if ("abc", u, u) not in imported:
+                    out[n].append((cls.lineno, f"abstract base {u}", f"`{u}` is not abc's (`from abc import {u}`)"))
+            if dotted and "abc" not in plain:
+                out[n].append((cls.lineno, "abstract base abc", "`abc.` is not the abc module (`import abc`)"))
+            for u in sorted(set(used) | ({"abc"} if dotted else set())):
+                if u in rebound:
+                    out[n].append((cls.lineno, f"abstract base {u}", f"`{u}` is given another value in the unit: it may not be abc's"))
         mine = set(names)
         # Every value a name is given, in any scope (a tuple in a local, `kinds = (Lit, int)`), and
         # every parameter, whose value cannot be known here.
@@ -301,6 +388,11 @@ class _Super(ast.NodeTransformer):
         if owner is None:
             self.blocks.append((node.lineno, f"super().{method}", f"no class above {self.defining} defines {method}"))
             return node
+        target = _method(owner, method, self.classes)
+        if abstract_decorated(target, self.classes) and abstract_root(owner, self.classes):
+            self.blocks.append((node.lineno, f"super().{method}", f"{owner}.{method} is abstract: its body is a placeholder, not "
+                                                                  "behaviour to port; compute the value in the subclass"))
+            return node
         if f"{method}__{owner}" in self.taken:
             self.blocks.append((node.lineno, f"method {method}__{owner}", f"the name the port gives {owner}.{method} for `super()` is taken: rename the method"))
             return node
@@ -355,8 +447,10 @@ def flatten(name: str, classes: dict[str, ast.ClassDef]) -> tuple[ast.ClassDef, 
         body.append(fn)
         done.add(fn_name)
 
+    unimplemented = abstract_methods(name, classes)
     for m, (owner, fn) in methods.items():
-        add(m, owner, fn)
+        if m not in unimplemented:  # no instance of the class can call it (docs/hierarchies.md)
+            add(m, owner, fn)
     while set(wanted) - done:
         copy_name = sorted(set(wanted) - done)[0]
         owner, m = wanted[copy_name]
@@ -366,13 +460,14 @@ def flatten(name: str, classes: dict[str, ast.ClassDef]) -> tuple[ast.ClassDef, 
     flat.lineno, flat.col_offset = line, classes[name].col_offset
     flat.keywords = list(classes[name].keywords)
     flat.copies = dict(wanted)  # copy name -> (the class that defines it, the method)
+    flat.abstract = sorted(unimplemented)  # Python refuses to build the class
     return flat, blocks
 
 
 def unassigned_reads(flat: ast.ClassDef, fields: list[str]) -> Blocks:
     """Fields a method reads that the class's `__init__` never assigns: inherited from a base
     whose `__init__` it does not call, so reading them raises AttributeError."""
-    known = set(fields) | {s.name for s in flat.body if isinstance(s, ast.FunctionDef)} \
+    known = set(fields) | set(getattr(flat, "abstract", [])) | {s.name for s in flat.body if isinstance(s, ast.FunctionDef)} \
         | {t.id for s in flat.body if isinstance(s, (ast.Assign, ast.AnnAssign)) for t in (s.targets if isinstance(s, ast.Assign) else [s.target])
            if isinstance(t, ast.Name)}
     out: Blocks = []

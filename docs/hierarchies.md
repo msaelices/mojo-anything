@@ -37,9 +37,11 @@ when:
   analyze checks the unit's source; record checks `__subclasses__()`, recursively, in the loaded
   module after the unit and its tests are imported, and refuses a class that gained one.
 - **Single inheritance**, any depth: each class has one base, a class of the hierarchy or
-  `object`. No mixins, no multiple bases, no base from outside the unit (`abc.ABC` and other
-  standard-library classes included; exceptions and `Enum`s keep their own traps), no
-  `__init_subclass__`, no class decorator, no metaclass.
+  `object`. No mixins, no multiple bases, no base from outside the unit (standard-library classes
+  included; exceptions and `Enum`s keep their own traps), no `__init_subclass__`, no class
+  decorator, no metaclass. The one exception is an **abstract root**: the root may derive from
+  `abc.ABC` (or take `metaclass=abc.ABCMeta`), and its classes may mark methods
+  `@abc.abstractmethod` (below).
 - **Each class is a class of classes.md**, judged with what it inherits: no magic, fields fixed
   at construction, fields that cannot be aliased (part 2 widens this to instances), portable
   method bodies, the special-methods table.
@@ -65,10 +67,28 @@ when:
   class of the hierarchy, a tuple of them included; mixed with a class from elsewhere (`int`,
   another hierarchy) they are refused in this version.
 
-There are **no abstract classes** in the port: Python lets any caller build the base, so every
-class of the hierarchy is a case of the union, the base too, with its own fields. A method that
-only raises `NotImplementedError` is ported as written: it raises, in the base and in any
-subclass that does not override it. An **open** hierarchy (a subclass outside the unit, or one the
+A class Python lets callers build is a case of the union, the base too, with its own fields. A
+method that only raises `NotImplementedError` is ported as written: it raises, in the base and in
+any subclass that does not override it.
+
+**Abstract classes.** With an abstract root (`class Shape(ABC)`, `ABC`, `ABCMeta` and
+`abstractmethod` imported from `abc` under their own names), a class that leaves an
+`@abstractmethod` unimplemented is abstract: Python refuses to build it, with a `TypeError`. Such
+a class is still a case of the union, so the hierarchy keeps its shape, but no instance of it ever
+exists:
+- its abstract methods are no methods of it, or of any class: an instance that could call one
+  cannot exist. A subclass's override is an ordinary method;
+- record records its constructor raising that `TypeError` (no method calls), and builds no
+  instance of it as an argument; fuzz checks only the constructor;
+- bridge writes its struct whole: the fields, and every body (the constructor, the methods it
+  has) raising Python's own `TypeError`, so nothing in it is left to port. The shim's class
+  raises that `TypeError` itself, before reading the arguments, as Python does; the struct is
+  never built. The message is Python's when bridge ran: after a Python upgrade that rewords it,
+  run `bridge new` again (record, on the new Python, records the new words);
+- `super().m()` reaching an abstract `m` is refused: its body is a placeholder, not behaviour.
+
+A lone abstract class (no subclass in the unit) has no instances and nothing to port: it stays
+refused, as a class with a base from outside the unit. An **open** hierarchy (a subclass outside the unit, or one the
 unit expects callers to write) is still refused: a union is closed by construction.
 
 ### The Mojo shape
@@ -153,6 +173,9 @@ classes.md's recording applies per class, and the schema becomes `recording@3`:
   body, and `wrong-class-same-fields`, a method returning an instance of the base where the
   original returns one of the subclass, with the same fields; diff refuses each, by value (the
   class is part of an instance's value).
+- An abstract class: diff and fuzz compare its constructor's `TypeError`, raised by the generated
+  shim whatever the arguments (`tests/test_bridge.py`); bridge check refuses a shim changed by
+  hand, so a port cannot build one.
 - The dispatch bridge generates (in the bindings, a case per class) is checked by every call
   recorded on each class. A dispatch the port writes itself, a union method matching on the
   case to call through a root-typed argument (`other.area()`), is checked only through the

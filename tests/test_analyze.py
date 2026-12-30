@@ -1192,7 +1192,7 @@ _BASE = "class Expr:\n    def __init__(self, n: int):\n        self.n = n\n\n   
 
 @pytest.mark.parametrize(("source", "line", "what"), [
     (_BASE + "class Other:\n    pass\n\n\nclass Lit(Expr, Other):\n    pass\n", 13, "multiple inheritance"),
-    ("import abc\n\n\nclass Expr(abc.ABC):\n    pass\n\n\nclass Lit(Expr):\n    pass\n", 4, "inheritance"),
+    ("import json\n\n\nclass Expr(json.JSONEncoder):\n    pass\n\n\nclass Lit(Expr):\n    pass\n", 4, "inheritance"),  # abc.ABC is the one exception
     (_BASE + "class Lit(Expr):\n    def __init_subclass__(cls):\n        pass\n", 10, "__init_subclass__"),
     (_BASE + "class Lit(Expr):\n    def __init__(self, n: int):\n        if n:\n            super().__init__(n)\n", 12, "super().__init__"),
     (_BASE + "class Lit(Expr):\n    def __init__(self, n: int):\n        super().__init__(n)\n        super().__init__(n)\n", 12, "super().__init__"),
@@ -1268,3 +1268,49 @@ def test_a_computed_argument_to_the_base_is_still_judged_in_init(tmp_path, arg, 
                     f"class B(A):\n    def __init__(self):\n        super().__init__({arg})\n")
     report = analyze.analyze_unit(str(unit), ["A"], matrix=MATRIX)
     assert (11, what) in {(f["line"], f["what"]) for f in report["findings"] if f["kind"] == "blocks"}, report["findings"]
+
+
+def test_an_abstract_root_is_a_hierarchy_and_its_abstract_methods_are_left_out(tmp_path):
+    """docs/hierarchies.md: ABC (or metaclass=ABCMeta) on the root is no base to carry; an
+    @abstractmethod the class leaves unimplemented is no method of it (no instance calls it)."""
+    report = analyze.analyze_unit(str(FIXTURES / "abstract_shapes.py"), None, matrix=MATRIX)
+    assert report["verdict"] == analyze.PORTABLE and not report["findings"], report["findings"]
+    assert report["classes"]["Shape"]["methods"] == ["__init__", "describe"]
+    assert report["classes"]["Square"]["methods"] == ["__init__", "area", "describe"]
+    meta = tmp_path / "meta.py"
+    meta.write_text("import abc\n\n\nclass Base(metaclass=abc.ABCMeta):\n    def __init__(self, n: int):\n        self.n = n\n\n"
+                    "    @abc.abstractmethod\n    def f(self) -> int:\n        raise NotImplementedError\n\n\n"
+                    "class A(Base):\n    def f(self) -> int:\n        return self.n + 1\n")
+    assert analyze.analyze_unit(str(meta), None, matrix=MATRIX)["verdict"] == analyze.PORTABLE
+
+
+@pytest.mark.parametrize("source, why", [
+    # super() reaching an abstract method: its body is a placeholder.
+    ("from abc import ABC, abstractmethod\n\n\nclass Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n"
+     "    @abstractmethod\n    def f(self) -> int:\n        return 0\n\n\nclass A(Base):\n    def f(self) -> int:\n        return super().f() + self.n\n",
+     "Base.f is abstract"),
+    # An ABC that is not abc's.
+    ("from json import JSONEncoder as ABC\n\n\nclass Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n\n"
+     "class A(Base):\n    def get(self) -> int:\n        return self.n\n", "`ABC` is not abc's"),
+    # Another decorator over @abstractmethod may drop the mark: judged as any decorated method.
+    ("from abc import ABC, abstractmethod\n\n\ndef plain(fn):\n    return fn\n\n\nclass Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n"
+     "    @plain\n    @abstractmethod\n    def f(self) -> int:\n        return 0\n\n\nclass A(Base):\n    def f(self) -> int:\n        return self.n\n",
+     "@plain is not in this version"),
+    # A class of the unit named ABC shadows abc's: it is a base like any other (here, one whose
+    # field the subclass never assigns).
+    ("from abc import ABC\n\n\nclass ABC:\n    def __init__(self):\n        self.x = 1\n\n    def hello(self) -> int:\n        return self.x\n\n\n"
+     "class Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n\nclass Leaf(Base):\n    pass\n",
+     "which Base's __init__ never assigns"),
+    # A star import may rebind abc's names.
+    ("from abc import ABC, abstractmethod\nfrom json import *\n\n\nclass Base(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n\n"
+     "class A(Base):\n    def get(self) -> int:\n        return self.n\n", "is given another value in the unit"),
+    # A lone abstract class: no subclass, so no hierarchy.
+    ("from abc import ABC\n\n\nclass Only(ABC):\n    def __init__(self, n: int):\n        self.n = n\n\n    def get(self) -> int:\n        return self.n\n",
+     "a base from outside the unit"),
+])
+def test_an_abstract_hierarchy_the_port_cannot_take_is_refused(tmp_path, source, why):
+    unit = tmp_path / "unit.py"
+    unit.write_text(source)
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX)
+    reasons = " ".join(f["why"] for f in report["findings"] if f["kind"] == "blocks") + " ".join(report["left_out"].values())
+    assert why in reasons, report
