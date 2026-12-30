@@ -64,6 +64,11 @@ def mojo_name(name: str) -> str:
     return name + "_" if name in MOJO_RESERVED else name
 
 
+class NoIndexType(generate.Unrecordable):
+    """A value holding instances of graph classes in a way no one index type takes
+    (docs/hierarchies.md, part 2): the arena's reason, not record's."""
+
+
 def _mentions(hint, ids: dict[type, str]) -> bool:
     if hint in ids:
         return True
@@ -104,8 +109,8 @@ def graph_type(hint, ids: dict[type, str]) -> str | None:
         found = f"List[{inner}]" if inner else None
     if found is None:
         name = getattr(hint, "__name__", None) if not typing.get_args(hint) else None
-        raise generate.Unrecordable(
-            f"{name or repr(hint).replace('typing.', '')} holds an instance of a class whose fields hold instances in a way no one index "
+        raise NoIndexType(
+            f"{name or repr(hint).replace('typing.', '')}, which holds an instance of a class whose fields hold instances in a way no one index "
             "type takes: a class of one hierarchy, `X | None`, `tuple[X, ...]` or `tuple[X | None, ...]` (docs/hierarchies.md, part 2)")
     return found
 
@@ -134,7 +139,7 @@ def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool
         try:
             found = graph_type(h, ids)
         except generate.Unrecordable as e:
-            raise generate.Unrecordable(f"has a parameter {name}: {e}") from None
+            raise NoIndexType(f"has a parameter {name}: {e}") from None
         if found is not None:
             instances[name] = found
     for p, shaped in zip(sig.parameters.values(), generate.params_of(fn, frozenset(instances))):
@@ -174,7 +179,7 @@ def describe(fn, module, classes: dict[type, str] | None = None, *, method: bool
     try:
         graph_result = graph_type(returns, ids)
     except generate.Unrecordable as e:
-        raise generate.Unrecordable(f"returns {e}") from None
+        raise NoIndexType(f"returns {e}") from None
     try:
         if graph_result is not None:
             returns_mojo = graph_result
@@ -376,7 +381,7 @@ def _field_type(stmt, hints: dict, ids: dict[type, str] | None = None, field: st
         try:
             found = graph_type(hints[stmt.value.id], ids)
         except generate.Unrecordable as e:
-            raise generate.Unrecordable(f"its field {field}: {e}") from None
+            raise NoIndexType(f"its field {field}: {e}") from None
         if found is not None:
             return found
     hint = None

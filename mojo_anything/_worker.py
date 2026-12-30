@@ -424,6 +424,7 @@ def handle(state: State, target: str, request) -> object:
         # arena, one id type per hierarchy, named after its root.
         graph = cw.graph_names(module)
         ids = {o: f"{describe.mojo_name(_root(o).__name__ if cw.in_hierarchy(o) else n)}Id" for n, o in mine.items() if n in graph}
+        arena_reasons: set[str] = set()  # left out for the arena's reasons, not record's (docs/hierarchies.md, part 2)
         for name, fn in vars(module).items():
             if not _exported(name, fn, module, only):
                 continue
@@ -431,6 +432,8 @@ def handle(state: State, target: str, request) -> object:
                 functions[name] = describe.describe(fn, module, ids=ids)
             except generate.Unrecordable as e:
                 skipped[name] = str(e)
+                if isinstance(e, describe.NoIndexType):
+                    arena_reasons.add(name)
         # Classes (docs/classes.md): each method gets the rule a function gets.
         classes, skipped_classes = {}, {}
         named = {n for n in mine if (n in (only or []) if only else not n.startswith("_"))}
@@ -485,7 +488,9 @@ def handle(state: State, target: str, request) -> object:
             except Exception as e:  # noqa: BLE001 - a class that cannot be described is left out, with why
                 del classes[name]
                 skipped_classes[name] = str(e) if isinstance(e, generate.Unrecordable) else f"cannot be described: {type(e).__name__}: {e}"
-        _arena_parameters(module, graph, ids, functions, skipped, classes, skipped_classes)
+                if isinstance(e, describe.NoIndexType):
+                    arena_reasons.add(name)
+        _arena_parameters(module, graph, ids, functions, skipped, classes, skipped_classes, arena_reasons)
         for name in list(classes):  # one class left out leaves its hierarchy out
             gone = next((n for n in skipped_classes if name in roots and roots.get(n) == roots[name]), None)
             if gone is not None:
@@ -493,7 +498,8 @@ def handle(state: State, target: str, request) -> object:
                 skipped_classes[name] = f"refused with its hierarchy: {gone} {skipped_classes[gone]}"
         for name in sorted(set(only or []) - set(functions) - set(skipped) - set(classes) - set(skipped_classes)):
             skipped[name] = "is not an exported function of the unit"
-        return {"module": module.__name__, "functions": functions, "skipped": skipped, "classes": classes, "skipped_classes": skipped_classes}
+        return {"module": module.__name__, "functions": functions, "skipped": skipped, "classes": classes, "skipped_classes": skipped_classes,
+                **({"arena_reasons": sorted(arena_reasons)} if arena_reasons else {})}
     if kind == "params":
         # For fuzz: each function's parameters and the shape of their values (generate.shape_of).
         _, names = request
@@ -512,12 +518,14 @@ def handle(state: State, target: str, request) -> object:
     raise RuntimeError(f"unknown request {kind!r}")
 
 
-def _arena_parameters(module, graph: set[str], ids: dict, functions: dict, skipped: dict, classes: dict, skipped_classes: dict) -> None:
+def _arena_parameters(module, graph: set[str], ids: dict, functions: dict, skipped: dict, classes: dict, skipped_classes: dict,
+                      arena_reasons: set[str]) -> None:
     """For a unit with graph classes (docs/hierarchies.md, part 2): each graph class's id type
     (`node`); each method of one, and each function or method whose signature holds an id, how it
     takes the arena (`arena`: "mut" when it builds a node, `graphs.builders`); a graph class's
     method that returns `self` returns its id instead. A function or class whose signature names
-    an id no bridged class gives is left out, with why."""
+    an id no bridged class gives, or a parameter the arena's take, is left out, with why (its name
+    in `arena_reasons`: the reason is the arena's, not record's)."""
     import ast
     import re
 
@@ -530,7 +538,7 @@ def _arena_parameters(module, graph: set[str], ids: dict, functions: dict, skipp
     except (OSError, TypeError, SyntaxError):
         building = None  # every one takes `mut arena`
     given = {ids[getattr(module, n)] for n in classes if getattr(module, n, None) in ids}
-    names = {ids[o]: o.__name__ for o in ids}
+    names = {ids[o]: (_root(o) if cw.in_hierarchy(o) else o).__name__ for o in ids}  # each id's root
 
     def held(fn: dict) -> set[str]:
         return {t for p in [*fn["params"], {"mojo": fn["returns"]}] for t in re.findall(r"\b\w+Id\b", p["mojo"]) if t in names}
@@ -538,11 +546,14 @@ def _arena_parameters(module, graph: set[str], ids: dict, functions: dict, skipp
     def how(owner: str | None, name: str) -> str:
         return "mut" if building is None or (owner, name) in building else "read"
 
-    def missing(fns: list[dict]) -> str | None:
+    def missing(fns: list[dict], methods: list[dict] = ()) -> str | None:
+        """`methods`: a graph class's, which take `me` too."""
         gone = sorted({names[t] for fn in fns for t in held(fn)} - {names[t] for t in given})
         if gone:
-            return f"holds an instance of {', '.join(gone)}, which is not bridged: bridge it too"
-        clash = next((p["name"] for fn in fns for p in fn["params"] if p.get("name") in ("me", "arena")), None)
+            return (f"holds an instance of {', '.join(gone)}, whose classes are not bridged: name {', '.join(gone)} too "
+                    "(with --fn), or see why it is left out")
+        clash = next((p["name"] for fn in fns for p in fn["params"] if p.get("name") == "arena"), None) \
+            or next((p["name"] for fn in methods for p in fn["params"] if p.get("name") == "me"), None)
         return f"has a parameter named {clash}, which the port's arena parameters take (docs/hierarchies.md, part 2): rename it" if clash else None
 
     for name, fn in list(functions.items()):
@@ -550,16 +561,19 @@ def _arena_parameters(module, graph: set[str], ids: dict, functions: dict, skipp
         if why:
             del functions[name]
             skipped[name] = why
+            arena_reasons.add(name)
         elif held(fn):
             fn["arena"] = how(None, name)
     for name, info in list(classes.items()):
         obj = getattr(module, name)
         fns = [info["init"], *info["methods"].values(), *info.get("copies", {}).values()]
         fields = {"params": [{"mojo": t} for _, t in info["fields"]], "returns": ""}
-        why = missing(fns + [fields]) if obj in ids or any(held(fn) for fn in fns + [fields]) else None
+        methods = [*info["methods"].values(), *info.get("copies", {}).values()] if obj in ids else []
+        why = missing(fns + [fields], methods) if obj in ids or any(held(fn) for fn in fns + [fields]) else None
         if why:
             del classes[name]
             skipped_classes[name] = why
+            arena_reasons.add(name)
             continue
         node = ids.get(obj)
         if node is not None:

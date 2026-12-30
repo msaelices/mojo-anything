@@ -131,7 +131,7 @@ def stub(name: str, fn: dict) -> str:
     if arena:
         params.append(arena)
     for p in fn["params"]:
-        mut = "mut " if p["name"] in fn["mutates"] and p["mojo"].startswith("List[") and not fn.get("arena") else ""
+        mut = "mut " if p["name"] in fn["mutates"] and p["mojo"].startswith("List[") else ""
         params.append(f"{mut}{mojo_name(p['name'])}: {p['mojo']}")
     returns = "" if fn["returns"] == "NoneType" else f" -> {fn['returns']}"
     arrays = [p["name"] for p in fn["params"] if p.get("array")]
@@ -180,7 +180,10 @@ def port_template(module: str, functions: dict, classes: dict | None = None) -> 
             root = lay.get(name, {}).get("root")
             if root is not None and not any(lay.get(n, {}).get("root") == root for n in names[i + 1:]):  # its hierarchy's last class
                 cases = [(e["case"], e["struct"]) for e in lay.values() if e["root"] == root]
-                body += "\n\n" + bridge_classes.union_stub(cases, lay[name]["union"], root)
+                group = [(n, classes[n]) for n, e in lay.items() if e["root"] == root and n in classes]
+                node = classes[name].get("node")  # a graph hierarchy: its union dispatches (docs/hierarchies.md, part 2)
+                methods = bridge_classes.dispatch_stubs(group, [c for c, _ in cases], node) if node else ""
+                body += "\n\n" + bridge_classes.union_stub(cases, lay[name]["union"], root, methods)
     return head + body
 
 
@@ -339,7 +342,7 @@ def parse_port(text: str, bridged: set[str] | None = None) -> dict[str, dict]:
             colon += 1
         tail = " ".join(code[i:colon].split())
         returns = tail.split("->", 1)[1].strip() if "->" in tail else "NoneType"
-        params = []
+        params, conventions = [], {}
         for part in mojo_types.split_top_level(" ".join(params_text.split())):
             if part in ("/", "*") or part.startswith("*"):
                 params.append((part, False, None))
@@ -348,11 +351,12 @@ def parse_port(text: str, bridged: set[str] | None = None) -> dict[str, dict]:
             convention, rest = (words[0], words[1]) if len(words) == 2 and words[0] in ("mut", "var", "imm", "read", "ref", "out") else ("", part)
             pname, _, ptype = rest.partition(":")
             params.append((pname.strip(), convention == "mut", ptype.split("=")[0].strip()))
+            conventions[pname.strip()] = convention
         if head.group(1) in found and head.group(1) in (bridged or ()):
             # Overloads: the bindings call one by its arguments' types, and which Python each
             # declares would hang on that choice (#42).
             raise BridgeFailed(f"{PORT_FILE} defines {head.group(1)} more than once: give each overload its own name")
-        found[head.group(1)] = {"params": params, "returns": returns, "parametric": bool(head.group(2))}
+        found[head.group(1)] = {"params": params, "returns": returns, "parametric": bool(head.group(2)), "conventions": conventions}
     return found
 
 
@@ -437,13 +441,16 @@ def _check_arena_spec(spec: dict, seen: dict[str, str]) -> None:
         if name in seen:
             raise BridgeFailed(f"{name} is a name the port's arena needs (docs/hierarchies.md, part 2), and {seen[name]} has it too: rename it in the original")
         seen[name] = "the arena bridge writes"
-    fns = [*spec["functions"].values(), *(fn for info in spec.get("classes", {}).values()
-                                          for fn in [info["init"], *info["methods"].values(), *info.get("copies", {}).values()])]
-    for fn in fns:
+    fns = [(fn, False) for fn in spec["functions"].values()]
+    for info in spec.get("classes", {}).values():
+        fns += [(info["init"], False)] + [(fn, "node" in info) for fn in [*info["methods"].values(), *info.get("copies", {}).values()]]
+    for fn, takes_me in fns:  # only a graph class's method takes `me`
         if fn.get("arena") not in (None, "read", "mut") or fn.get("arena") and not ids:
             raise BridgeFailed(f"{BRIDGE_FILE}: `arena` must be read or mut, for a unit with classes whose fields hold instances")
-        if fn.get("arena") and any(p["name"] in ("me", "arena") for p in fn["params"]):
-            raise BridgeFailed(f"{BRIDGE_FILE}: a parameter named `me` or `arena` would clash with the ones the port's arena takes: rename it in the original")
+        taken = ("me", "arena") if takes_me else ("arena",)
+        if fn.get("arena") and any(p["name"] in taken for p in fn["params"]):
+            raise BridgeFailed(f"{BRIDGE_FILE}: a parameter named {' or '.join(f'`{t}`' for t in taken)} would clash with the ones the port's arena "
+                               "takes: rename it in the original")
 
 
 def _array_type(text: str, mut: bool) -> mojo_types.MojoType:
@@ -491,7 +498,7 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
         if mname not in port:
             problems.append(f"{name}: not defined at the top level of {PORT_FILE}" + (f" (as {mname})" if mname != name else ""))
             continue
-        params, more = _arena_params(name, fn, port[mname]["params"], None)
+        params, more, arena = _arena_params(name, fn, port[mname], None)
         if more:
             problems += more
             continue
@@ -505,6 +512,10 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
             problems.append(f"{name}: the original takes {len(fn['params'])} parameters ({', '.join(p['name'] for p in fn['params'])}), the port takes {len(params)}; keep them in the same order")
             continue
         ids = frozenset(_graph_ids(spec))
+        more = _node_problems(name, params, fn["params"], port[mname]["returns"], fn["returns"], ids)
+        if more:
+            problems += more
+            continue
         try:
             types = [_array_type(t, mut) if original.get("array") else _view_type(t, mut) if original.get("view")
                      else _view_type(t, mut, "NDArray") if original.get("ndarray") else node_type(t, ids) or mojo_types.parse(t)
@@ -513,10 +524,9 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
         except UnsupportedType as e:
             problems.append(f"{name}: {e}")
             continue
-        if any(isinstance(t, tuple) for t in [*types, returns]):  # graph instances: no conversion checks apply
-            typed[name] = {"params": params, "types": types, "returns": returns}
-            continue
         for i, ((pname, mut, _), t, original) in enumerate(zip(params, types, fn["params"])):
+            if isinstance(t, tuple):  # ids of graph instances (_node_problems): nothing converts them
+                continue
             if t.name == "NoneType":
                 problems.append(f"{name}: {pname} is NoneType; only a return can be NoneType")
             if mut and t.name == "Bytes":  # a bytearray the port changes, written back into the caller's
@@ -540,7 +550,7 @@ def _check_signatures(spec: dict, port: dict[str, dict]) -> tuple[dict, list[str
                 why = mojo_types.fits(ast.literal_eval(original["default"]), t)
                 if why:
                     warnings.append(f"{name}: the default of {original['name']} ({original['default']}) is {why}: every call that leaves it out will be refused; declare it PythonObject")
-        typed[name] = {"params": params, "types": types, "returns": returns}
+        typed[name] = {"params": params, "types": types, "returns": returns, **({"arena": arena} if arena else {})}
     if problems:
         raise BridgeFailed(f"{PORT_FILE} does not match the original:\n  " + "\n  ".join(problems))
     return typed, warnings
@@ -734,19 +744,48 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
     return files, warnings
 
 
-def _arena_params(label: str, fn: dict, params: list, node: str | None) -> tuple[list, list[str]]:
+READ_ONLY = ("", "imm", "read")  # the conventions of a read-only argument
+
+
+def _arena_params(label: str, fn: dict, sig: dict, node: str | None) -> tuple[list, list[str], str | None]:
     """The leading parameters a function or method holding graph instances takes (docs/hierarchies.md,
-    part 2): `me: XId` for a graph class's method, then the arena, `mut` when it builds a node.
-    Returns the parameters after them, and the problems."""
-    want = ([("me", False, node)] if node is not None else []) + ([("arena", fn["arena"] == "mut", "Arena")] if fn.get("arena") else [])
+    part 2): `me: XId` for a graph class's method, then the arena, `mut` when it builds a node (a
+    port may take `mut arena` where bridge wrote `arena`: it may build where the original's code
+    shows no constructor call). Returns the parameters after them (no `self`), the problems, and
+    how the port takes the arena ("read", "mut", or None)."""
+    params = [p for p in sig["params"] if p[0] != "self"]
+    conventions = sig.get("conventions", {})
+    want = ([("me", node)] if node is not None else []) + ([("arena", "Arena")] if fn.get("arena") else [])
     if not want:
-        return params, []
-    got = [(n, mut, " ".join((t or "").split())) for n, mut, t in params[:len(want)]]
-    if got != want:
-        text = ", ".join(f"{'mut ' if mut else ''}{n}: {t}" for n, mut, t in want)
-        why = " (it builds a node)" if fn["arena"] == "mut" else ""
-        return params, [f"{label}: its first parameters must be `{text}`{why} (docs/hierarchies.md, part 2)"]
-    return params[len(want):], []
+        return params, [], None
+    got = [(n, " ".join((t or "").split())) for n, _, t in params[:len(want)]]
+    ok = got == want and conventions.get("me", "") in READ_ONLY
+    if ok and fn.get("arena"):
+        ok = conventions.get("arena", "") == "mut" if fn["arena"] == "mut" else conventions.get("arena", "") in (*READ_ONLY, "mut")
+    if not ok:
+        text = ", ".join(f"{'mut ' if n == 'arena' and fn['arena'] == 'mut' else ''}{n}: {t}" for n, t in want)
+        why = " (it builds a node)" if fn["arena"] == "mut" else " (or `mut arena: Arena`)"
+        return params, [f"{label}: its first parameters must be `{text}`{why} (docs/hierarchies.md, part 2)"], None
+    return params[len(want):], [], ("mut" if conventions.get("arena") == "mut" else "read") if fn.get("arena") else None
+
+
+def _node_problems(label: str, params: list, originals: list[dict], returns: str | None, original_returns: str | None,
+                   ids: frozenset[str]) -> list[str]:
+    """A parameter or result holding graph instances has exactly the id type and shape bridge.json
+    gives it, and one that holds none takes no id type (docs/hierarchies.md, part 2)."""
+    from mojo_anything.bridge_classes import node_type
+
+    problems = []
+    pairs = [(pname, t, original["mojo"], mut) for (pname, mut, t), original in zip(params, originals)]
+    if returns is not None:
+        pairs.append(("the result", returns, original_returns, False))
+    for pname, t, wanted, mut in pairs:
+        port, original = node_type(t or "", ids), node_type(wanted or "", ids)
+        if (port or original) and port != original:
+            problems.append(f"{label}: {pname} is {t}, the original's is {wanted}" + ("" if original else ": it holds no instance of a class whose fields hold instances"))
+        elif port and mut:
+            problems.append(f"{label}: {pname} must not be mut: it holds ids, which the port never writes back")
+    return problems
 
 
 def _check_method(label: str, fn: dict, sig: dict, struct_names: set[str], is_init: bool = False,
@@ -755,16 +794,22 @@ def _check_method(label: str, fn: dict, sig: dict, struct_names: set[str], is_in
     `me` and the arena, for one holding graph instances)."""
     from mojo_anything.bridge_classes import node_type
 
-    problems = []
-    if node is not None and not is_init and any(p[0] == "self" and p[1] for p in sig["params"]):
-        return {}, [f"{label}: `self` must be read-only (no `mut self`): an instance of a class whose fields hold instances never changes"]
-    params, problems = _arena_params(label, fn, [p for p in sig["params"] if p[0] != "self"], None if is_init else node)
+    if node is not None and not is_init:
+        conventions = sig.get("conventions", {})
+        if "self" not in conventions or conventions["self"] not in READ_ONLY:
+            return {}, [f"{label}: must take a read-only `self` (no `mut self`, `ref self` or static method): an instance of a class "
+                        "whose fields hold instances never changes"]
+    params, problems, arena = _arena_params(label, fn, sig, None if is_init else node)
     if problems:
         return {}, problems
     if any(t is None for _, _, t in params):
         return {}, [f"{label}: write every parameter with a type (no *args, / or *)"]
     if len(params) != len(fn["params"]):
         return {}, [f"{label}: the original takes {len(fn['params'])} parameters ({', '.join(p['name'] for p in fn['params'])}), the port takes {len(params)}; keep them in the same order"]
+    graph_result = not is_init and fn.get("returns") != "Self"
+    problems = _node_problems(label, params, fn["params"], sig["returns"] if graph_result else None, fn.get("returns"), ids)
+    if problems:
+        return {}, problems
 
     def parse(text):
         return node_type(text, ids) or (("instance", text) if text in struct_names else mojo_types.parse(text))
@@ -774,7 +819,7 @@ def _check_method(label: str, fn: dict, sig: dict, struct_names: set[str], is_in
         returns = mojo_types.parse("NoneType") if is_init or fn.get("returns") == "Self" else parse(sig["returns"])
     except UnsupportedType as e:
         return {}, [f"{label}: {e}"]
-    return {"params": params, "types": types, "returns": returns}, problems
+    return {"params": params, "types": types, "returns": returns, **({"arena": arena} if arena else {})}, problems
 
 
 def _refresh(out: Path) -> list[str]:

@@ -99,9 +99,12 @@ def graph_classes(classes: dict[str, ast.ClassDef]) -> set[str]:
 
 
 def builders(graph: set[str], tree: ast.Module) -> set[tuple[str | None, str]]:
-    """The functions and methods (class or None, name) that build a node: their body calls a graph
-    class's constructor, or calls (by name, conservatively: any method or function so named) one
-    that does. Their port takes `mut arena` (docs/hierarchies.md, part 2)."""
+    """The functions and methods (class or None, name) that may build a node, conservatively: their
+    body calls a graph class's constructor, reads a graph class's name other than in a hint or an
+    `isinstance` (`map(Lit, xs)`, `Mk = Lit`), calls a class it gets from a value (`type(e)(...)`,
+    `e.__class__(...)`), or calls (by name: any method or function so named) one that does. Their
+    port takes `mut arena` (docs/hierarchies.md, part 2); a module-level alias of a graph class
+    (`Mk = Lit`) makes its name a constructor too."""
     defs: dict[tuple[str | None, str], ast.FunctionDef] = {}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
@@ -110,18 +113,46 @@ def builders(graph: set[str], tree: ast.Module) -> set[tuple[str | None, str]]:
             for item in node.body:
                 if isinstance(item, ast.FunctionDef):
                     defs[(node.name, item.name)] = item
+    makers = set(graph)
+    for node in tree.body:  # `Mk = Lit` at the top level: Mk builds too
+        if isinstance(node, ast.Assign) and _names_read(node.value) & makers:
+            makers |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+
+    def hints(fn: ast.FunctionDef) -> set[int]:
+        """The nodes inside hints and `isinstance`/`issubclass` class arguments: reading a class there builds nothing."""
+        out = set()
+        a = fn.args
+        for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]:
+            if arg is not None and arg.annotation is not None:
+                out |= {id(n) for n in ast.walk(arg.annotation)}
+        if fn.returns is not None:
+            out |= {id(n) for n in ast.walk(fn.returns)}
+        for n in ast.walk(fn):
+            if isinstance(n, ast.AnnAssign):
+                out |= {id(x) for x in ast.walk(n.annotation)}
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("isinstance", "issubclass") and len(n.args) == 2:
+                out |= {id(x) for x in ast.walk(n.args[1])}
+        return out
+
     calls: dict[tuple[str | None, str], set[str]] = {}
     out: set[tuple[str | None, str]] = set()
     for key, fn in defs.items():
-        names = set()
+        names, skip, builds = set(), hints(fn), False
         for n in ast.walk(fn):
             if isinstance(n, ast.Call):
                 if isinstance(n.func, ast.Name):
                     names.add(n.func.id)
                 elif isinstance(n.func, ast.Attribute):
                     names.add(n.func.attr)
+                    builds |= n.func.attr == "__class__"
+                elif isinstance(n.func, ast.Call) and isinstance(n.func.func, ast.Name) and n.func.func.id == "type":
+                    builds = True  # type(e)(...)
+            elif isinstance(n, ast.Attribute) and n.attr == "__class__" and id(n) not in skip:
+                builds = True  # a class taken from a value, called later
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in makers and id(n) not in skip:
+                builds = True  # a constructor call, or the class handed on (`map(Lit, xs)`)
         calls[key] = names
-        if names & graph:
+        if builds:
             out.add(key)
     while True:
         built = {name for _, name in out}
@@ -129,6 +160,10 @@ def builders(graph: set[str], tree: ast.Module) -> set[tuple[str | None, str]]:
         if not more:
             return out
         out |= more
+
+
+def _names_read(value: ast.expr) -> set[str]:
+    return {n.id for n in ast.walk(value) if isinstance(n, ast.Name)}
 
 
 def _fields(name: str, classes: dict[str, ast.ClassDef]) -> set[str]:

@@ -222,8 +222,9 @@ by hand, `ExprId(k)`, still compiles: gate's rule below). A field holding instan
 hierarchies has no one index type: bridge refuses it, with the reason. Mojo has no global
 variables (the matrix's `global-variables`), so the arena is a value of a generated `Arena` type
 that the bindings create once, inside a Python object the shim module holds, and pass to the
-port: every method and function of a graph class takes it as its first parameter (`arena: Arena`
-to read nodes, `mut arena: Arena` to build them), and bridge generates those signatures. Each
+port: every method of a graph class, and every function holding their ids, takes it (`arena:
+Arena` to read nodes, `mut arena: Arena` to build them; where, below), and bridge generates those
+signatures. Each
 wrapper holds its index; the arena outlives every wrapper, since the module holds it.
 
 The generated `Arena` holds a `List` per hierarchy and gives the port only `arena[id]` (a read)
@@ -250,15 +251,26 @@ bridge's, statement for statement. A graph class's struct has its fields as ids 
   own id: a method returning `self` returns `me`, so every case of a union has one signature),
   then the arena: `arena: Arena`, or `mut arena: Arena` when the method builds a node. A method
   builds when its body, or a method or function it calls (by name, so conservatively), calls a
-  graph class's constructor (`graphs.builders`); a method of a hierarchy takes `mut arena` in
-  every class when one class's does;
+  graph class's constructor, reads a graph class's name other than in a hint or an
+  `isinstance` (`map(Lit, xs)`, an alias `Mk = Lit`), or calls a class taken from a value
+  (`type(e)(...)`, `e.__class__(...)`) (`graphs.builders`); a method of a hierarchy takes `mut
+  arena` in every class when one class's does. A port may take `mut arena` where bridge wrote
+  `arena` (refresh accepts it, and the bindings pass the arena as the port takes it), never the
+  reverse, and never `ref arena`;
 - its constructor takes the arena first (`mut` when it builds a node), then the ids: the
   bindings add the node it returns to the arena;
 - a function, or another class's method, whose parameters or result hold ids takes the arena
-  first, the same way.
+  first, the same way;
+- each id a parameter or the result holds has the type and shape bridge wrote (refresh refuses
+  another id, another shape, or an id where the original holds no instance).
 
-A node read through `arena[id]` is borrowed from the arena, so a method that builds (`mut
-arena`) is called on a copy: `arena[e].copy().whnf(e, arena)`.
+A graph hierarchy's union gets, once, a method for each method every class of it has, matching on
+the case and calling that case's struct's method (`arena[e].eval(e, arena)` then works on any
+node); the port may change them, as any method it adds to the union. A node read through
+`arena[id]` is borrowed from the arena, so a method that builds (`mut arena`) is called on a copy:
+`arena[e].copy().whnf(e, arena)`. The copy is the node's, a tuple field's `List` included; a
+port that wants none reads the node's fields through `arena[me]` inside the method instead of
+through `self`.
 
 Indices and no pointers are what the fastest kernels use. A node is never copied into another
 arena, so each node has one index for its whole life, and sharing is exactly what the code built:

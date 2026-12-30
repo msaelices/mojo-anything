@@ -785,8 +785,11 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
             described = describe_unit(target, requested, load_timeout)  # as given: a module name keeps its package
         except BridgeFailed as e:
             return refuse(path, 0, "import", f"cannot be imported, so nothing can be recorded: {e}")
-    unfit = {name: {"kind": "blocks", "what": "record", "path": path.name,
-                    "why": "no such exported function or class in the unit" if why == "is not an exported function of the unit" else f"record cannot observe it: it {why}",
+    # A reason the arena gives (docs/hierarchies.md, part 2) is not record's: it says so.
+    arena_reasons = set(described.get("arena_reasons", ()))
+    unfit = {name: {"kind": "blocks", "what": "fields holding instances" if name in arena_reasons else "record", "path": path.name,
+                    "why": "no such exported function or class in the unit" if why == "is not an exported function of the unit"
+                    else f"it {why}" if name in arena_reasons else f"record cannot observe it: it {why}",
                     "line": source.functions[name].lineno if name in source.functions else 0, "function": name}
              for name, why in described["skipped"].items()}
 
@@ -803,6 +806,9 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
         if fn.get("arena"):  # it takes or returns instances of a graph class (docs/hierarchies.md, part 2)
             from mojo_anything import graphs
 
+            # Their port takes the arena and ids: part 1's rule for a function using a
+            # hierarchy's instances is not theirs.
+            findings = [f for f in findings if not f["what"].startswith("hierarchy instances (")]
             findings.append({"kind": "blocks", "what": "fields holding instances", "why": graphs.NOT_BUILT,
                              "path": path.name, "line": node.lineno, "function": name})
         per_function[name] = findings
@@ -812,8 +818,18 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
     per_class, plans = _judge_classes(analysis, source, path, class_names, explicit=bool(functions or class_names))
     for name, why in described.get("skipped_classes", {}).items():
         if name in per_class and not plans[name].hierarchy:  # a hierarchy's class: its plan says why
-            per_class[name].insert(0, {"kind": "blocks", "what": "record", "path": path.name, "line": plans[name].line, "function": name,
-                                       "why": f"record cannot observe it: {why}"})
+            arena = name in arena_reasons
+            per_class[name].insert(0, {"kind": "blocks", "what": "fields holding instances" if arena else "record", "path": path.name,
+                                       "line": plans[name].line, "function": name, "why": f"it {why}" if arena else f"record cannot observe it: {why}"})
+    for name, info in described.get("classes", {}).items():
+        # A class that is not a graph class but takes or returns their instances: its port takes
+        # the arena, whose bindings are not written yet (docs/hierarchies.md, part 2).
+        fns = [info["init"], *info["methods"].values(), *info.get("copies", {}).values()]
+        if name in per_class and "node" not in info and any(fn.get("arena") for fn in fns):
+            from mojo_anything import graphs
+
+            per_class[name].append({"kind": "blocks", "what": "fields holding instances", "path": path.name, "line": plans[name].line,
+                                    "function": name, "why": graphs.NOT_BUILT})
     chosen_classes = set(class_names) if (functions or class_names) else set(per_class)
     for name in sorted(per_class):
         verdict = _verdict(per_class[name])
