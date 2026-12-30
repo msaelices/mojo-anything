@@ -234,18 +234,18 @@ it is refused, a reference held across an `add` is refused (the `List` may move)
 that wants a node of its own writes `arena[id].copy()`. The getter takes a read-only `self`:
 with `ref self` the same getter is mutable, so bridge generates it and refresh checks it is
 unchanged. Mojo has no private fields (a struct's storage fields can be assigned from anywhere),
-so gate refuses, in the port's files, any mention of the storage fields (one `List` per
-hierarchy) outside the generated `Arena`, any id built by hand or its index read (`ExprId(k)`,
-`id.i`), and any pointer, `rebind`, `bitcast` or origin cast taken from an `Arena` value or from
+so in the port's files, outside the code bridge generates (the `Arena` and the id structs), gate
+refuses any mention of the storage fields (one `List` per hierarchy), any id built by hand or its
+index read (`ExprId(k)`, `id.i`), and any pointer, `rebind`, `bitcast` or origin cast taken from an `Arena` value or from
 a reference `arena[id]` returns (it points into the storage); each has a selftest row.
 
 Indices and no pointers are what the fastest kernels use. A node is never copied into another
 arena, so each node has one index for its whole life, and sharing is exactly what the code built:
 `App(n, App(n, m))` holds `n` once.
 
-The shim keeps **one wrapper per node** (a `WeakValueDictionary` from (hierarchy, index) to Python object: each hierarchy counts
-from 0), so
-reading the same field twice gives the same object: `app.f is app.f`, `app.f == app.f` and
+The shim keeps **one wrapper per node** (a `WeakValueDictionary` from (hierarchy, index) to
+Python object: each hierarchy counts from 0), so reading the same field twice gives the same
+object: `app.f is app.f`, `app.f == app.f` and
 `{app.f: 1}[app.f]` behave as in the original, for classes with identity equality too. Two nodes
 built apart are two objects, as in Python (`App(n, n) == App(n, n)` is `False` without an `__eq__`),
 unless the port shares them, which the recording catches (below).
@@ -287,7 +287,8 @@ it too: an unshared DAG can be exponentially larger.
   cannot (module-level instance constants and mutable module state are refused), so the bindings
   note each hierarchy's length in the arena before each call, and every node in `ok`,
   `args_after`, `kwargs_after` and `self_after` must either be met by the walk of `self`, `args`
-  and `kwargs` or have an index at or above its hierarchy's length. Anything else is a difference, reported as the port's.
+  and `kwargs` or have an index at or above its hierarchy's length. Anything else is a
+  difference, reported as the port's.
 
 ### Checks this part needs
 
