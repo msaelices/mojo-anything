@@ -31,8 +31,8 @@ from pathlib import Path
 from typing import Any
 
 import mojo_anything
-from mojo_anything import _port_worker, bridge, isolate
-from mojo_anything.cases import SIDECAR_FILE, Case, Obj, _atomic_write, _call_key, case_line, decode_value
+from mojo_anything import _port_worker, bridge, graphs, isolate
+from mojo_anything.cases import SCHEMA_GRAPHS, SIDECAR_FILE, Case, _schema, Obj, _atomic_write, _call_key, case_line, decode_value
 from mojo_anything.mojo_types import INT_MAX, INT_MIN
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed
 from mojo_anything.verify import Stale, verify
@@ -563,6 +563,8 @@ def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bo
         if not c_unit:
             raise DiffFailed("the recording is of a C unit, which this command does not take")
         return verified, None, None
+    if _schema(verified.recording.unit) == SCHEMA_GRAPHS:  # until step 5d (docs/hierarchies.md, part 2)
+        raise DiffFailed(f"the recording holds classes whose fields hold instances (recording@4): {graphs.NOT_BUILT}")
     why = bridge.check(port_dir, target, load_timeout=load_timeout)
     if why:
         raise DiffFailed(f"the port folder cannot be trusted: {why}")

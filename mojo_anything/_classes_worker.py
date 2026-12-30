@@ -225,7 +225,7 @@ class Classes:
         self.kinds: dict[type, dict[str, str]] = {}  # analyze's kind of each field: scalar, untyped, container, instance
         self.typed: dict[type, bool] = {}  # typed_only, per class
         self.graph = graph_names(module)  # the graph classes, by name (docs/hierarchies.md, part 2)
-        self.numbered = bool(self.graph)  # a unit with graph classes is recorded numbered (recording@4)
+        self.numbered = False  # numbered (recording@4) only when the caller says so: the recording decides, not the source
         self.begin()
 
     def begin(self, me: Any = None) -> None:
@@ -470,14 +470,17 @@ def plan(cls: type, count: int, seed: int) -> dict:
         a, k = ctor[i % len(ctor)]
         init = draws.fill(a, k, init_params) if init_params else [[encode_value(x) for x in a], {n: encode_value(v) for n, v in k.items()}]
         sequences.append({"cls": cls.__name__, "init": init, "steps": [] if abstract(cls) else steps})  # an abstract class: its constructor raises
-    return {"sequences": sequences[:2] if abstract(cls) else sequences, "abstract": abstract(cls)}
+    # numbered (recording@4) when an instance of a graph class is in its calls: its own, or one drawn
+    return {"sequences": sequences[:2] if abstract(cls) else sequences, "abstract": abstract(cls),
+            "numbered": draws.is_graph(cls) or draws.met_graph}
 
 
 class _Draws:
     """Instances drawn for a call's instance parameters, each a constructor call of the plan
     (`$new`), its own instance parameters drawn the same way. For a graph class (docs/hierarchies.md,
     part 2) the draws build DAGs: an instance built earlier in the call again (`{"$new": name}`),
-    or an equal one built apart, so a port that breaks or adds sharing differs; `None` for a
+    or an equal one built apart, so a port that breaks or adds sharing among a call's arguments
+    differs; `None` for a
     parameter that may be None, and tuples of instances."""
 
     DEPTH = 3  # nested constructor calls, at most, before only instances without instance parameters are drawn
@@ -487,6 +490,7 @@ class _Draws:
         self.count, self.seed, self.rng = count, seed, rng
         self.module = sys.modules[cls.__module__]
         self.graph = graph_names(self.module)
+        self.met_graph = False  # an instance of a graph class drawn: the class is recorded numbered
         self._calls: dict[type, tuple[list, list]] = {}
 
     def is_graph(self, cls: type) -> bool:
@@ -550,6 +554,7 @@ class _Draws:
         a, k = self.rng.choice(calls)
         spec = [other.__name__, *self.fill(a, k, params, depth + 1, named)]
         if self.is_graph(other):
+            self.met_graph = True
             label = f"n{len(named)}"
             named.append((label, other, spec))
             spec = [*spec, label]
@@ -600,7 +605,7 @@ def _instance_params(cls: type, method: str) -> list[tuple[int, str, type, str]]
 def run(module, classes: Classes, seq: dict) -> list[dict]:
     """Run one sequence: the case lines (without `src`), the constructor's first. Raises
     NotRecordable when a state breaks a rule or the fields are not the whole state. `numbered`
-    in `seq`: whether its encodings are numbered (recording@4), the unit's own way when absent."""
+    in `seq`: whether its encodings are numbered (recording@4); not when absent."""
     cls = getattr(module, seq["cls"])
     classes.register(cls)
     init_args, init_kwargs = seq["init"]
@@ -636,7 +641,7 @@ def rerun(module, classes: Classes, cls_name: str, method: str, state_enc: dict,
           numbering: bool | None = None) -> dict:
     """One method call on an instance rebuilt from a recorded state (in a process of its own, so
     its effects cannot reach the recorded run). The state and the arguments are one case's, decoded
-    together (`numbering`: whether they are numbered, the unit's own way when None)."""
+    together (`numbering`: whether they are numbered; not when None)."""
     cls = getattr(module, cls_name)
     classes.register(cls)
     line, _ = _call(classes, cls, None, method, args, kwargs, state_enc=state_enc, numbering=numbering)
@@ -704,6 +709,8 @@ def _decode_args(classes: Classes, cls: type, args_enc: list, kwargs_enc: dict) 
                     raise NotRecordable(f"{{\"$new\": {new!r}}} names no instance built earlier in the call")
                 return names[new]
             name, a, k, *label = new
+            if label and label[0] in names:
+                raise NotRecordable(f"the name {label[0]!r} is given to two instances in one call: give each its own")
             other = getattr(module, name)
             classes.register(other)
             if label and not classes.is_graph(other):
@@ -735,7 +742,7 @@ def _call(classes: Classes, cls: type, obj: Any, method: str, args_enc: list, kw
           state_enc: dict | None = None, numbering: bool | None = None) -> tuple[dict, Any]:
     """One call: on `obj`, on an instance rebuilt from `state_enc`, or the constructor (neither).
     The case is decoded and encoded whole, each in its walk order (recording@4, when `numbering`
-    or the unit's own way says so): self, the arguments, then the outcome and the states after."""
+    says so): self, the arguments, then the outcome and the states after."""
     on = classes.numbered if numbering is None else numbering
     classes.begin(obj)
     with numbered(on):

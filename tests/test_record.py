@@ -1062,6 +1062,52 @@ def test_given_nodes_are_shared_in_the_inputs(tmp_path):
         record(unit, tmp_path / "rec2", functions=["Expr"], count=0, inputs=inputs)
 
 
+def test_a_graph_class_next_to_others_leaves_their_recording_as_it_was(tmp_path):
+    """The recording decides the numbering, not the source: a class recorded next to a graph
+    class it never meets is written unnumbered, and the tools that call the original without
+    saying (fuzz, gate) read and run its lines; a recording@4 is refused by diff until 5d."""
+    from mojo_anything import diff
+    from mojo_anything.record import Original, call_original
+
+    unit = _unit(tmp_path, GRAPH_UNIT + """
+
+    class Pair:
+        def __init__(self, x: int, y: int):
+            self.x = x
+            self.y = y
+
+        def plus(self, other: "Pair") -> "Pair":
+            return Pair(self.x + other.x, self.y + other.y)
+    """)
+    record(unit, tmp_path / "rec", functions=["Pair"], count=20)
+    header = json.loads((tmp_path / "rec" / "recording.json").read_text())
+    assert header["schema"] != "mojo-anything/recording@4" and set(header["unit"]["classes"]) == {"Pair"}
+    verify(tmp_path / "rec", unit)
+    original, registered = Original(unit, 10, 30), set()
+    try:
+        for line in _lines(tmp_path / "rec"):
+            status, answer = call_original(original, line["fn"], line["args"], line["kwargs"], line.get("self"), registered)
+            assert status == "ok" and "refused" not in answer, (line, answer)
+    finally:
+        original.close()
+    record(unit, tmp_path / "all", count=20)
+    assert json.loads((tmp_path / "all" / "recording.json").read_text())["schema"] == "mojo-anything/recording@4"
+    with pytest.raises(diff.DiffFailed, match="recording@4"):
+        diff.preflight(tmp_path / "all", tmp_path / "port", unit, isolation=False, load_timeout=30)
+
+
+@pytest.mark.parametrize("init, why", [
+    ([{"$new": ["Lit", [1], {}, "x"]}, {"$new": ["Lit", [2], {}, "x"]}], "given to two instances"),
+    ([{"$dict": [["k", {"$new": ["Lit", [1], {}]}]]}, {"$new": ["Lit", [2], {}]}], "inside a dict"),
+])
+def test_given_instances_are_refused_when_misplaced(tmp_path, init, why):
+    unit = _unit(tmp_path, GRAPH_UNIT)
+    inputs = tmp_path / "inputs.jsonl"
+    inputs.write_text(json.dumps({"seq": {"cls": "Add", "init": [init, {}], "steps": []}}) + "\n")
+    with pytest.raises(RecordFailed, match=why):
+        record(unit, tmp_path / "rec", functions=["Expr"], count=8, inputs=inputs)
+
+
 @pytest.mark.parametrize("change, why", [
     ("if isinstance(self.a, Lit): self.a.v = 0", "changes a Lit once built"),  # a node of self, changed in place
     ("if isinstance(e, Lit): e.v = 0", "changes a Lit once built"),  # an argument

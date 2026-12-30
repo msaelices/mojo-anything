@@ -365,8 +365,7 @@ def handle(state: State, target: str, request) -> object:
                 if refused is not None:
                     del planned[name]
                     skipped[name] = f"refused with its hierarchy: {refused} {skipped[refused]}"
-        # A unit with graph classes is recorded numbered (recording@4): its lines are.
-        return {"module": module.__name__, "classes": planned, "skipped": skipped, "numbered": bool(cw.graph_names(module))}
+        return {"module": module.__name__, "classes": planned, "skipped": skipped}
     if kind in ("run_seq", "rerun_step", "register_classes") and state.classes is None:
         state.classes = cw.Classes(state.module)
     if kind == "register_classes":
