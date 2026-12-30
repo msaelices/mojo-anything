@@ -816,17 +816,17 @@ def _declared_methods(code: str, spec: dict) -> list[tuple[str, int, int, str, s
     """Methods of bridged classes (#158) in port.mojo whose parameter or result types name
     PythonObject: (name, first line, last line, signature, struct), as `_regions` gives a
     function's. A method declares the Python its body runs as a function does. Only the
-    definition bridge binds (the first of a name; the first `__init__` without `from_state`):
-    another overload, a helper method, a union's method or a field declares nothing. Nor does a
-    special method: an operator calls it (`a + b`, `len(a)`) without naming it, so no reading of
-    the code finds its callers."""
+    definition bridge binds (the first of a name): another overload, a helper method, a union's
+    method or a field declares nothing. Nor does a special method or a constructor: an operator
+    (`a + b`, `len(a)`) or an initializer list (`{n}`, `var b: Box = {n}`) calls one without
+    naming it, so no reading of the code finds its callers."""
     from mojo_anything import bridge_classes
 
     classes = spec.get("classes") or {}
     if not classes:
         return []
     lay = class_layout(spec.get("functions", {}), classes)
-    bound = {(lay[n]["struct"] if n in lay else mojo_name(n)): {"__init__", *map(mojo_name, info["methods"])} - PORTED_SPECIAL
+    bound = {(lay[n]["struct"] if n in lay else mojo_name(n)): set(map(mojo_name, info["methods"])) - PORTED_SPECIAL - {"__init__"}
              for n, info in classes.items()}
     out = []
     for struct, found in bridge_classes.parse_structs(code, lambda text: {}).items():
@@ -840,8 +840,6 @@ def _declared_methods(code: str, spec: dict) -> list[tuple[str, int, int, str, s
         for name, a, b, signature in _regions(dedented):
             if name not in bound[struct] or name in seen:
                 continue
-            if name == "__init__" and re.search(r"\bfrom_state\s*:", signature):
-                continue  # the initializer from a recorded state, generated: not what callers build with
             seen.add(name)
             if _declares(signature)[0]:
                 out.append((name, first + a - 1, first + b - 1, signature, struct))
@@ -862,12 +860,7 @@ def _python_objects(rel: str, code: str, declared: set[str], own: bool,
     tests = Path(rel).name.startswith("test_")
     uses = [] if tests else [(name, re.compile(rf"(?<!\w)(?<!def ){name}\b")) for name in sorted(declared)]
     # A declared method's name after a dot (`self.m(`, `h.m`), from code no type declares.
-    uses += [] if tests else [(f".{m}", re.compile(rf"\.\s*{m}\b")) for m in sorted({m[0] for m in methods} - {"__init__"})]
-    # A declaring constructor: a call builds through it (`Box(...)`, `Self(...)`, `Box.__init__`).
-    uses += [] if tests else [(struct, re.compile(rf"(?<!struct )(?<!case )(?<!case \.)\b(?:{struct}|Self)\s*\(|\.\s*__init__\b"
-                                         # another name for it: an import alias, a comptime alias
-                                         rf"|\b{struct}\s+as\b|=\s*{struct}\s*$"))
-                              for struct in sorted({m[4] for m in methods if m[0] == "__init__"})]
+    uses += [] if tests else [(f".{m}", re.compile(rf"\.\s*{m}\b")) for m in sorted({m[0] for m in methods})]
     # Lines of port.mojo: in another file the names are only calls.
     in_method = {n for m in methods for n in range(m[1], m[2] + 1)} if own else set()
     for _, first, _, signature, _ in methods if own else []:
