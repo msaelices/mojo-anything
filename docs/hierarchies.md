@@ -224,8 +224,8 @@ variables (the matrix's `global-variables`), so the arena is a value of a genera
 that the bindings create once, inside a Python object the shim module holds, and pass to the
 port: every method of a graph class, and every function holding their ids, takes it (`arena:
 Arena` to read nodes, `mut arena: Arena` to build them; where, below), and bridge generates those
-signatures. Each
-wrapper holds its index; the arena outlives every wrapper, since the module holds it.
+signatures. Each wrapper holds its index; the arena outlives every wrapper, since the module
+holds it.
 
 The generated `Arena` holds a `List` per hierarchy and gives the port only `arena[id]` (a read)
 and `arena.add(node) -> ExprId` (an append that returns the new index), each overloaded on the
@@ -416,9 +416,9 @@ Each step is its own pull request, gated by the checks above.
    indices, a `List` per hierarchy, `arena[id]` a read-only reference. Then the stubs
    (`port.mojo`'s `Arena`, the id structs, the fields and the `me` and `arena` parameters, a
    field of two hierarchies refused, refresh's checks; bridge build, and analyze for the classes
-   and the functions holding ids, still refuse them with `graphs.NOT_BUILT`), then the bindings (the module's arena, the wrapper
-   table keyed by (hierarchy, index), `_state` with each index's hierarchy, numbered by the walk,
-   and each hierarchy's length noted before a call).
+   and the functions holding ids, still refuse them with `graphs.NOT_BUILT`), then the bindings
+   (the module's arena, the wrapper table keyed by (hierarchy, index), `_state` with each index's
+   hierarchy, numbered by the walk, and each hierarchy's length noted before a call).
    5d. diff, fuzz, gate and bench take `recording@4`; gate's arena rules (the storage fields, an
    id built by hand or its index read, a pointer into the storage) and their selftest rows; the
    sharing selftest rows; analyze stops refusing graph classes (`graphs.NOT_BUILT` goes).
