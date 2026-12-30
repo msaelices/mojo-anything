@@ -1362,6 +1362,12 @@ NODE = "class Node:\n    def __init__(self, v: int, nxt: \"Node | None\"):\n    
     ("\n\nif True:\n    EMPTY = Node(0, None)\n", "module-level instance", "builds an instance of Node at module level"),
     ("\n\nprint(E := Node(0, None))\n", "module-level instance", "builds an instance of Node at module level"),
     ("\n    def grow(self, v: int) -> None:\n        self.nxt = Node(v, None)\n", "field nxt changed", "is assigned or deleted outside __init__"),
+    # Second round: a node through a call, and what runs at load beyond statements.
+    ("\n\ndef walk(ns: list[Node]) -> int:\n    seen = set()\n    for i, n in enumerate(ns):\n        seen.add(n)\n    return len(seen)\n", "identity", "uses an instance as a set member"),
+    ("\n\ndef dfs(ns: list[Node]) -> int:\n    seen = set()\n    todo = [ns[0]]\n    while todo:\n        n = todo.pop()\n        seen.add(n)\n    return len(seen)\n", "identity", "uses an instance as a set member"),
+    ("\n\ndef vals(d: dict[str, Node]) -> int:\n    seen = set()\n    for k, n in d.items():\n        seen.add(n)\n    return len(seen)\n", "identity", "uses an instance as a set member"),
+    ("\n    def kid(self):\n        return self.nxt\n\n\ndef k(n: Node) -> int:\n    return len({n.kid()})\n", "identity", "uses an instance as a set member"),
+    ("\n\ndef f(n: Node = Node(0, None)) -> int:\n    return n.v\n", "module-level instance", "builds an instance of Node at module level"),
 ])
 def test_a_graph_class_changed_or_used_by_identity_is_refused(tmp_path, extra, what, why):
     blocks = _graph_blocks(tmp_path, NODE + extra)
@@ -1416,4 +1422,12 @@ def test_a_field_name_shared_with_another_class_does_not_refuse_a_graph_class(tm
 
 def test_is_true_and_is_false_are_no_identity_of_a_node(tmp_path):
     blocks = _graph_blocks(tmp_path, NODE + "\n    def flag(self, b: bool) -> bool:\n        return b is True or b is not False\n")
+    assert not [f for f in blocks if f["what"] == "identity"], blocks
+
+
+def test_a_call_known_to_return_a_scalar_holds_no_node_and_a_local_id_is_no_identity(tmp_path):
+    source = (NODE + "\n    def size(self) -> int:\n        return 1\n\n\n"
+              "def count(n: Node) -> int:\n    return len({n.size(), len([n])})\n\n\n"
+              "def first(row: list) -> int:\n    id = row[0]\n    return id\n")
+    blocks = _graph_blocks(tmp_path, source)
     assert not [f for f in blocks if f["what"] == "identity"], blocks

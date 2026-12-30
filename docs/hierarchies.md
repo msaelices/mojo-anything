@@ -326,12 +326,14 @@ Each step is its own pull request, gated by the checks above.
      `delattr`, `object.__setattr__`, and a container field changed in place outside it;
    - identity: `is` or `is not` with no `None`, `True`, `False` or `...` side, any use of `id`,
      `operator.is_`, `weakref`, and an instance built anywhere the module runs when it loads (an
-     `if`, a `try`, a walrus included);
+     `if`, a `try`, a walrus, a default argument or a decorator included);
    - for a class without its own `__eq__` and `__hash__`, an instance as a set member, a dict key,
      an `in`, `index`, `count` or `remove` operand, hashed (`set`, `frozenset`, `dict.fromkeys`,
      `hash`), or the argument of a `functools.cache` or `lru_cache` function. What may hold one
      is what the code shows: a parameter, local or loop variable whose hint or value names such a
-     class, a field holding instances, a call building one or hinted to return one, `self`.
+     class, a field holding instances, a call building one or hinted to return one, `self`, and
+     any other call given or called on one (`enumerate(ns)`, `todo.pop()`, `d.items()`) unless
+     it is a built-in or a function of the unit known to return something else.
    `==` stays allowed, as above; for a class without its own `__eq__` it compares identity, so
    the port's equality for such a class must compare arena indices (bridge, 5c). Until record,
    bridge, diff, fuzz and gate port them, every graph class is refused with that reason

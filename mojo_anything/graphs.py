@@ -131,14 +131,24 @@ def _module_level(tree: ast.Module) -> list[ast.AST]:
     methods (a class body itself runs, so it is walked)."""
     out = []
 
+    def at_definition(fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> list[ast.AST]:
+        """What runs when a def or lambda is defined: its defaults and decorators, not its body."""
+        return [*fn.args.defaults, *[d for d in fn.args.kw_defaults if d is not None], *getattr(fn, "decorator_list", [])]
+
     def visit(node: ast.AST) -> None:
         out.append(node)
         for child in ast.iter_child_nodes(node):
-            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                for d in at_definition(child):
+                    visit(d)
+            else:
                 visit(child)
 
     for stmt in tree.body:
-        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in at_definition(stmt):
+                visit(d)
+        else:
             visit(stmt)
     return out
 
@@ -151,6 +161,9 @@ def _own_eq_and_hash(name: str, classes: dict[str, ast.ClassDef]) -> bool:
 
 IDENTITY_CONSTANTS = (None, True, False, Ellipsis)
 # Calls that hash their argument, or key a set or dict by it.
+# Built-ins whose result is never one of their arguments.
+SCALAR_CALLS = {"len", "isinstance", "issubclass", "bool", "int", "float", "str", "repr", "print", "abs", "round", "sum",
+                "any", "all", "ord", "chr", "format", "type", "callable", "hasattr", "divmod", "pow"}
 HASHING_CALLS = {"set", "frozenset", "hash"}
 HASHING_METHODS = {"add", "discard", "get", "setdefault", "pop", "fromkeys", "remove", "index", "count"}
 
@@ -177,7 +190,9 @@ def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -
     def own_self(t: ast.Attribute, node) -> tuple[bool, bool]:
         """(in an __init__ of a graph class on its own self, on self of a class outside the graph)."""
         cls, fn = owner_of(node)
-        on_self = fn is not None and isinstance(t.value, ast.Name) and t.value.id == _selfname(fn) and cls in classes
+        on_self = (fn is not None and isinstance(t.value, ast.Name) and t.value.id == _selfname(fn) and cls in classes
+                   and not any(ast.unparse(d).split(".")[-1] in ("staticmethod", "classmethod") for d in fn.decorator_list)
+                   and not any(isinstance(n, ast.Name) and n.id == t.value.id and isinstance(n.ctx, ast.Store) for n in ast.walk(fn)))
         return (on_self and fn.name == "__init__" and cls in graph, on_self and cls not in graph)
 
     # Immutability: no field assigned or deleted outside an __init__ of a graph class, on any
@@ -219,6 +234,18 @@ def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -
                 refuse(by_field[changed.attr], node.lineno, f"field {changed.attr} changed",
                        f"`{ast.unparse(changed)}` is changed in place outside __init__: a node of the arena never changes once built")
 
+    def binds_id(scope: ast.AST, deep: bool) -> bool:
+        nodes = ast.walk(scope) if deep else [n for stmt in getattr(scope, "body", []) for n in ast.walk(stmt)
+                                                if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+        return any(isinstance(n, ast.Name) and n.id == "id" and isinstance(n.ctx, ast.Store) or isinstance(n, ast.arg) and n.arg == "id"
+                   or isinstance(n, (ast.FunctionDef, ast.alias)) and (getattr(n, "asname", None) or getattr(n, "name", None)) == "id"
+                   for n in nodes)
+
+    def rebinds_id(node) -> bool:
+        """`id` is the unit's own name here: bound in the module, or in the function it is read in."""
+        _, fn = owner_of(node)
+        return binds_id(tree, False) or fn is not None and binds_id(fn, True)
+
     # Identity: no `is` between instances, no id(), no module-level instance, no weakref.
     for node in ast.walk(tree):
         if isinstance(node, ast.Compare):
@@ -228,7 +255,7 @@ def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -
                                                                     and type(x.value) in (type(None), bool, type(Ellipsis)) for x in (a, b)):
                     refuse(graph, node.lineno, "identity", f"`{ast.unparse(node)}` compares by identity: the port's nodes keep it only "
                                                            "partly (docs/hierarchies.md, part 2); compare with `is None` or `==`")
-        elif isinstance(node, ast.Name) and node.id == "id" and isinstance(node.ctx, ast.Load):
+        elif isinstance(node, ast.Name) and node.id == "id" and isinstance(node.ctx, ast.Load) and not rebinds_id(node):
             refuse(graph, node.lineno, "identity", "id reads an object's identity, which the port's nodes keep only partly")
         elif isinstance(node, ast.Attribute) and node.attr in ("is_", "is_not") or isinstance(node, ast.alias) and node.name in ("is_", "is_not"):
             refuse(graph, getattr(node, "lineno", 1), "identity", "operator.is_ compares by identity, which the port's nodes keep only partly")
@@ -250,6 +277,9 @@ def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -
         return out
     returns = {f.name: _names(f.returns) & hashed_by_identity for f in ast.walk(tree)
                if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and _names(f.returns) & hashed_by_identity}
+    # Functions and methods of the unit hinted to return something else than a node.
+    scalar_returns = {f.name for f in ast.walk(tree) if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+                      and f.returns is not None and not _names(f.returns) & set(classes)} - set(returns)
     node_fields = instance_fields(graph, classes)  # read through any receiver: such a field may hold one
     for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
         cls, _ = owner_of(fn)
@@ -271,6 +301,12 @@ def rules(graph: set[str], classes: dict[str, ast.ClassDef], tree: ast.Module) -
                     return {callee}
                 if callee in returns:
                     return returns[callee]
+                if callee in SCALAR_CALLS or callee in scalar_returns:
+                    return set()
+                # Anything else may hand back what it was given or called on: `enumerate(ns)`,
+                # `ns.pop()`, `d.items()`, `max(ns, key=f)`, `n.kid()`.
+                inputs = [*e.args, *([e.func.value] if isinstance(e.func, ast.Attribute) else [])]
+                return {c for x in inputs for c in holds(x)}
             if isinstance(e, (ast.Tuple, ast.List, ast.Set, ast.Starred, ast.IfExp, ast.BoolOp, ast.Subscript, ast.GeneratorExp,
                               ast.ListComp, ast.SetComp)):
                 return {c for child in ast.iter_child_nodes(e) if isinstance(child, ast.expr) for c in holds(child)}
