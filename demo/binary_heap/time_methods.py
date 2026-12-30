@@ -40,10 +40,11 @@ for n in (10, 1_000, 100_000):
     ):
         times = []
         for module in (original, port):
-            h = filled(module, values)
-            calls = 2000
-            best = min(timeit.repeat(lambda: work(h), number=calls, repeat=5)) / calls
-            times.append(best)
+            calls, runs = 2000, []
+            for _ in range(5):  # a fresh heap of n values per run: the calls add up to 2000 more
+                h = filled(module, values)
+                runs.append(timeit.timeit(lambda: work(h), number=calls) / calls)
+            times.append(min(runs))
         print(f"| {label} | {n:,} | {fmt(times[0])} | {fmt(times[1])} | {times[0] / times[1]:.1f}x |")
     t = []
     for module in (original, port):

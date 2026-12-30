@@ -82,7 +82,7 @@ struct BinaryHeap(Copyable, Movable, Writable):
 
     def perc_up(mut self, var index: Int) raises:
         """Original: perc_up(index: 'int') -> 'None'."""
-        while index // 2 > 0:  # Int's // floors, as Python's
+        while index // 2 > 0:
             var i = _at(self.heap, index)
             var parent = _at(self.heap, index // 2)
             if self.heap[i] < self.heap[parent]:
@@ -94,14 +94,17 @@ struct BinaryHeap(Copyable, Movable, Writable):
     def insert(mut self, val: Int) raises:
         """Original: insert(val: 'int') -> 'None'."""
         self.heap.append(val)
+        if self.current_size == Int.max:
+            # Python's size goes on to 2**63, which no Int holds, and perc_up then cannot index
+            # with it. Only a caller setting current_size reaches this: the methods never do.
+            raise Error(_CANNOT_FIT)
         self.current_size = self.current_size + 1
         self.perc_up(self.current_size)
 
     def perc_down(mut self, var index: Int) raises:
         """Original: perc_down(index: 'int') -> 'None'."""
-        while (
-            index <= self.current_size // 2
-        ):  # 2 * index <= current_size, without overflow
+        # 2 * index <= current_size, without overflow.
+        while index <= self.current_size // 2:
             var smaller_child = self._min_child(index)
             var c = _at(self.heap, smaller_child)
             var i = _at(self.heap, index)
@@ -114,19 +117,21 @@ struct BinaryHeap(Copyable, Movable, Writable):
 
         A Python int: from index 2**62 on, `2 * index` is beyond 64 bits.
         """
-        if index > (self.current_size - 1) // 2 and index > Int.max // 2:
+        if self._childless(index) and index > Int.max // 2:
             return PythonObject(index) * 2
         return PythonObject(self._min_child(index))
 
+    def _childless(self, index: Int) -> Bool:
+        # 2 * index + 1 > current_size, that is 2 * index >= current_size, without overflow
+        # (Int's // and % floor, as Python's).
+        return index >= self.current_size // 2 + self.current_size % 2
+
     def _min_child(self, index: Int) raises -> Int:
-        # 2 * index + 1 > current_size, without overflow.
-        if index > (self.current_size - 1) // 2:
-            return (
-                2 * index
-            )  # perc_down calls it with index <= current_size // 2
-        if (
-            index < Int.min // 2
-        ):  # 2 * index is beyond 64 bits: Python cannot index with it
+        if self._childless(index):
+            # perc_down calls it with index <= current_size // 2: no overflow there.
+            return 2 * index
+        if index < Int.min // 2:
+            # 2 * index is beyond 64 bits: Python cannot index with it.
             raise Error(_CANNOT_FIT)
         var left = _at(self.heap, 2 * index)
         var right = _at(self.heap, 2 * index + 1)
