@@ -275,7 +275,8 @@ def bench(
         raise BenchFailed("--min-time must be positive")
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
     try:
-        verdict = diff.diff(recording_dir, port_dir, target, known_diffs=known_diffs, load_timeout=load_timeout, isolation=isolation)
+        verdict = diff.diff(recording_dir, port_dir, target, known_diffs=known_diffs, load_timeout=load_timeout, isolation=isolation,
+                            c_rerun=False)  # the recording's own machine (#152)
         verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
     except DiffFailed as e:
         raise BenchFailed(str(e)) from None

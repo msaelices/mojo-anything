@@ -1,11 +1,12 @@
 """diff on a C unit (#19, step 2): its port.mojo built as a shared library and called like the original."""
 
+import json
 import shutil
 from pathlib import Path
 
 import pytest
 
-from mojo_anything import diff, isolate
+from mojo_anything import cases, diff, fuzz, isolate
 from mojo_anything.c_record import record_c
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -168,3 +169,70 @@ def test_a_port_folder_with_a_library_or_a_link_is_refused(recording, tmp_path):
     (port / "other.mojo").symlink_to(PORT / "port.mojo")
     with pytest.raises(diff.DiffFailed, match="holds a link .other.mojo."):
         diff.diff(recording, port, str(SOURCE), isolation=isolate.available())
+
+
+def _made_elsewhere(recording: Path, tmp_path: Path, change, edit=None) -> Path:
+    """A copy of the recording whose fingerprint `change` rewrites (and whose cases `edit` may
+    rewrite), its sidecar's hash recomputed to match: a recording made on another machine."""
+    rec = tmp_path / "elsewhere"
+    shutil.copytree(recording, rec)
+    data = json.loads((rec / cases.SIDECAR_FILE).read_text())
+    change(data["fingerprint"])
+    lines = (rec / cases.CASES_FILE).read_bytes().splitlines(keepends=True)
+    if edit:
+        lines = [edit(line) for line in lines]
+        (rec / cases.CASES_FILE).write_bytes(b"".join(lines))
+    recorded = b"".join(lines[: data["cases"]["count"]])
+    data["cases"]["sha256"] = cases._sha256(cases._header(data["unit"], data["fingerprint"], data["settings"]) + recorded)
+    (rec / cases.SIDECAR_FILE).write_text(json.dumps(data))
+    return rec
+
+
+def test_another_compiler_version_is_taken_once_the_original_gives_every_recorded_result_here(recording, tmp_path):
+    """#152: the compiler's version is a soft fact: diff reruns the original built here, and says so."""
+    rec = _made_elsewhere(recording, tmp_path, lambda f: f.update(compiler="cc (Other) 1.0"))
+    result = diff.diff(rec, PORT, str(SOURCE), isolation=isolate.available())
+    assert result.passed, result.text()
+    assert "compiler was 'cc (Other) 1.0'" in " ".join(result.notes) and "gives all" in " ".join(result.notes)
+
+
+def test_another_o_level_is_taken_too(recording, tmp_path, monkeypatch):
+    """#152: CFLAGS that differ in their -O level alone are soft."""
+    monkeypatch.setenv("CFLAGS", "-O1")
+    result = diff.diff(recording, PORT, str(SOURCE), isolation=isolate.available())
+    assert result.passed, result.text()
+    assert "cflags was '-O2', is '-O1'" in " ".join(result.notes)
+
+
+def test_an_original_that_gives_other_results_here_is_recorded_again(recording, tmp_path):
+    """#152: on a soft difference, an original whose results differ here is no judgement of the port."""
+    def edit(line: bytes) -> bytes:
+        case = json.loads(line)
+        if case["fn"] == "add" and "ok" in case:
+            line = line.replace(b'"ok": %d' % case["ok"], b'"ok": %d' % (case["ok"] + 1), 1)
+        return line
+    rec = _made_elsewhere(recording, tmp_path, lambda f: f.update(compiler="cc (Other) 1.0"), edit)
+    with pytest.raises(diff.DiffFailed, match=r"the original itself behaves differently here .* gives other results on \d+ of \d+ recorded calls \(add\(.*record again here$"):
+        diff.diff(rec, PORT, str(SOURCE), isolation=isolate.available())
+
+
+@pytest.mark.parametrize("cflags", ["-O2 -ffast-math", "-Ofast", "-O2 -DCHECKS"])
+def test_any_flag_but_the_o_level_is_still_stale(recording, monkeypatch, cflags):
+    monkeypatch.setenv("CFLAGS", cflags)
+    with pytest.raises(diff.DiffFailed, match=f"cflags was '-O2', is '{cflags}': record the unit again"):
+        diff.diff(recording, PORT, str(SOURCE), isolation=isolate.available())
+
+
+def test_another_platform_is_still_stale(recording, tmp_path):
+    rec = _made_elsewhere(recording, tmp_path, lambda f: f.update(platform="other-os-arch"))
+    with pytest.raises(diff.DiffFailed, match="platform was 'other-os-arch', is .*: record the unit again"):
+        diff.diff(rec, PORT, str(SOURCE), isolation=isolate.available())
+
+
+def test_fuzz_and_a_diff_for_gate_want_the_recording_s_own_machine(recording, tmp_path):
+    """#152: only diff itself takes a soft difference; gate's diff (c_rerun=False) and fuzz do not."""
+    rec = _made_elsewhere(recording, tmp_path, lambda f: f.update(compiler="cc (Other) 1.0"))
+    with pytest.raises(diff.DiffFailed, match="compiler was 'cc \\(Other\\) 1.0', is .*: record the unit again \\(diff takes"):
+        diff.diff(rec, PORT, str(SOURCE), isolation=isolate.available(), c_rerun=False)
+    with pytest.raises(fuzz.FuzzFailed, match="compiler was 'cc \\(Other\\) 1.0'.*gate, fuzz and bench want the recording's own machine"):
+        fuzz.fuzz(rec, PORT, str(SOURCE), examples=1, isolation=isolate.available())

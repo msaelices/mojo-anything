@@ -617,17 +617,20 @@ def _call_text(case: Case) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
-def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bool, load_timeout: float, c_unit: bool = False):
+def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bool, load_timeout: float, c_unit: bool = False,
+              c_rerun: bool = False):
     """The checks before any case runs, shared with `fuzz`: isolation is available, the recording
     verifies against the original, and the port folder is what bridge built, of the same unit.
     Returns (verified, bridge.json's spec, the shim's path); for a C unit's recording (only when
-    the caller takes one, `c_unit`), (verified, None, None): its port is built by the caller."""
+    the caller takes one, `c_unit`), (verified, None, None): its port is built by the caller.
+    `c_rerun`: a C recording made with another compiler version or -O level is taken once the
+    original, run again here, gives every recorded result (diff's alone, #152: `verify`)."""
     if isolation and not isolate.available():
         raise DiffFailed("OS isolation of the port from the original (Linux Landlock) is not available here. "
                          "--no-isolation runs it with only the in-process guard, which a port can work around; the verdict then says so")
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
     try:
-        verified = verify(recording_dir, target, load_timeout=load_timeout)
+        verified = verify(recording_dir, target, load_timeout=load_timeout, c_rerun=c_rerun)
     except Stale as e:
         hint = ""
         if list(recording_dir.glob("*.bak")):
@@ -661,14 +664,17 @@ def diff(
     load_timeout: float = DEFAULT_LOAD_TIMEOUT,
     isolation: bool = True,
     nonce: str | None = None,
+    c_rerun: bool = True,
 ) -> Result:
     """Compare the port with the recording. Raises `DiffFailed` when the comparison cannot be
     trusted; returns the result otherwise (`passed` says whether every case matched).
 
     `isolation=False` runs the port without OS isolation from the original (only the in-process
     guard), and says so on the first line. `nonce` is echoed in the result, so a caller can tell
-    the result of its own run from any other."""
-    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
+    the result of its own run from any other. `c_rerun=False` (gate's and bench's): a C recording
+    made with another compiler version or -O level is stale, as for fuzz (#152)."""
+    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True,
+                                     c_rerun=c_rerun)
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
     if spec is None:  # a C unit (#19): its port.mojo built as a shared library
         from mojo_anything import c_port
