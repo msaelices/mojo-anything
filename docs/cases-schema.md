@@ -161,8 +161,10 @@ files.
   `{"language": "c", "source": "unit.c", "char": "signed" | "unsigned", "functions": {name: {"params": [...], "returns": {...}}}}`,
   each parameter `{"name", "kind": "scalar" | "string" | "buffer" | "out" | "struct", ...}` with its C
   type, so a later change of a signature is a new recording. The fingerprint holds the unit's files
-  (the source and the headers of its own it includes), the compiler's version and `CFLAGS`, the
-  platform and the locale (`C`); diff alone takes a different compiler version or `-O` level once
+  (the source and the headers of its own it includes), the compiler's `--version` line, `CFLAGS`
+  (`shlex.join`ed), `cc_args` (words given in `CC` after the compiler, only when there are some), the
+  platform and the locale (`C`); diff alone takes a different compiler version (the same compiler)
+  or `-O` level once
   the original, run again here, gives every recorded result ([diff.md](diff.md), #152). A call
   that returned carries `errno`; no other line does. Keyword
   arguments are always empty.

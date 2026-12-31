@@ -577,6 +577,7 @@ class Result:
             ],
             "known_diffs": [{"line": k.line, "fn": k.fn, "reason": k.reason, "used": k.used} for k in self.known],
             "warnings": self.warnings,
+            "notes": self.notes,
         }
 
     def text(self) -> str:

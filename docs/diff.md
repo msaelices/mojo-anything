@@ -24,7 +24,7 @@ A check that cannot run fails (DECISIONS.md V4). `diff` refuses to compare when:
 - the recording is of another unit than `--target`, or is **stale**: a file of the original, a
   helper it imports (also lazily, inside a call), a data file it read, or the Python version or
   platform changed since recording. A recorded file that cannot be found counts as changed.
-  Record the unit again. A different **time zone or locale** alone is not enough: the original
+  Record the unit again. A different **time zone or locale** alone does not make it stale: the original
   runs again here on every recorded call, and the recording is trusted only if every outcome is
   the same (the first line then says "recorded elsewhere (...)"); otherwise it is stale (#78);
 - the port folder is not what the last `bridge build` made (`bridge.check`, with the target:
@@ -142,7 +142,8 @@ the path into the value (`args_after[0][2]`, `ok.key`) and, for text, the charac
 `differ`, `undefined`, the recording's `settings`, `timeout` (when overridden), `isolated`,
 `python_calls`, `run` (a nonce, and the hashes of the recorded cases and of the extension compared),
 `groups` (with `fn`, `channel`, `count`, `examples`), `known_diffs` (each with how many cases it
-accepted) and `warnings`. If diff cannot run it prints `{"verdict": "error", "error": ...}`.
+accepted), `warnings` and `notes` (what the first line adds from the recording's check: a time
+zone, locale, compiler version or `-O` level the original was run again for). If diff cannot run it prints `{"verdict": "error", "error": ...}`.
 `--out FILE` also writes the JSON there; the file is removed when diff starts and written only when
 it finishes, so an old result is never read as a new one. Every case is compared exactly once and
 the totals must add up, or diff fails.
@@ -200,14 +201,17 @@ fields. An example: `tests/fixtures/c_port/port.mojo`, a port of `tests/fixtures
 
 - **The recording is checked first**: the same source (by name), every file the recording
   fingerprinted (the source and the headers of its own it includes) with the same hash and no new
-  one included, and the same compiler, `CFLAGS` and platform; else it is stale. A different
-  **compiler version or `-O` level** alone (`CFLAGS` that differ in their `-O0`..`-O3`, `-Os`,
-  `-Oz`, `-Og` words only, #152) is not enough: the original is built here and run again on every
-  recorded call. If every outcome is the same, the port is judged against the recording and the
+  one included, and the same compiler, `CFLAGS`, words given in `CC` after the compiler
+  (`cc_args`) and platform; else it is stale. A different **compiler version** (the same
+  compiler's `--version` line but its numbers: gcc to clang stays hard) or **`-O` level** (`CFLAGS`
+  whose words, as the shell splits them and in their order, differ in their `-O`, `-O0`..`-O3`,
+  `-Os`, `-Oz`, `-Og` words only, not one given to another option such as `-Xclang -O3`; #152)
+  alone does not make it stale: the original is built here and run again on every recorded call. If every outcome is the same, the port is judged against the recording and the
   verdict's first line names the facts that differ; otherwise the original itself behaves
   differently here (undefined or implementation-defined behaviour, or the compiler), diff lists
   the calls, and the verdict is "record again here", not a judgement of the port. Any other flag
-  (`-ffast-math`, `-Ofast`, a `-D`), the platform and the locale stay hard. Only diff takes such a
+  (`-ffast-math`, `-Ofast`, a `-D`), a flag given in `CC`, a fact missing from the recording, the
+  platform and the locale stay hard. Only diff takes such a
   recording: gate, fuzz and bench want the recording's own machine. No `bridge build`
   is checked: diff builds `port.mojo` itself, every run, into a scratch folder (`mojo build
   --emit shared-lib`), so the verdict is always of the port as it is. Its warnings are listed.

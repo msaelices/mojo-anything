@@ -1,12 +1,13 @@
 """diff on a C unit (#19, step 2): its port.mojo built as a shared library and called like the original."""
 
 import json
+import re
 import shutil
 from pathlib import Path
 
 import pytest
 
-from mojo_anything import cases, diff, fuzz, isolate
+from mojo_anything import bench, cases, diff, fuzz, isolate, verify
 from mojo_anything.c_record import record_c
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -188,12 +189,26 @@ def _made_elsewhere(recording: Path, tmp_path: Path, change, edit=None) -> Path:
     return rec
 
 
+def _older(fingerprint: dict) -> None:
+    """The same compiler, another version: its `--version` line's first number rewritten."""
+    was = fingerprint["compiler"]
+    fingerprint["compiler"] = re.sub(r"\d+(?:[.\-]\d+)*", "0.1", was, count=1)
+    assert fingerprint["compiler"] != was, was
+
+
 def test_another_compiler_version_is_taken_once_the_original_gives_every_recorded_result_here(recording, tmp_path):
     """#152: the compiler's version is a soft fact: diff reruns the original built here, and says so."""
-    rec = _made_elsewhere(recording, tmp_path, lambda f: f.update(compiler="cc (Other) 1.0"))
+    rec = _made_elsewhere(recording, tmp_path, _older)
     result = diff.diff(rec, PORT, str(SOURCE), isolation=isolate.available())
     assert result.passed, result.text()
-    assert "compiler was 'cc (Other) 1.0'" in " ".join(result.notes) and "gives all" in " ".join(result.notes)
+    assert "compiler was '" in " ".join(result.notes) and "gives all" in " ".join(result.notes)
+
+
+def test_another_compiler_is_still_stale(recording, tmp_path):
+    """#152: only the compiler's version is soft; another compiler is not."""
+    rec = _made_elsewhere(recording, tmp_path, lambda f: f.update(compiler="clang version 19.1.0"))
+    with pytest.raises(diff.DiffFailed, match="compiler was 'clang version 19.1.0', is .*: record the unit again$"):
+        diff.diff(rec, PORT, str(SOURCE), isolation=isolate.available())
 
 
 def test_another_o_level_is_taken_too(recording, tmp_path, monkeypatch):
@@ -202,6 +217,7 @@ def test_another_o_level_is_taken_too(recording, tmp_path, monkeypatch):
     result = diff.diff(recording, PORT, str(SOURCE), isolation=isolate.available())
     assert result.passed, result.text()
     assert "cflags was '-O2', is '-O1'" in " ".join(result.notes)
+    assert "cflags was '-O2', is '-O1'" in " ".join(result.to_json()["notes"])  # --json and --out say it too
 
 
 def test_an_original_that_gives_other_results_here_is_recorded_again(recording, tmp_path):
@@ -211,7 +227,7 @@ def test_an_original_that_gives_other_results_here_is_recorded_again(recording, 
         if case["fn"] == "add" and "ok" in case:
             line = line.replace(b'"ok": %d' % case["ok"], b'"ok": %d' % (case["ok"] + 1), 1)
         return line
-    rec = _made_elsewhere(recording, tmp_path, lambda f: f.update(compiler="cc (Other) 1.0"), edit)
+    rec = _made_elsewhere(recording, tmp_path, _older, edit)
     with pytest.raises(diff.DiffFailed, match=r"the original itself behaves differently here .* gives other results on \d+ of \d+ recorded calls \(add\(.*record again here$"):
         diff.diff(rec, PORT, str(SOURCE), isolation=isolate.available())
 
@@ -229,10 +245,40 @@ def test_another_platform_is_still_stale(recording, tmp_path):
         diff.diff(rec, PORT, str(SOURCE), isolation=isolate.available())
 
 
-def test_fuzz_and_a_diff_for_gate_want_the_recording_s_own_machine(recording, tmp_path):
-    """#152: only diff itself takes a soft difference; gate's diff (c_rerun=False) and fuzz do not."""
-    rec = _made_elsewhere(recording, tmp_path, lambda f: f.update(compiler="cc (Other) 1.0"))
-    with pytest.raises(diff.DiffFailed, match="compiler was 'cc \\(Other\\) 1.0', is .*: record the unit again \\(diff takes"):
+def test_fuzz_bench_and_a_diff_for_gate_want_the_recording_s_own_machine(recording, tmp_path):
+    """#152: only diff itself takes a soft difference; gate's diff (c_rerun=False), fuzz and bench do not."""
+    rec = _made_elsewhere(recording, tmp_path, _older)
+    with pytest.raises(diff.DiffFailed, match="compiler was .*, is .*: record the unit again \\(diff takes"):
         diff.diff(rec, PORT, str(SOURCE), isolation=isolate.available(), c_rerun=False)
-    with pytest.raises(fuzz.FuzzFailed, match="compiler was 'cc \\(Other\\) 1.0'.*gate, fuzz and bench want the recording's own machine"):
+    with pytest.raises(fuzz.FuzzFailed, match="compiler was .*gate, fuzz and bench want the recording's own machine"):
         fuzz.fuzz(rec, PORT, str(SOURCE), examples=1, isolation=isolate.available())
+    with pytest.raises(bench.BenchFailed, match="compiler was .*gate, fuzz and bench want the recording's own machine"):
+        bench.bench(rec, PORT, str(SOURCE), isolation=isolate.available())
+
+
+def test_cc_s_own_flags_are_hard(recording, monkeypatch):
+    """Review of #171: a flag given in CC (CC="cc -ffast-math") is fingerprinted, and stale."""
+    monkeypatch.setenv("CC", "cc -ffast-math")
+    with pytest.raises(diff.DiffFailed, match="cc_args was None, is '-ffast-math': record the unit again$"):
+        diff.diff(recording, PORT, str(SOURCE), isolation=isolate.available())
+
+
+@pytest.mark.parametrize("fact, was, now, soft", [
+    ("cflags", "-O2", "-Ofast", False),
+    ("cflags", "-O2", "-O4", False),
+    ("cflags", "-O2", "-O3 -O0", True),
+    ("cflags", "-O2", "", True),
+    ("cflags", "-O2", "-O", True),
+    ("cflags", "-O2 -fwrapv", "-fwrapv -O3", True),
+    ("cflags", "-fwrapv -fno-strict-aliasing", "-fno-strict-aliasing -fwrapv", False),  # the words keep their order
+    ("cflags", "'-DMSG=a -O0'", "'-DMSG=a -O3'", False),  # one word: a macro's value
+    ("cflags", "-Xpreprocessor -O0", "-Xpreprocessor -O3", False),  # another option's argument
+    ("cflags", None, "-O2", False),
+    ("compiler", None, "cc (GCC) 16.2.1 20260810", False),
+    ("compiler", "cc (GCC) 15.1.0 20250101", "cc (GCC) 16.2.1 20260810", True),
+    ("compiler", "cc (GCC) 16.2.1 20260810", "clang version 19.1.0", False),
+    ("cc_args", None, "-ffast-math", False),
+    ("platform", "linux-x86_64", "linux-aarch64", False),
+])
+def test_which_differences_are_soft(fact, was, now, soft):
+    assert verify._c_soft(fact, was, now) is soft

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -110,18 +111,38 @@ def _rerun(rec: Recording, target: str, load_timeout: float) -> tuple[list[str],
 # The `-O` levels that only change how the original is optimized, not what C says it computes
 # (#152); `-Ofast` turns on `-ffast-math`, so it is not one.
 _O_LEVEL = re.compile(r"-O[0-3sgz]?")
+# Options whose argument is the next word: an `-O` word after one is that option's, not a level.
+_TAKES_NEXT = frozenset({"-Xpreprocessor", "-Xlinker", "-Xassembler", "-Xclang", "-mllvm", "-D", "-U", "-I", "-include",
+                         "-imacros", "-isystem", "-iquote", "-idirafter", "-o", "-x", "-MF", "-MT", "-MQ"})
+# A compiler's `--version` line, its version numbers (and build date) aside: `cc (GCC) 16.2.1 20260810`.
+_VERSION = re.compile(r"\d+(?:[.\-]\d+)*")
 
 
 def _without_o_level(cflags) -> list | None:
-    """CFLAGS's words but its `-O` levels, or None when they are not a string."""
-    return [w for w in cflags.split() if not _O_LEVEL.fullmatch(w)] if isinstance(cflags, str) else None
+    """CFLAGS's words (as `shlex` splits them) but its `-O` levels, or None when they are not a
+    string or do not split. The words keep their order: the same flags in another order differ."""
+    if not isinstance(cflags, str):
+        return None
+    try:
+        words = shlex.split(cflags)
+    except ValueError:
+        return None
+    kept = []
+    for i, w in enumerate(words):
+        if _O_LEVEL.fullmatch(w) and not (i and words[i - 1] in _TAKES_NEXT):
+            continue
+        kept.append(w)
+    return kept
 
 
 def _c_soft(fact: str, was, now) -> bool:
-    """Whether a C fingerprint's fact differs only softly (#152): the compiler's version, or
-    CFLAGS in their `-O` level alone. The platform, the locale, any other flag stay hard."""
+    """Whether a C fingerprint's fact differs only softly (#152): the compiler's version (the
+    same `--version` line but its numbers), or CFLAGS in their `-O` level alone. A missing fact,
+    another compiler, the platform, the locale, CC's own words, any other flag stay hard."""
+    if not isinstance(was, str) or not isinstance(now, str):
+        return False
     if fact == "compiler":
-        return True
+        return _VERSION.sub("#", was) == _VERSION.sub("#", now)
     return fact == "cflags" and _without_o_level(was) is not None and _without_o_level(was) == _without_o_level(now)
 
 
@@ -142,11 +163,11 @@ def _verify_c(rec: Recording, target: str, *, c_rerun: bool = False, load_timeou
         fresh = c_unit.fingerprint(source)
     except c_unit.CUnitError as e:
         raise Stale(f"could not check {target} against the recording: {e}") from None
-    differing = [fact for fact in ("compiler", "cflags", "platform", "locale") if rec.fingerprint.get(fact) != fresh[fact]]
-    soft = [f"{fact} was {rec.fingerprint.get(fact)!r}, is {fresh[fact]!r}" for fact in differing
-            if _c_soft(fact, rec.fingerprint.get(fact), fresh[fact])]
-    problems = [f"{fact} was {rec.fingerprint.get(fact)!r}, is {fresh[fact]!r}" for fact in differing
-                if not _c_soft(fact, rec.fingerprint.get(fact), fresh[fact])]
+    differing = [fact for fact in ("compiler", "cflags", "cc_args", "platform", "locale") if rec.fingerprint.get(fact) != fresh.get(fact)]
+    soft = [f"{fact} was {rec.fingerprint.get(fact)!r}, is {fresh.get(fact)!r}" for fact in differing
+            if _c_soft(fact, rec.fingerprint.get(fact), fresh.get(fact))]
+    problems = [f"{fact} was {rec.fingerprint.get(fact)!r}, is {fresh.get(fact)!r}" for fact in differing
+                if not _c_soft(fact, rec.fingerprint.get(fact), fresh.get(fact))]
     for key, recorded in sorted(rec.fingerprint["files"].items()):
         now = fresh["files"].get(key)
         if now is None:
