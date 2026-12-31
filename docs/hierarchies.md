@@ -464,11 +464,11 @@ Each step is its own pull request, gated by the checks above.
    stay shared; its `arena` check refuses, in the port's own Mojo files outside the block bridge
    writes, the arena's storage fields; an id built by hand (`ExprId(k)`) or its index read (`.i`,
    whatever it is read on: a field of the port's own named `i` must be renamed); another name for
-   an id type or `Arena` (an import `as`, a `comptime`); and a pointer, `rebind`, `bitcast` or
-   origin cast in a statement naming an arena (an `Arena` parameter or variable, `arena`, or a
-   `ref` bound to one in the same function) or an id type, or anywhere in a function given a node
-   (a parameter typed with a node struct, `self` in a node struct's method). It is syntactic: an
-   id written out (`String(me)`, its `write_to`) gives its index back unseen, a known limit.
+   an id type or `Arena` (an import `as`, a `comptime` naming one); and any pointer, `rebind`,
+   `bitcast` or origin cast: a port with graph classes takes none in its own files, everything it
+   needs goes through `arena[id]` (a rule by statement or by function left ways round it: a
+   generic helper, a closure, `ref[_] self`). It is syntactic: an id written out (`String(me)`,
+   its `write_to`) gives its index back unseen, a known limit.
    bench decodes each call's self and arguments as one case and rebuilds them once each, self
    first, on both sides, before the clock starts, and drops each chunk's nodes from the port's
    arena after it (`_mojo_anything_truncate`, above). Last, with analyze and bridge no

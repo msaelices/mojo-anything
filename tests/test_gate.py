@@ -410,24 +410,33 @@ def test_a_port_without_classes_holding_instances_has_no_arena_check(tmp_path):
     ("def f(me: ExprId, nodes: Arena) -> Int:\n    ref n = nodes[me]\n    var p = Pointer(to=n)\n    return 0\n", "takes a pointer"),
     ("def f(k: Int) -> ExprId:\n    return rebind[ExprId](k)\n", "reinterprets"),
     ("def f(me: ExprId, arena: Arena):\n    var m = arena[me].unsafe_mut_cast[True]()\n", "casts an origin"),
-    # Through a helper given a node (`ref` or not), or a node struct's own method.
+    # No pointer at all in a graph port: through a helper given a node (`ref` or not), a node
+    # struct's own method, a generic helper, a closure, a `ref[_] self` (review of #169).
     ("def g(ref n: Expr) -> Int:\n    var p = Pointer(to=n)\n    return 0\n\n\n"
-     "def f(me: ExprId, a: Arena) -> Int:\n    return g(a[me])\n", "in a function given a node"),
-    ("def g(n: Lit) -> Int:\n    return Int(UnsafePointer(to=n))\n", "in a function given a node"),
+     "def f(me: ExprId, a: Arena) -> Int:\n    return g(a[me])\n", "takes a pointer"),
+    ("def g(n: Lit) -> Int:\n    return Int(UnsafePointer(to=n))\n", "takes a pointer"),
     ("struct Lit(Copyable, Movable):\n    var v: Bool\n\n    def addr(self) -> Int:\n        var p = Pointer(to=self)\n        return 0\n",
-     "in a function given a node"),
+     "takes a pointer"),
+    ("def g[T: AnyType](ref x: T) -> Int:\n    var p = Pointer(to=x)\n    return 0\n", "takes a pointer"),
+    ("def f(ref n: Expr) -> Int:\n    def inner() {ref n} -> Int:\n        var p = Pointer(to=n)\n        return 0\n\n    return inner()\n",
+     "takes a pointer"),
+    ("struct Lit(Copyable, Movable):\n    var v: Bool\n\n    def addr(ref[_] self) -> Int:\n        var p = Pointer(to=self)\n        return 0\n",
+     "takes a pointer"),
+    ("def f(x: Int) -> Int:\n    return rebind[Int](x)\n", "reinterprets"),
+    # A parametric alias of an id type, and an alias naming it inside its value.
+    ("comptime Mk[T: AnyType] = ExprId\n\n\ndef f() -> ExprId:\n    return Mk[Int](1)\n", "names an id type or the arena otherwise"),
+    ("comptime Ids = List[ExprId]\n", "names an id type or the arena otherwise"),
 ])
 def test_the_arena_check_refuses_each_way_past_arena_id_and_add(tmp_path, body, why):
     found = gate.arena_misuse(_arena_port(tmp_path, body))
     assert found and why in " ".join(found) and all(f.startswith("port.mojo:") for f in found), found
 
 
-def test_the_arena_check_reads_a_name_bound_to_the_arena_in_its_own_function_only(tmp_path):
+def test_the_arena_check_passes_names_that_only_look_unsafe(tmp_path):
     body = ("def f(me: ExprId, a: Arena) -> Bool:\n    ref n = a[me]\n    return True\n\n\n"
-            # The same names elsewhere, a signature naming an id next to a `ptr` parameter, and a
-            # pointer on a value that is not a node: nothing of the arena.
-            "def g(me: ExprId, data_ptr: Int) -> Int:\n    return data_ptr\n\n\n"
-            "def h(a: Int, n: Int) -> Int:\n    var p = Pointer(to=n)\n    return a\n")
+            # A parameter and a variable named like a pointer, and a comptime of no id type.
+            "def g(me: ExprId, data_ptr: Int) -> Int:\n    var my_ptr = data_ptr\n    return my_ptr\n\n\n"
+            "comptime N = 3\n")
     assert gate.arena_misuse(_arena_port(tmp_path, body)) == []
 
 

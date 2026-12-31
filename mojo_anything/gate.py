@@ -971,9 +971,10 @@ def loose_fields(port_dir: Path) -> list[str] | None:
             if re.search(r"\bPythonObject\b", t)]
 
 
-# What takes a pointer, reinterprets a value or casts an origin: from an arena or a reference
-# into it, the storage itself (docs/hierarchies.md, part 2).
-_UNSAFE = re.compile(r"\b(\w*Pointer|\w*[Pp]tr|unsafe_\w+|rebind|\w*bitcast|\w*origin_cast|as_\w*any_origin|address_of)\b")
+# What takes a pointer, reinterprets a value or casts an origin: a pointer type by its name, the
+# rest as called or parametrized (`rebind[T](x)`, `x.unsafe_ptr()`), so a variable named
+# `data_ptr` is not one (docs/hierarchies.md, part 2).
+_UNSAFE = re.compile(r"\b\w*Pointer\b|\b(?:\w*[Pp]tr|unsafe_\w+|rebind|\w*bitcast|\w*origin_cast|as_\w*any_origin|address_of)\s*[(\[]")
 
 
 def _logical_lines(code: str) -> list[tuple[int, str]]:
@@ -992,44 +993,24 @@ def _logical_lines(code: str) -> list[tuple[int, str]]:
     return out
 
 
-def _arena_names(spec: dict) -> tuple[list[str], set[str]]:
-    """The id types of a port's hierarchies whose fields hold instances, and its node structs: each
-    such hierarchy's union and the struct of each class in it (bridge_classes.layout)."""
-    classes = spec.get("classes", {})
-    ids = sorted({info["node"] for info in classes.values() if info.get("node")})
-    lay = bridge.class_layout(spec.get("functions", {}), classes) if ids else {}
-    nodes = set()
-    for name, info in classes.items():
-        if info.get("node"):
-            nodes |= {lay[name]["union"], lay[name]["struct"]} if name in lay else {bridge.mojo_name(name)}
-    return ids, nodes
-
-
-# A parameter's name and its type's name, in a signature: `mut arena: Arena`, `ref n: Expr`,
-# `ref[o] n: Expr`, `x: Some[T]`.
-_PARAM = re.compile(r"\b(\w+)\s*:\s*(?:Some\[\s*)?(\w+)")
-
-
 def arena_misuse(port_dir: Path) -> list[str] | None:
     """Where the port's own Mojo code, outside the block bridge generates (the id structs and the
     `Arena`), reaches past `arena[id]` and `arena.add(node)` (docs/hierarchies.md, part 2): the
     arena's storage fields; an id built by hand or its index read (`.i`); another name for an id
-    type or for `Arena` (an import `as`, a `comptime`), which the rules below could not follow; a
-    pointer, `rebind`, `bitcast` or origin cast in a statement naming an arena, a reference bound
-    to one in the same function, or an id type; any of those in a function given a node (a
-    parameter typed with a node struct, `self` in a node struct's method), which may be a reference
-    into the arena. None when the port has no class whose fields hold instances. A syntactic
-    check: it reads names, not types, so an id written out (`String(me)`, `write_to`) gives its
-    index back unseen (docs/gate.md)."""
+    type or for `Arena` (an import `as`, a `comptime`), which the rules could not follow; and any
+    pointer, `rebind`, `bitcast` or origin cast at all: a port of such classes needs none, and one
+    could reach a node through a helper, a closure or a generic. None when the port has no class
+    whose fields hold instances. A syntactic check: it reads names, not types, so an id written
+    out (`String(me)`, `write_to`) gives its index back unseen (docs/gate.md)."""
     from mojo_anything import bridge_classes
 
     spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
-    ids, nodes = _arena_names(spec)
+    ids = sorted({info["node"] for info in spec.get("classes", {}).values() if info.get("node")})
     if not ids:
         return None
     arena = bridge_classes.ARENA
     named = "|".join(re.escape(n) for n in [*ids, arena])
-    alias = re.compile(rf"\bimport\b.*\b(?:{named})\s+as\s+\w+|\b(?:comptime|alias)\s+\w+\s*(?::[^=]*)?=\s*(?:{named})\b")
+    alias = re.compile(rf"\bimport\b.*\b(?:{named})\s+as\s+\w+|\b(?:comptime|alias)\s+\w+[^=]*=.*\b(?:{named})\b")
     out = []
     for path in own_mojo_files(port_dir):
         code = bridge._code_only(_read(path))
@@ -1040,31 +1021,7 @@ def arena_misuse(port_dir: Path) -> list[str] | None:
                     at = code.index(block)
                     code = code[:at] + re.sub(r"[^\n]", " ", block) + code[at + len(block):]
         rel = path.relative_to(port_dir)
-        # The scopes the statement is in, innermost last: (indent, the names holding an arena or a
-        # reference into it, given a node?, a node struct?).
-        scopes = [(-1, {"arena"}, False, False)]
         for number, line in _logical_lines(code):
-            text = line.strip()
-            if not text:
-                continue
-            indent = len(line) - len(line.lstrip(" "))
-            while scopes[-1][0] >= indent:
-                scopes.pop()
-            _, held, given_node, in_node_struct = scopes[-1]
-            signature = re.match(r"(?:def|fn)\s+\w+", text) is not None
-            if signature:
-                params = _PARAM.findall(text.split("->")[0])
-                held = held | {"arena"} | {n for n, t in params if t == arena}
-                given_node = any(t in nodes for _, t in params) or (in_node_struct and re.search(r"\(\s*(?:\w+\s+)?self\b", text) is not None)
-                scopes.append((indent, held, given_node, False))
-            elif (m := re.match(r"struct\s+(\w+)", text)):
-                scopes.append((indent, set(held), False, m.group(1) in nodes))
-            else:
-                held.update(n for n, t in _PARAM.findall(text) if t == arena)  # `var a: Arena`
-                if (m := re.match(r"ref\s+(\w+)\s*=\s*(.*)", text)) and \
-                        any(re.search(rf"\b{re.escape(h)}\b", m.group(2)) for h in held | {arena}):
-                    held.add(m.group(1))
-            holders = re.compile(r"\b(?:" + "|".join(re.escape(h) for h in sorted(held)) + rf"|{arena}|{'|'.join(ids)})\b")
             why = []
             if re.search(r"\b_nodes_\w+", line):
                 why.append("reads the arena's storage")
@@ -1075,11 +1032,9 @@ def arena_misuse(port_dir: Path) -> list[str] | None:
                     why.append(f"builds an id ({node}) by hand")
             if re.search(r"\.\s*i\b(?!\s*\()", line):
                 why.append("reads an id's index (`.i`; a field of its own named `i` reads the same: rename it)")
-            if not signature and _UNSAFE.search(line):
-                if holders.search(line):
-                    why.append("takes a pointer, reinterprets or casts an origin from the arena or a reference into it")
-                elif given_node:
-                    why.append("takes a pointer, reinterprets or casts an origin in a function given a node, which may be in the arena")
+            if _UNSAFE.search(line):
+                why.append("takes a pointer, reinterprets or casts an origin: a port of classes whose fields hold instances takes none, "
+                           "everything goes through `arena[id]`")
             if why:
                 out.append(f"{rel}:{number}: {'; '.join(dict.fromkeys(why))}: {' '.join(line.split())[:80]}")
     return out
