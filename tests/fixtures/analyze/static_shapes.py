@@ -12,7 +12,7 @@ class Shape:
         raise NotImplementedError
 
     def describe(self) -> str:
-        return self.name + ": " + str(self.area())
+        return self.name + ": " + str(self.area()) + " (" + str(self.sides) + " sides)"
 
 
 class Circle(Shape):
@@ -40,7 +40,3 @@ class Square(Shape):
 
 def circle_area(c: Circle) -> float:
     return c.area()
-
-
-def square_of(side: float) -> Square:
-    return Square(side)

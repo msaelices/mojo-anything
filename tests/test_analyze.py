@@ -1288,13 +1288,13 @@ def test_an_abstract_root_is_a_hierarchy_and_its_abstract_methods_are_left_out(t
 def test_a_base_only_its_subclasses_use_is_a_union_too():
     """docs/hierarchies.md, part 3: a base whose subclasses are used through their own types alone
     (no field, parameter or result typed with it, no isinstance on it) is ported as part 1's union,
-    as any closed hierarchy; a function taking or returning one of its classes is left out, as for
-    any hierarchy (and a plain class)."""
+    as any closed hierarchy; a function taking one of its classes is left out, as for any hierarchy."""
     report = analyze.analyze_unit(str(FIXTURES / "static_shapes.py"), None, matrix=MATRIX)
     assert report["verdict"] == analyze.PORTABLE, report["findings"]
     assert sorted(report["classes"]) == ["Circle", "Shape", "Square"]
     assert report["classes"]["Circle"]["methods"] == ["__init__", "area", "describe"]
-    assert sorted(report["left_out"]) == ["circle_area", "square_of"] and sorted(report["ported_classes"]) == ["Circle", "Shape", "Square"]
+    assert report["classes"]["Square"]["methods"] == ["__init__", "area", "describe"]  # its own describe, calling super()'s
+    assert sorted(report["left_out"]) == ["circle_area"] and sorted(report["ported_classes"]) == ["Circle", "Shape", "Square"]
 
 
 @pytest.mark.parametrize("source, why", [

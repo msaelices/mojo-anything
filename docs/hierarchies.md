@@ -360,21 +360,26 @@ union. What was checked before designing it further:
 **Part 1 already ports these units.** Such a base and its subclasses are a closed hierarchy, so
 analyze accepts them as a union, and record, bridge, diff, fuzz and gate check them like any
 other (`tests/fixtures/analyze/static_shapes.py`: `Shape` with `Circle` and `Square`, inherited
-and overridden methods, `super().describe()`, a class attribute a subclass overrides; analyze
-says portable, bridge writes `Shape_`, `Circle`, `Square` and `union Shape`). Each class's struct
+and overridden methods, `super().describe()`, a class attribute a subclass overrides and a method
+reads; analyze says portable, record records it, bridge writes `Shape_`, `Circle`, `Square` and `union Shape`). Each class's struct
 already holds every method it has, inherited ones copied onto its own fields; the union adds one
 `match` per call from Python. A function taking or returning one of the classes is left out
-(`circle_area`, `square_of`), as for any hierarchy: record cannot generate an instance argument,
-and a hierarchy's instance does not cross a function's boundary (a plain class's crosses as a
-`PythonObject`).
+(`circle_area` in the fixture), as for any hierarchy: record cannot generate an instance
+argument, and a hierarchy's instance does not cross a function's boundary (a plain class's
+crosses as a `PythonObject`).
 
 **What a trait can hold, on Mojo 1.3** (compiler-checked while writing this): method signatures,
 and default bodies that call the trait's other methods (`describe` calling `area`). A trait has no
 fields (`var` in a trait is an error: "traits do not support 'var' fields"), so a default body
-cannot read `self.name`. An inherited method that reads a field of the base, the common case,
-must still be copied onto each struct, as part 1 does.
+cannot read `self.name` (it could call an accessor the trait requires, `def name(self) -> String`,
+but copying the method onto each struct, as part 1 does, stays simpler). A class attribute a
+subclass overrides fits a trait's `comptime` associated value (`comptime sides: Int`, and
+`comptime sides = 4` in the struct).
 
-**So a trait would change the port's shape, not what can be ported.** Under the conditions above,
+**So a trait would change the port's shape, not what can be ported.** One class refused still
+takes the others with it in either shape: the shim's Python classes keep the original's tree
+(`class Circle(Shape)`, closed by `__init_subclass__`), and a base with a subclass left in Python
+would not be that tree. Under the conditions above,
 nothing in the unit uses the base as a type, so nothing in the port would use the trait: it would
 be a declaration each struct conforms to, plus a default body for the methods that only call
 other methods. What it would save is the union's `match` per call, and each class would be bound
