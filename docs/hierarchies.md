@@ -414,7 +414,9 @@ Each step is its own pull request, gated by the checks above.
    `[self][0]`); only the verdict is loose, as diff refuses a port that gets them wrong. A
    parameter or result holding nodes in a container no index type takes (`list[Expr]`,
    `tuple[Expr, Expr]`; `tuple[Expr, ...]` is taken) is refused, with its hierarchy: bridge
-   does not convert such a container of nodes yet.
+   does not convert such a container of nodes yet. A bare hint (`-> list`, or none) says
+   nothing about nodes, so a method returning `[self, self.a]` under one is judged portable
+   and bridged as a `PythonObject` result no port can fill; diff refuses any port of it.
    5b. record. The format first (`cases.py`): `recording@4`, each class's `nodes`, `$obj` with its
    number and `$ref`, a case encoded and decoded whole in walk order, `$self` inside a method's
    result ([cases-schema.md](cases-schema.md)). Then record's worker (`_classes_worker.py`):
