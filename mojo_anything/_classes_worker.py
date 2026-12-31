@@ -450,6 +450,9 @@ def plan(cls: type, count: int, seed: int) -> dict:
     draws = _Draws(cls, count, seed, rng)
     ctor, init_params = draws.calls(cls)
     methods = methods_of(cls)
+    # A graph class's own nodes (docs/hierarchies.md, part 2): its fields holding instances, which
+    # a step may be given again (`_Draws.again`).
+    own = [f for f, kind in field_kinds(cls, draws.module).items() if kind == "instance"] if draws.is_graph(cls) else []
     instance_params = {m: _instance_params(cls, m) for m in methods}
     per_method = {m: generate.calls_for(getattr(unbound, m), max(count, 1), seed + k + 1, frozenset(n for _, n, *_ in instance_params[m]))
                   for k, m in enumerate(methods)}
@@ -466,7 +469,7 @@ def plan(cls: type, count: int, seed: int) -> dict:
         for _ in range(rng.randint(0, STEPS) if methods else 0):
             m = rng.choice(methods)
             args, kwargs = rng.choice(per_method[m])
-            steps.append([m, *draws.fill(args, kwargs, instance_params[m])])
+            steps.append([m, *draws.fill(args, kwargs, instance_params[m], again=(cls, own))])
         a, k = ctor[i % len(ctor)]
         init = draws.fill(a, k, init_params) if init_params else [[encode_value(x) for x in a], {n: encode_value(v) for n, v in k.items()}]
         sequences.append({"cls": cls.__name__, "init": init, "steps": [] if abstract(cls) else steps})  # an abstract class: its constructor raises
@@ -508,14 +511,20 @@ class _Draws:
                 self._calls[cls] = ([([], {})] * max(self.count, 1), [])
         return self._calls[cls]
 
-    def fill(self, args: list, kwargs: dict, params: list, depth: int = 0, named: list | None = None) -> list:
-        """A call's arguments, encoded, each instance parameter given an instance."""
+    def fill(self, args: list, kwargs: dict, params: list, depth: int = 0, named: list | None = None,
+             again: tuple[type, list[str]] | None = None) -> list:
+        """A call's arguments, encoded, each instance parameter given an instance (a step's, now and
+        then, one of the instance it is on again: `again`)."""
         named = [] if named is None else named  # (name, class, $new) of the call's graph instances
         args, kwargs = list(args), dict(kwargs)
         drawn: set = set()
         for index, name, hinted, shape in params:
             mark = len(named)
-            value = self.value(hinted, shape, depth, named)
+            options = self.again(again, hinted, shape)
+            if options and self.rng.random() < self.AGAIN:
+                value = self.rng.choice(options)
+            else:
+                value = self.value(hinted, shape, depth, named)
             if index < len(args):
                 args[index] = value
                 drawn.add(("a", index))
@@ -560,6 +569,19 @@ class _Draws:
             spec = [*spec, label]
         return {"$new": spec}
 
+
+    AGAIN = 0.3  # how often a step's instance parameter is given self, or one of its nodes, again
+
+    def again(self, again: tuple[type, list[str]] | None, hinted: type, shape: str) -> list:
+        """What a step's instance parameter may be given again (`again`: the graph class the step
+        is on and its fields holding instances): the instance the call is on (`{"$self": true}`) or
+        one of its fields' nodes (`{"$of_self": [field, class]}`, resolved when the step runs: the
+        step is left out when that field holds no instance of the class). A port that copies a node
+        where the original shares it with self then differs (docs/hierarchies.md, part 2)."""
+        if again is None or shape == "tuple" or not self.is_graph(again[0]) or not self.is_graph(hinted):
+            return []
+        cls, own = again
+        return ([{"$self": True}] if issubclass(cls, hinted) else []) + [{"$of_self": [f, hinted.__name__]} for f in own]
 
 def _unnamed(spec: list) -> list:
     """A `$new` spec built apart: the instances it names are built again, unnamed (the names it
@@ -724,6 +746,12 @@ def _decode_args(classes: Classes, cls: type, args_enc: list, kwargs_enc: dict) 
             if label:
                 names[label[0]] = built
             return built
+        if isinstance(v, dict) and set(v) == {"$of_self"}:  # one of self's nodes again (_Draws.again)
+            field, hinted = v["$of_self"]
+            value = getattr(classes.me, field, None) if classes.me is not None else None
+            if not isinstance(value, getattr(module, hinted)):
+                raise _NoPartner
+            return value
         if isinstance(v, dict) and set(v) == {"$tuple"} and has_new(v):
             return tuple(one(x) for x in v["$tuple"])
         if isinstance(v, list) and has_new(v):
