@@ -264,6 +264,12 @@ def bench_target(shim, fn_name: str, numbering: bool = False):
             return cls, args, kwargs
         return getattr(obj, method), args, kwargs
 
+    if hasattr(shim, "_mojo_anything_truncate"):  # graph classes: each chunk's nodes dropped after it
+        def release(lengths):
+            classes.begin()  # the last call's nodes, no longer held here
+            shim._mojo_anything_truncate(lengths)
+
+        prepare.mark, prepare.release = shim._mojo_anything_lengths, release
     return None, prepare
 
 

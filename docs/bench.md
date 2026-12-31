@@ -18,7 +18,10 @@ of `gate`.
   verifies, the build is current) and leaves out, saying so, any function with a difference,
   accepted known differences included.
 - **The recorded calls** of each function that returned or raised (not timeouts or crashes), in
-  the recording's mix: numbers are per call, averaged over that mix.
+  the recording's mix: numbers are per call, averaged over that mix. In a `recording@4`
+  ([hierarchies.md](hierarchies.md), part 2; refused as diff refuses it until bridge builds such
+  ports) each call's nodes are rebuilt before the clock starts, and dropped from the port's arena
+  after each chunk of calls, as the original frees its instances.
 - **Each side in its own process**, the port isolated as for `diff`, both **pinned to the same
   single CPU**, so neither uses more cores than the other (rust-anything withdrew speedups that
   compared four cores with a serial loop). The processes start already pinned, so every thread

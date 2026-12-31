@@ -261,3 +261,44 @@ def test_a_recording_of_graph_classes_is_timed_each_call_on_its_own_nodes(graph_
     assert {t.fn for t in result.timings} == {"Expr.__init__", "Lit.__init__", "Lit.one", "Lit.combine", "Add.__init__", "Add.square",
                                               "Add.apart", "Add.pick"}, result.text()
     assert not result.not_benched, result.text()
+
+
+_TRUNCATE = """\
+import json, sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from mojo_anything import _port_worker, _timing
+from mojo_anything.bridge import shim_name
+P = __import__(shim_name("graph_share"))
+cases = [json.loads(line) for line in open(sys.argv[3])]
+before = P._mojo_anything_lengths()
+grown = []
+for fn in ("Add.square", "Add.__init__", "Lit.one"):
+    mine = [[c["args"], c["kwargs"], *([c["self"]] if "self" in c else [])] for c in cases if c["fn"] == fn]
+    _, prepare = _port_worker.bench_target(P, fn, numbering=True)
+    release = prepare.release  # the lengths each chunk grew to, before it is dropped
+    prepare.release = lambda lengths, release=release: (grown.append(P._mojo_anything_lengths()), release(lengths))
+    _timing.run_passes(None, mine, 50, True, prepare, numbering=True)
+print(json.dumps([before, P._mojo_anything_lengths(), max(g["ExprId"] for g in grown)]))
+held = P.Lit(True)  # a wrapper above the lengths: the arena cannot shrink under it
+try:
+    P._mojo_anything_truncate(before)
+except RuntimeError as e:
+    print("refused:", e)
+"""
+
+
+def test_bench_drops_each_chunks_nodes_from_the_ports_arena(graph_kit):
+    """bench rebuilds every call's nodes before the clock starts; after each chunk the arena goes
+    back to its length before it, as the original frees its instances (docs/hierarchies.md)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root, target = graph_kit
+    run = subprocess.run([sys.executable, "-W", "error", "-c", _TRUNCATE, str(root / "port"), str(Path(__file__).parent.parent),
+                          str(root / "rec" / "cases.jsonl")], capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0, run.stderr
+    lines = run.stdout.splitlines()
+    before, after, chunk = json.loads(lines[0])
+    assert chunk > 50 and after == before and before["ExprId"] == 0, lines
+    assert lines[1].startswith("refused: the arena cannot shrink: wrappers of [('ExprId', 0)]"), lines

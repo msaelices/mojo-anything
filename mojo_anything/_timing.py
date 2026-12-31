@@ -164,10 +164,14 @@ def run_passes(fn, cases: list, loops: int, fresh: bool, prepare=None, watch=Non
     while done < loops:
         n = min(per_chunk, loops - done)
         t = time.perf_counter()
+        mark = getattr(prepare, "mark", None)  # a port's arena (docs/hierarchies.md, part 2): its length now
+        lengths = mark() if mark is not None else None
         batch = [prepare(*call) for _ in range(n) for call in pickle.loads(blob)]
         prep += time.perf_counter() - t
         w, q = _run(batch, watch)
         del batch  # the next chunk's instances are not built while this one's are still held
+        if mark is not None:
+            prepare.release(lengths)  # and the chunk's nodes dropped, as the original frees its instances
         wall, queued, done = wall + w, (queued + q if queued is not None and q is not None else None), done + n
     return wall, queued, prep
 

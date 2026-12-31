@@ -324,6 +324,12 @@ it too: an unshared DAG can be exponentially larger.
   `args_after`, `kwargs_after` and `self_after` must either be met by the walk of `self`, `args`
   and `kwargs` or have an index at or above its hierarchy's length. Anything else is a
   difference, reported as the port's.
+- **bench only: `_mojo_anything_truncate(lengths)`.** bench rebuilds every timed call's nodes,
+  and the arena only grows, while the original frees its instances. So bench reads the lengths
+  before each chunk of calls and, once the chunk is dropped, gives them back to this private
+  hook of the shim, which pops each hierarchy's `List` back to them. It refuses while a wrapper of
+  a node at or above them lives (it would read the next node built at its index). Nothing else
+  calls it: the arena of diff, fuzz and gate only grows, which the earlier-nodes rule needs.
 
 ### Checks this part needs
 
@@ -456,12 +462,16 @@ Each step is its own pull request, gated by the checks above.
    so an argument the step gives as one of them is that node. gate's near calls copy a case's
    self and arguments together and encode them as one case, self first, so the nodes they share
    stay shared; its `arena` check refuses, in the port's own Mojo files outside the block bridge
-   writes, the arena's storage fields, an id built by hand (`ExprId(k)`, an alias of the type) or
-   its index read (`.i`, whatever it is read on: a field of the port's own named `i` must be
-   renamed), and a pointer, `rebind`, `bitcast` or origin cast in a statement naming an arena (an
-   `Arena` parameter or variable, `arena`, or a `ref` bound to one of them in turn) or an id type
-   (a syntactic check). bench decodes each call's self and arguments as one case and rebuilds them
-   once each, self first, on both sides, before the clock starts. Last, with analyze and bridge no
+   writes, the arena's storage fields; an id built by hand (`ExprId(k)`) or its index read (`.i`,
+   whatever it is read on: a field of the port's own named `i` must be renamed); another name for
+   an id type or `Arena` (an import `as`, a `comptime`); and a pointer, `rebind`, `bitcast` or
+   origin cast in a statement naming an arena (an `Arena` parameter or variable, `arena`, or a
+   `ref` bound to one in the same function) or an id type, or anywhere in a function given a node
+   (a parameter typed with a node struct, `self` in a node struct's method). It is syntactic: an
+   id written out (`String(me)`, its `write_to`) gives its index back unseen, a known limit.
+   bench decodes each call's self and arguments as one case and rebuilds them once each, self
+   first, on both sides, before the clock starts, and drops each chunk's nodes from the port's
+   arena after it (`_mojo_anything_truncate`, above). Last, with analyze and bridge no
    longer refusing graph classes (`graphs.NOT_BUILT` and `bridge.GRAPH_BINDINGS` go): selftest's
    rows, a second unit of graph classes beside `planted.py` (the sharing rows, from diff's tests,
    and one per arena rule), which need no flag then; and the draws giving a step one of `self`'s
