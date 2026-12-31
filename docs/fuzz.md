@@ -16,9 +16,10 @@ not run.
 
 The checks of `diff` ([diff.md](diff.md#before-anything-runs)): the recording verifies against the original, the port
 folder is what `bridge build` made, OS isolation is available (else `--no-isolation`, printed on
-the first line). The port runs isolated as for `diff`. A `recording@4`
-([hierarchies.md](hierarchies.md), part 2) is refused as diff refuses it until bridge builds such
-ports; then fresh calls are numbered as the recording's, a sequence on one node a step at a time.
+the first line). The port runs isolated as for `diff`. In a `recording@4`
+([hierarchies.md](hierarchies.md), part 2) fresh calls are numbered as the recording's, a sequence
+on one node a step at a time, and a step is now and then given its own node, or one of its
+fields' nodes, again.
 
 ## What it draws
 

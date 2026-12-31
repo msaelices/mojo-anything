@@ -94,12 +94,12 @@ You are told up front what can be ported and what stays in Python:
   generators (`yield`): a generator stays in Python, and a closed class hierarchy of the unit
   becomes a tagged union ([docs/hierarchies.md](docs/hierarchies.md)).
 - **The tool's limit today.** A class is ported whole, as a Mojo struct, or refused whole: it
-  needs no base class, no decorator (on the class or its methods), no field that holds another
-  instance, and no list or dict field the caller passed in or the class hands out
+  needs no base class, no decorator (on the class or its methods), no field that holds an
+  instance of a mutable class, and no list or dict field the caller passed in or the class hands out
   ([docs/classes.md](docs/classes.md) has the full list). A base of the unit is the one base
   allowed: its hierarchy is ported whole, closed and with single inheritance
-  ([docs/hierarchies.md](docs/hierarchies.md)); fields holding instances are
-  [#85](https://github.com/msaelices/mojo-anything/issues/85)'s next part.
+  ([docs/hierarchies.md](docs/hierarchies.md)), and fields may hold instances of immutable
+  classes, kept in an arena ([docs/hierarchies.md](docs/hierarchies.md), part 2).
 - **Packages.** Mojo's standard library has no regular expressions, JSON or dates. Community
   packages cover them (`mojo-regex`, `emberjson`, `mojo_datetime`, ...), and the tool keeps a
   catalog of the [modular-community](https://repo.prefix.dev/modular-community) channel, checked

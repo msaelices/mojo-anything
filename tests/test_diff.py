@@ -659,7 +659,7 @@ def test_diff_compares_the_ports_sharing_with_the_originals(graph_kit):
 
 
 @pytest.mark.parametrize(("fn", "self_", "args", "kwargs", "ok"), [
-    # `$self` as an argument, which record never draws: the call's own node, wherever a node may be.
+    # `$self` as an argument (record draws it now and then): the call's own node, wherever a node may be.
     ("Lit.combine", {"v": True}, [{"$self": True}], {}, {"$obj": ["graph_share.Add", {"a": {"$self": True}, "b": {"$self": True}}, 0]}),
     ("Add.pick", {"a": _obj("Lit", {"v": True}, 0), "b": {"$ref": 0}}, [{"$self": True}, False], {}, {"$self": True}),
     # A node given by keyword: one of self's again, so the case's numbering holds it once.

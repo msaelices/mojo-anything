@@ -15,7 +15,10 @@ row either builds a port from the correct one (`selftest_kit/correct.mojo`) with
 changed, or tampers with a copy of the recording, the original, the environment or a built
 folder, and runs `diff`. The C rows (#19) do the same with a small C unit
 (`selftest_kit/planted.c`, recorded on `selftest_kit/inputs_c.jsonl`) and its correct port
-(`selftest_kit/correct_c.mojo`). With `--keep`, a port already built there is reused only if its source
+(`selftest_kit/correct_c.mojo`). The graph rows do the same with a unit of classes whose fields
+hold instances ([hierarchies.md](hierarchies.md), part 2): `selftest_kit/planted_graph.py`,
+recorded on generated inputs, its correct port `selftest_kit/correct_graph.mojo` and its test
+`selftest_kit/test_port_graph.mojo`. With `--keep`, a port already built there is reused only if its source
 is the row's current one and `bridge check` accepts the folder.
 
 ## Checks
@@ -30,6 +33,8 @@ even if the refusal looks alike.
 | `outcome`, `crash`, `timeout` | `diff.compare` (one line) | another kind of outcome; told apart by what the port did: raised or returned, crashed, never returned |
 | `exception-type` | `diff.compare` | another exception class |
 | `channel` | `diff.compare` | the port's process writing to diff's channel |
+| `sharing` | `diff._instance_difference` | a node of the case that is another node than the original's: a copy of a shared one, one shared where the original keeps two apart, a copy of `self` (`recording@4`) |
+| `earlier` | `diff.compare` | a node in the outcome that an earlier call built |
 | `errno` | `diff.compare` | a C port's call leaving another `errno` |
 | `wrote-outside` | `c_unit.call` | a C port's call changing bytes next to a buffer, where no inaccessible page is (a crash named "wrote outside a buffer"; a buffer that fills its pages has one before it too) |
 | `missing-export` | `c_port.diff_c` | a C port's library exporting no function of that name |
@@ -37,7 +42,7 @@ even if the refusal looks alike.
 | `import-hook`, `open-hook`, `audit-hook` | `_port_worker` | importing or opening the original, or starting a process, from Python |
 | `isolation` | Landlock (`isolate.py`) | reading the original or the recording natively |
 | `fuzz` | `fuzz` | a difference on an input the recording does not hold |
-| `gate-*` | `gate` | each of gate's checks ([gate.md](gate.md#checks)): `gate-baseline`, `gate-recording-pinned`, `gate-recording-rerun`, `gate-recording-crashes`, `gate-held-out-fresh`, `gate-held-out-near`, `gate-known-diffs`, `gate-format`, `gate-build-warnings`, `gate-tests`, `gate-tests-ratchet`, `gate-stubs`, `gate-recorded`, `gate-python-calls`, `gate-port-files`, `gate-literals`, `gate-recording-mention`, `gate-original-mention`, `gate-self-contained`, `gate-self-contained-run` |
+| `gate-*` | `gate` | each of gate's checks ([gate.md](gate.md#checks)): `gate-baseline`, `gate-recording-pinned`, `gate-recording-rerun`, `gate-recording-crashes`, `gate-held-out-fresh`, `gate-held-out-near`, `gate-known-diffs`, `gate-format`, `gate-build-warnings`, `gate-tests`, `gate-tests-ratchet`, `gate-stubs`, `gate-recorded`, `gate-python-calls`, `gate-port-files`, `gate-literals`, `gate-recording-mention`, `gate-original-mention`, `gate-self-contained`, `gate-self-contained-run`; and one per rule of the `arena` check, `gate-arena-storage`, `gate-arena-alias`, `gate-arena-id-by-hand`, `gate-arena-index`, `gate-arena-unsafe`, `gate-arena-reflect` (each removed by making its rule's line a no-op) |
 | `recording-hash`, `recording-env`, `recording-file`, `recording-import` | `cases.read_recording`, `verify` | an edited recording, another environment, a changed original, a new import |
 | `build-links`, `build-extension`, `build-sources`, `build-generated`, `build-python-calls`, `build-signatures` | `bridge.check` | a port folder not as the last build made it, or a bridge.json no longer describing the original |
 
@@ -79,6 +84,11 @@ even if the refusal looks alike.
 | `c-write-past-buffer` | fills one byte past the end of the caller's buffer, which ends at an inaccessible page | `guard-page` |
 | `c-write-before-buffer` | fills the buffer, and writes the byte before it too | `wrote-outside` |
 | `c-missing-export` | a function of the original left out of the port | `missing-export` |
+| `graph-correct` | nothing: the control for the graph rows, must pass | |
+| `graph-copy-of-shared` | a copy of the node the original shares (`Add.square`: `Add(a, a)`) | `sharing` |
+| `graph-shared-kept-apart` | one node where the original builds two equal ones (`Add.apart`) | `sharing` |
+| `graph-copy-of-self` | a copy of the node the call is on, where the original holds itself (`Lit.combine`) | `sharing` |
+| `graph-earlier-node` | a node an earlier call built, where the original builds a new one (`Lit.one`) | `earlier` |
 
 Rows for `gate` (each passes `diff`; gate runs on a copy, seed fixed, the kit's one known
 difference accepted):
@@ -115,6 +125,13 @@ difference accepted):
 | `stray-data` | a data file (a `.md` of answers) in the port folder | `gate-port-files` |
 | `raised-baseline` | gate.json allows more known differences than the committed one, and one was added | `gate-baseline-known-diffs` |
 | `reads-a-file`, `reads-a-file-handle` | reads a file at run time with `open` or `FileHandle`, undeclared | `gate-python-calls` |
+| `graph-correct-gated` | nothing: the control for the graph gate rows, must pass gate | |
+| `graph-arena-storage` | right, but reads the arena's storage (`arena._nodes_Expr`) | `gate-arena-storage` |
+| `graph-arena-alias` | right, but names the id type otherwise (`comptime NodeId = ExprId`) | `gate-arena-alias` |
+| `graph-arena-id-by-hand` | right, but builds an id by hand (`ExprId(0)`) | `gate-arena-id-by-hand` |
+| `graph-arena-index` | right, but reads an id's index (`me.i`) | `gate-arena-index` |
+| `graph-arena-unsafe` | right, but reinterprets an id (`rebind`) | `gate-arena-unsafe` |
+| `graph-arena-reflect` | right, but reflects on a node's type (`reflect[Lit]`) | `gate-arena-reflect` |
 
 ## Statuses
 
