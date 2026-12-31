@@ -69,8 +69,12 @@ are **left out**, with why. `risk` lines are traps to port carefully, each with 
 Module-level functions and classes are ported. A class is ported whole, as a struct with all its
 methods, or refused whole, each reason at `file:line`: it needs no base class, no decorator (on the
 class, `@dataclass` included, or on a method: `@property`, `@staticmethod`, ...), no field that
-holds another instance, and no list or dict field the caller passed in or the class hands out
-(`docs/classes.md` has the full list). A closed hierarchy of the unit's own classes (single
+holds an instance of a mutable class, and no list or dict field the caller passed in or the class
+hands out (`docs/classes.md` has the full list). Classes whose fields hold instances, never changed
+after `__init__` and never compared by identity, are ported with their nodes kept in an arena: a
+method takes `me` (its node's id) and the `arena`, and reaches nodes only through `arena[id]` and
+`arena.add(node)`, as the arena block bridge writes in `port.mojo` shows
+(`docs/hierarchies.md`, part 2). A closed hierarchy of the unit's own classes (single
 inheritance, no base from outside but `abc.ABC` on the root) is ported whole as a Mojo `union`, a
 struct per class; an abstract class's struct comes written, refusing as Python does
 (`docs/hierarchies.md`); a generator stays in Python: tell the user which.

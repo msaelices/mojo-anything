@@ -254,7 +254,8 @@ def new(target: str, out: Path, *, functions: list[str] | None = None, load_time
         if clash:
             raise BridgeFailed(f"cannot bridge {', '.join(clash)}: the shim uses the name itself, or a module-level dunder would change how Python treats the shim")
         if not answer["functions"] and not answer.get("classes"):
-            raise BridgeFailed(f"nothing to bridge in {target}: " + ("; ".join(f"{k} {v}" for k, v in answer["skipped"].items()) or "no exported functions or classes"))
+            raise BridgeFailed(f"nothing to bridge in {target}: " + ("; ".join(f"{k} {v}" for k, v in {**answer["skipped"], **answer.get("skipped_classes", {})}.items())
+                                                                     or "no exported functions or classes"))
         verdict = judge(target, functions, answer, load_timeout)
         target_path = Path(target)
         spec = {

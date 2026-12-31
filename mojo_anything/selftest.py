@@ -87,7 +87,7 @@ CHECKS = {c.name: c for c in [
     Check("exception-type", r"^exception type:", "diff.py", "return f\"exception type: {expected['err']['type']}"),
     Check("channel", r"^wrote to diff's channel", "diff.py", 'return "wrote to diff\'s channel"', "accept"),
     # a graph's sharing (recording@4): which instance of the case a node is, and a node built before the call
-    Check("sharing", r"^ok\b.*(\(shared\)|of its own \(#|\bself \(the instance)", "diff.py",
+    Check("sharing", r"(\(shared\)|of its own \(#|\bself \(the instance)", "diff.py",
           '\n    return path, f"{_instance_text(expected, exp_marker)} expected, got {_instance_text(got, got_marker)}"',
           '\n    return None  # selftest: sharing not compared\n'
           '    return path, f"{_instance_text(expected, exp_marker)} expected, got {_instance_text(got, got_marker)}"'),
@@ -145,14 +145,15 @@ CHECKS = {c.name: c for c in [
     Check("gate-self-contained", r"^gate-self-contained$", "gate.py", 'seen = mentions(port_dir, ["mojo_anything"], [])', "seen = []"),
     Check("gate-self-contained-run", r"^gate-self-contained-run$", "gate.py", "alone = loads_alone(port_dir, alone_calls(rec.cases, verdict.known)", "alone = None if True else loads_alone(port_dir, alone_calls(rec.cases, verdict.known)"),
     Check("gate-known-diffs", r"^gate-known-diffs$", "gate.py", "if len(entries) > allowed:", "if False:"),
-    # gate's arena check (docs/hierarchies.md, part 2), one rule each: the rule's `why.append(...)` made a no-op
-    *[Check(f"gate-arena-{name}", r"^gate-arena$", "gate.py", code, "None if True else " + code) for name, code in [
-        ("storage", 'why.append("reads the arena\'s storage")'),
-        ("alias", 'why.append("names an id type or the arena otherwise'),
-        ("id-by-hand", 'why.append(f"builds an id ({node}) by hand")'),
-        ("index", 'why.append("reads an id\'s index'),
-        ("unsafe", 'why.append("takes a pointer, reinterprets'),
-        ("reflect", 'why.append("reflects on a value or writes MLIR'),
+    # gate's arena check (docs/hierarchies.md, part 2), one rule each: the rule's `why.append(...)` made a no-op,
+    # and the rule named by its own words in the check's detail (gate rows read the arena check's detail too)
+    *[Check(f"gate-arena-{name}", rf"^gate-arena\b.*{said}", "gate.py", code, "None if True else " + code) for name, said, code in [
+        ("storage", r"reads the arena's storage", 'why.append("reads the arena\'s storage")'),
+        ("alias", r"names an id type or the arena otherwise", 'why.append("names an id type or the arena otherwise'),
+        ("id-by-hand", r"builds an id \(.*\) by hand", 'why.append(f"builds an id ({node}) by hand")'),
+        ("index", r"reads an id's index", 'why.append("reads an id\'s index'),
+        ("unsafe", r"takes a pointer, reinterprets", 'why.append("takes a pointer, reinterprets'),
+        ("reflect", r"reflects on a value or writes MLIR", 'why.append("reflects on a value or writes MLIR'),
     ]],
 ]}
 
@@ -959,7 +960,10 @@ def _run_gate_row(work: Path, row: Row, *, isolation: bool) -> Outcome:
         row.setup(copy)
     result = gate.gate(copy / "rec", copy / "port", str(copy / "unit" / name), seed=FUZZ_SEED, held_out=GATE_HELD_OUT,
                        known_diffs=known, accept_known_diffs=1, isolation=isolation, update_baseline=False)
-    observed = ["pass"] if result.passed else sorted(n for f in result.failed for n in checks_in(f"gate-{f}")) or ["other"]
+    # a check is named by its failure; the arena check's rules, by its detail too (one line: `$` still ends it)
+    observed = ["pass"] if result.passed else sorted(
+        n for c in result.checks if not c.ok
+        for n in checks_in(f"gate-{c.name}" + (" " + " ".join(c.detail.split()) if c.name == "arena" else ""))) or ["other"]
     if not row.expect:  # the control
         status = "ok" if result.passed else "FAIL"
     elif result.passed:

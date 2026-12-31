@@ -33,7 +33,7 @@ even if the refusal looks alike.
 | `outcome`, `crash`, `timeout` | `diff.compare` (one line) | another kind of outcome; told apart by what the port did: raised or returned, crashed, never returned |
 | `exception-type` | `diff.compare` | another exception class |
 | `channel` | `diff.compare` | the port's process writing to diff's channel |
-| `sharing` | `diff._instance_difference` | a node of the case that is another node than the original's: a copy of a shared one, one shared where the original keeps two apart, a copy of `self` (`recording@4`) |
+| `sharing` | `diff._instance_difference`, its last return | a node of the case where the original has another kind of reference (`recording@4`): a copy of a shared node, one node shared where the original keeps two apart, a copy of `self`. Its other two returns (a `$ref` to another node, an `$obj` numbered otherwise) have no row |
 | `earlier` | `diff.compare` | a node in the outcome that an earlier call built |
 | `errno` | `diff.compare` | a C port's call leaving another `errno` |
 | `wrote-outside` | `c_unit.call` | a C port's call changing bytes next to a buffer, where no inaccessible page is (a crash named "wrote outside a buffer"; a buffer that fills its pages has one before it too) |

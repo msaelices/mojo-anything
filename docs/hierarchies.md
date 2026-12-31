@@ -409,7 +409,12 @@ Each step is its own pull request, gated by the checks above.
    class's `self` is a node like any other: its methods may pass it on (`Add(self, o)`), which
    part 1's rule refuses for other classes, as its port passes `me` on. Until 5d, analyze
    refused every graph class (bridge, diff, fuzz and gate did not port them yet); it no longer
-   does.
+   does. A known limit: with that rule skipped, a few uses of `self` the port cannot follow as
+   written are judged portable all the same (`copy.copy(self)`, `(lambda: self)()`,
+   `[self][0]`); only the verdict is loose, as diff refuses a port that gets them wrong. A
+   parameter or result holding nodes in a container no index type takes (`list[Expr]`,
+   `tuple[Expr, Expr]`; `tuple[Expr, ...]` is taken) is refused, with its hierarchy: bridge
+   does not convert such a container of nodes yet.
    5b. record. The format first (`cases.py`): `recording@4`, each class's `nodes`, `$obj` with its
    number and `$ref`, a case encoded and decoded whole in walk order, `$self` inside a method's
    result ([cases-schema.md](cases-schema.md)). Then record's worker (`_classes_worker.py`):

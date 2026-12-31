@@ -1368,6 +1368,32 @@ def test_a_class_taking_graph_instances_is_refused(tmp_path):
     assert report["left_out"] == {"Evaluator": f"graph_unit.py:52: fields holding instances: {graphs.NO_ARENA_METHODS}"}, report["left_out"]
 
 
+@pytest.mark.parametrize("extra, refused", [
+    # a method of the hierarchy: refused, and its hierarchy with it, as bridge would leave them out
+    ("\n\nclass Neg(Expr):\n    def __init__(self, a: Expr):\n        self.a = a\n\n"
+     "    def both(self) -> tuple[Expr, Expr]:\n        return (self, self.a)\n", "Neg"),
+    ("\n\nclass Neg(Expr):\n    def __init__(self, a: Expr):\n        self.a = a\n\n"
+     "    def all(self, more: list[Expr]) -> int:\n        return len(more)\n", "Neg"),
+    # a function: refused alone
+    ("\n\ndef count(es: list[Expr]) -> int:\n    return len(es)\n", "count"),
+])
+def test_a_container_of_nodes_bridge_does_not_convert_is_refused(tmp_path, extra, refused):
+    """A parameter or result holding nodes in a container no index type takes (a list, a tuple of
+    fixed length) is not bridged: analyze refuses it, so bridge does not find nothing to bridge
+    after a portable verdict (review of #170). `tuple[Expr, ...]` is taken (Pair, above)."""
+    unit = _graph_unit(tmp_path, extra)
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX)
+    if refused == "count":  # a function: left out alone
+        left = report["left_out"]
+        assert set(left) == {"count"} and "fields holding instances: it " in left["count"] and "no one index type takes" in left["count"], left
+        return
+    # A hierarchy is ported or refused whole; with it go the class and functions holding its nodes.
+    blocks = [f for f in report["findings"] if f["kind"] == "blocks"]
+    assert any(f["what"] == "fields holding instances" and "Neg" in f["functions"] and "no one index type takes" in f["why"] for f in blocks), blocks
+    assert any(f["what"] == "hierarchy" and {"Expr", "Lit", "Add"} <= set(f["functions"]) and "Neg is refused" in f["why"] for f in blocks), blocks
+    assert report["verdict"] == analyze.BLOCKED
+
+
 def test_a_function_holding_a_class_not_named_says_to_name_its_root(tmp_path):
     """`--fn pick` without the classes: the reason names the hierarchy's root (pick takes Expr),
     says how to name it, and is the arena's, not record's (review of #165)."""
