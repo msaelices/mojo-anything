@@ -358,15 +358,15 @@ no `isinstance` on it, no container mixing them) shares an interface, not values
 union. What was checked before designing it further:
 
 **Part 1 already ports these units.** Such a base and its subclasses are a closed hierarchy, so
-analyze accepts them as a union, and record, bridge, diff, fuzz and gate check them like any
-other (`tests/fixtures/analyze/static_shapes.py`: `Shape` with `Circle` and `Square`, inherited
-and overridden methods, `super().describe()`, a class attribute a subclass overrides and a method
-reads; analyze says portable, record records it, bridge writes `Shape_`, `Circle`, `Square` and `union Shape`). Each class's struct
-already holds every method it has, inherited ones copied onto its own fields; the union adds one
-`match` per call from Python. A function taking or returning one of the classes is left out
-(`circle_area` in the fixture), as for any hierarchy: record cannot generate an instance
-argument, and a hierarchy's instance does not cross a function's boundary (a plain class's
-crosses as a `PythonObject`).
+analyze accepts them as a union, and record, bridge, diff, fuzz and gate check them like any other
+(`tests/fixtures/analyze/static_shapes.py`: `Shape` with `Circle` and `Square`, inherited and
+overridden methods, `super().describe()`, a class attribute a subclass overrides and a method
+reads; analyze says portable, record records it, bridge writes `Shape_`, `Circle`, `Square` and
+`union Shape`). Each class's struct already holds every method it has, inherited ones copied onto
+its own fields; the union adds one `match` per call from Python. A function taking or returning
+one of the classes is left out (`circle_area` in the fixture), as for any hierarchy: record cannot
+generate an instance argument, and a hierarchy's instance does not cross a function's boundary (a
+plain class's crosses as a `PythonObject`).
 
 **What a trait can hold, on Mojo 1.3** (compiler-checked while writing this): method signatures,
 and default bodies that call the trait's other methods (`describe` calling `area`). A trait has no
@@ -379,13 +379,13 @@ subclass overrides fits a trait's `comptime` associated value (`comptime sides: 
 **So a trait would change the port's shape, not what can be ported.** One class refused still
 takes the others with it in either shape: the shim's Python classes keep the original's tree
 (`class Circle(Shape)`, closed by `__init_subclass__`), and a base with a subclass left in Python
-would not be that tree. Under the conditions above,
-nothing in the unit uses the base as a type, so nothing in the port would use the trait: it would
-be a declaration each struct conforms to, plus a default body for the methods that only call
-other methods. What it would save is the union's `match` per call, and each class would be bound
-to Python as its own type. What it would cost is a second port shape for the same Python: analyze's
-choice between the two, bridge's trait and per-class bindings, the shim's classes over separate
-types, and selftest rows for each, all to keep the guarantees part 1 already gives.
+would not be that tree. Under the conditions above, nothing in the unit uses the base as a type,
+so nothing in the port would use the trait: it would be a declaration each struct conforms to,
+plus a default body for the methods that only call other methods. What it would save is the
+union's `match` per call, and each class would be bound to Python as its own type. What it would
+cost is a second port shape for the same Python: analyze's choice between the two, bridge's trait
+and per-class bindings, the shim's classes over separate types, and selftest rows for each, all to
+keep the guarantees part 1 already gives.
 
 **Open question, for the user:** build part 3 as sketched (idiomatic Mojo, no dispatch, at the
 cost of a second shape), or drop it and leave such bases to part 1's union. Until it is decided,
