@@ -6,8 +6,9 @@ for a wrong dispatch and a wrong class (docs/analyze.md, docs/record.md, docs/br
 docs/selftest.md). **Part 2 is built** (step 5): analyze judges classes whose fields hold
 instances, record records them (`recording@4`), bridge writes their port through one arena per
 module, and diff, fuzz, gate and bench check it, with selftest rows for each wrong sharing and
-each of gate's arena rules (a second unit, `selftest_kit/planted_graph.py`). Part 3 is not built
-yet. The order of work at the end says what comes next. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
+each of gate's arena rules (a second unit, `selftest_kit/planted_graph.py`). Part 3 is not built:
+whether to build it is open (part 3 below says why). The order of work at the end says what
+comes next. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
 S7): **closed hierarchies as tagged unions, instances in an arena with indices, in the Mojo
 spelling that is stable when it is built** (`union` and `match` on Mojo 1.3). classes.md's rules
 hold for each class, except the ones part 2 replaces, listed there.
@@ -26,8 +27,8 @@ Traits and generic functions (`def whnf[E: Expr](e: E)`) dispatch at compile tim
 must know the concrete type. An expression tree is read at run time, and `App.fn` may be any kind
 of expression. A struct field has one concrete type, `App[F: Expr, A: Expr]` would put the tree's
 shape in its type, and Mojo has no trait objects (`Some[Trait]` is a generic parameter). Traits
-stay the answer for a base that only shares an interface and is never used as a field's or a
-parameter's type (part 3).
+could serve a base that only shares an interface and is never used as a field's or a parameter's
+type, but part 1's union already ports such a base (part 3).
 
 ## Part 1: closed hierarchies as tagged unions
 
@@ -350,11 +351,43 @@ it too: an unshared DAG can be exponentially larger.
 
 ## Part 3: traits for the static part
 
-A base whose subclasses are only ever used through their concrete types (no field, parameter or
-result typed with the base, no `isinstance` on it, no container mixing them) shares an interface,
-not values: it becomes a `trait` the structs conform to, with generic functions, and each class is
-ported as in classes.md. analyze chooses this over a union when the conditions hold, since it is
-cheaper (no dispatch); bridge writes the trait.
+**Status: not built; whether to build it is open** (#85). The sketch: a base whose subclasses are
+only ever used through their concrete types (no field, parameter or result typed with the base,
+no `isinstance` on it, no container mixing them) shares an interface, not values, and becomes a
+`trait` the structs conform to, with each class ported as in classes.md, instead of part 1's
+union. What was checked before designing it further:
+
+**Part 1 already ports these units.** Such a base and its subclasses are a closed hierarchy, so
+analyze accepts them as a union, and record, bridge, diff, fuzz and gate check them like any
+other (`tests/fixtures/analyze/static_shapes.py`: `Shape` with `Circle` and `Square`, inherited
+and overridden methods, `super().describe()`, a class attribute a subclass overrides; analyze
+says portable, bridge writes `Shape_`, `Circle`, `Square` and `union Shape`). Each class's struct
+already holds every method it has, inherited ones copied onto its own fields; the union adds one
+`match` per call from Python. A function taking or returning one of the classes is left out
+(`circle_area`, `square_of`), as for any hierarchy: record cannot generate an instance argument,
+and a hierarchy's instance does not cross a function's boundary (a plain class's crosses as a
+`PythonObject`).
+
+**What a trait can hold, on Mojo 1.3** (compiler-checked while writing this): method signatures,
+and default bodies that call the trait's other methods (`describe` calling `area`). A trait has no
+fields (`var` in a trait is an error: "traits do not support 'var' fields"), so a default body
+cannot read `self.name`. An inherited method that reads a field of the base, the common case,
+must still be copied onto each struct, as part 1 does.
+
+**So a trait would change the port's shape, not what can be ported.** Under the conditions above,
+nothing in the unit uses the base as a type, so nothing in the port would use the trait: it would
+be a declaration each struct conforms to, plus a default body for the methods that only call
+other methods. What it would save is the union's `match` per call, and each class would be bound
+to Python as its own type. What it would cost is a second port shape for the same Python: analyze's
+choice between the two, bridge's trait and per-class bindings, the shim's classes over separate
+types, and selftest rows for each, all to keep the guarantees part 1 already gives.
+
+**Open question, for the user:** build part 3 as sketched (idiomatic Mojo, no dispatch, at the
+cost of a second shape), or drop it and leave such bases to part 1's union. Until it is decided,
+these units are ported as unions. If it is built, the first step is analyze's choice (the
+conditions above, a closed hierarchy that meets them, reported as "trait"); then bridge's trait,
+with every method still on each struct and a default body only where it reads no field; record,
+diff, fuzz and gate need nothing new, since each class is recorded and compared as part 1 does.
 
 ## Limits said up front
 
@@ -486,7 +519,8 @@ Each step is its own pull request, gated by the checks above.
    arena rule; and a step of a fresh sequence is given, now and then, `self` or one of its
    fields' nodes again (`{"$self": true}`, `{"$of_self": [field, class]}` in the plan, recorded
    as `$self` and a `$ref` into self's walk). Step 5 is done.
-6. Part 3: traits.
+6. Part 3: traits, if it is built (part 3 says what it would and would not change; until then a
+   base only its subclasses use is ported as part 1's union).
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2
    syntax); a leaf that does not run on CPython 3 as is gets a faithful CPython 3 transcription,
