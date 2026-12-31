@@ -237,9 +237,10 @@ with `ref self` the same getter is mutable, so bridge generates it and refresh c
 unchanged. Mojo has no private fields (a struct's storage fields can be assigned from anywhere),
 so in the port's files, outside the code bridge generates (the `Arena` and the id structs), gate
 refuses any mention of the storage fields (one `List` per hierarchy), any id built by hand or its
-index read (`ExprId(k)`, `id.i`), and any pointer, `rebind`, `bitcast` or origin cast taken from
-an `Arena` value or from a reference `arena[id]` returns (it points into the storage); each has a
-selftest row.
+index read (`ExprId(k)`, `id.i`), another name for an id type or the `Arena`, and any pointer,
+`rebind`, `bitcast`, origin cast, reflection (`reflect[T].field_ref`) or raw MLIR at all: a port
+of these classes needs none, and each could reach the storage some way a name-based rule cannot
+follow (a helper, a closure, a generic); each has a selftest row.
 
 **The port's signatures.** bridge writes the id structs and the `Arena` as one block after
 `FromState` (an id is `@fieldwise_init struct ExprId(Equatable, TrivialRegisterPassable,

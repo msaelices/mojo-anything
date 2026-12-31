@@ -976,6 +976,11 @@ def loose_fields(port_dir: Path) -> list[str] | None:
 # `data_ptr` is not one (docs/hierarchies.md, part 2).
 _UNSAFE = re.compile(r"\b\w*Pointer\b|\b(?:\w*[Pp]tr|unsafe_\w+|rebind|\w*bitcast|\w*origin_cast|as_\w*any_origin|address_of)\s*[(\[]")
 
+# Reflection reaches a struct's fields by index (`reflect[Arena].field_ref[0](arena)` is the
+# storage, mutable; `reflect[ExprId].field_ref[0](me)` is the index), and raw MLIR is below every
+# rule: a graph port takes neither (review of #169).
+_REFLECT = re.compile(r"\breflect\s*\[|\bReflected\b|\bstd\.reflection\b|\bfield_ref\b|\b__mlir_\w+")
+
 
 def _logical_lines(code: str) -> list[tuple[int, str]]:
     """(first line number, text) of each statement: lines inside brackets joined to the line that
@@ -998,8 +1003,8 @@ def arena_misuse(port_dir: Path) -> list[str] | None:
     `Arena`), reaches past `arena[id]` and `arena.add(node)` (docs/hierarchies.md, part 2): the
     arena's storage fields; an id built by hand or its index read (`.i`); another name for an id
     type or for `Arena` (an import `as`, a `comptime`), which the rules could not follow; and any
-    pointer, `rebind`, `bitcast` or origin cast at all: a port of such classes needs none, and one
-    could reach a node through a helper, a closure or a generic. None when the port has no class
+    pointer, `rebind`, `bitcast`, origin cast, reflection or raw MLIR at all: a port of such
+    classes needs none, and one could reach a node through a helper, a closure or a generic. None when the port has no class
     whose fields hold instances. A syntactic check: it reads names, not types, so an id written
     out (`String(me)`, `write_to`) gives its index back unseen (docs/gate.md)."""
     from mojo_anything import bridge_classes
@@ -1035,6 +1040,8 @@ def arena_misuse(port_dir: Path) -> list[str] | None:
             if _UNSAFE.search(line):
                 why.append("takes a pointer, reinterprets or casts an origin: a port of classes whose fields hold instances takes none, "
                            "everything goes through `arena[id]`")
+            if _REFLECT.search(line):
+                why.append("reflects on a value or writes MLIR: field by field or below the language, it reaches past the rules above")
             if why:
                 out.append(f"{rel}:{number}: {'; '.join(dict.fromkeys(why))}: {' '.join(line.split())[:80]}")
     return out

@@ -426,6 +426,12 @@ def test_a_port_without_classes_holding_instances_has_no_arena_check(tmp_path):
     # A parametric alias of an id type, and an alias naming it inside its value.
     ("comptime Mk[T: AnyType] = ExprId\n\n\ndef f() -> ExprId:\n    return Mk[Int](1)\n", "names an id type or the arena otherwise"),
     ("comptime Ids = List[ExprId]\n", "names an id type or the arena otherwise"),
+    # Reflection writes the storage or reads an index by field number; raw MLIR is below the rules.
+    ("def f(me: ExprId, mut arena: Arena):\n    ref store = reflect[Arena].field_ref[0](arena)\n    store[0] = Expr(99)\n", "reflects"),
+    ("def f(me: ExprId) -> Int:\n    return reflect[ExprId].field_ref[0](me)\n", "reflects"),
+    ("def g[T: AnyType](ref x: T) -> Int:\n    return Int(reflect[T].field_ref[0](x))\n", "reflects"),
+    ("from std.reflection import Reflected\n", "reflects"),
+    ("def f(x: Int) -> Int:\n    return __mlir_op.`pop.cast`(x)\n", "reflects"),
 ])
 def test_the_arena_check_refuses_each_way_past_arena_id_and_add(tmp_path, body, why):
     found = gate.arena_misuse(_arena_port(tmp_path, body))
