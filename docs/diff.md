@@ -200,7 +200,15 @@ fields. An example: `tests/fixtures/c_port/port.mojo`, a port of `tests/fixtures
 
 - **The recording is checked first**: the same source (by name), every file the recording
   fingerprinted (the source and the headers of its own it includes) with the same hash and no new
-  one included, and the same compiler, `CFLAGS` and platform; else it is stale. No `bridge build`
+  one included, and the same compiler, `CFLAGS` and platform; else it is stale. A different
+  **compiler version or `-O` level** alone (`CFLAGS` that differ in their `-O0`..`-O3`, `-Os`,
+  `-Oz`, `-Og` words only, #152) is not enough: the original is built here and run again on every
+  recorded call. If every outcome is the same, the port is judged against the recording and the
+  verdict's first line names the facts that differ; otherwise the original itself behaves
+  differently here (undefined or implementation-defined behaviour, or the compiler), diff lists
+  the calls, and the verdict is "record again here", not a judgement of the port. Any other flag
+  (`-ffast-math`, `-Ofast`, a `-D`), the platform and the locale stay hard. Only diff takes such a
+  recording: gate, fuzz and bench want the recording's own machine. No `bridge build`
   is checked: diff builds `port.mojo` itself, every run, into a scratch folder (`mojo build
   --emit shared-lib`), so the verdict is always of the port as it is. Its warnings are listed.
 - **The port runs where the original was recorded**: the same worker, a forked child per call,

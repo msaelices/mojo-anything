@@ -162,7 +162,9 @@ files.
   each parameter `{"name", "kind": "scalar" | "string" | "buffer" | "out" | "struct", ...}` with its C
   type, so a later change of a signature is a new recording. The fingerprint holds the unit's files
   (the source and the headers of its own it includes), the compiler's version and `CFLAGS`, the
-  platform and the locale (`C`). A call that returned carries `errno`; no other line does. Keyword
+  platform and the locale (`C`); diff alone takes a different compiler version or `-O` level once
+  the original, run again here, gives every recorded result ([diff.md](diff.md), #152). A call
+  that returned carries `errno`; no other line does. Keyword
   arguments are always empty.
 
 ## Reading a recording
