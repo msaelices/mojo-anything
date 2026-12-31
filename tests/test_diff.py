@@ -642,11 +642,8 @@ def test_a_node_from_an_earlier_call_or_a_wrong_rebuild_never_matches():
     assert (channel, where) == ("the instances rebuilt from the recording", "args")
 
 
-def test_diff_compares_the_ports_sharing_with_the_originals(graph_kit, monkeypatch):
+def test_diff_compares_the_ports_sharing_with_the_originals(graph_kit):
     root, target = graph_kit
-    with pytest.raises(DiffFailed, match=r"recording@4"):  # until step 5d lifts it
-        diff(root / "rec", root / "port", target)
-    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
     result = diff(root / "rec", root / "port", target)
     assert result.passed and result.matched == result.total > 0, result.text()
 

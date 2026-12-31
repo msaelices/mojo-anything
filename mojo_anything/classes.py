@@ -207,7 +207,6 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
             if cached is None:
                 cached = memo[frozenset(graph)] = graphs.rules(graph, unit_classes, tree)
             plan.blocks += cached.get(original.name, [])
-        plan.block(original, "fields holding instances", graphs.NOT_BUILT)
     selfnames = {name: (fn.args.posonlyargs + fn.args.args)[0].arg for name, fn in methods.items() if fn.args.posonlyargs or fn.args.args}
     for name, fn in methods.items():
         if name in selfnames:
@@ -217,7 +216,7 @@ def plan_class(cls: ast.ClassDef, unit_classes: dict[str, ast.ClassDef], tree: a
     if tree is not None:
         module_names |= {(a.asname or a.name).split(".")[0] for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
     unit_methods = {m.name for c in unit_classes.values() for m in c.body if isinstance(m, ast.FunctionDef)}
-    _positions(plan, methods, selfnames, module_names, unit_methods)
+    _positions(plan, methods, selfnames, module_names, unit_methods, graph_node=original.name in graph)
     _elements(plan, methods, selfnames, _module_mutables(tree, module_values), _module_nested(tree))
     # A port's type stops at List[List[List[T]]]: deeper, a field (annotated in a method or the
     # class body) or a method's parameter (the value it brings may become a field) cannot be one.
@@ -958,9 +957,12 @@ def _local_names(fn: ast.FunctionDef, comprehensions: bool = True) -> set[str]:
     return set(_params(fn)) | {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and id(n) not in inside}
 
 
-def _positions(plan: ClassPlan, methods: dict, selfnames: dict, module_names: set[str], unit_methods: set[str]) -> None:
+def _positions(plan: ClassPlan, methods: dict, selfnames: dict, module_names: set[str], unit_methods: set[str], *,
+               graph_node: bool = False) -> None:
     """A container field may appear only where it cannot be shared, and `self` only as an
-    attribute's receiver, a method's whole result (`return self`) or `isinstance`'s argument."""
+    attribute's receiver, a method's whole result (`return self`) or `isinstance`'s argument.
+    A graph class's `self` (`graph_node`) is a node like any other: its port passes it on as `me`, its
+    id (docs/hierarchies.md, part 2)."""
     containers = {f for f, k in plan.kinds.items() if k == "container"}
     own_calls: list[tuple[str, int, str]] = []  # (callee, argument index, caller): a container passed to a method of self
     for name, fn in methods.items():
@@ -975,7 +977,7 @@ def _positions(plan: ClassPlan, methods: dict, selfnames: dict, module_names: se
                     or isinstance(parent, ast.Return) and name != "__init__" \
                     or isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and parent.func.id == "isinstance" and parent.args[:1] == [node] \
                     or isinstance(parent, ast.Compare) and not any(isinstance(op, (ast.Is, ast.IsNot)) for op in parent.ops)
-                if not ok and name != "__init__":
+                if not ok and name != "__init__" and not graph_node:
                     plan.block(node, f"{selfname} passed on", f"{name} uses `{selfname}` in `{ast.unparse(parent)}`: an instance is only a receiver or a whole result (docs/classes.md)")
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr in containers \
                     and not (isinstance(node.value, ast.Name) and node.value.id == selfname) \

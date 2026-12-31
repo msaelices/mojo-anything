@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mojo_anything import bridge, generate
+from mojo_anything import generate
 from mojo_anything.cases import (SCHEMA_GRAPHS, Case, RecordingError, UnencodableValue, _call_key, _schema, append_fuzz_cases, decode_value,
                                  encode_value, finish_interrupted_append, numbered)
 from mojo_anything.diff import (KNOWN_DIFFS_FILE, DiffFailed, Port, _accepted_by, _call_text, compare, denied_paths, preflight,
@@ -553,9 +553,7 @@ def fuzz(
     if undone:
         result.warnings.append(undone)
     try:
-        # recording@4 (docs/hierarchies.md, part 2): compared once bridge builds such ports.
-        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True,
-                                         graphs_built=bridge.GRAPH_BINDINGS)
+        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
     except DiffFailed as e:
         raise FuzzFailed(str(e)) from None
     result.notes += verified.notes

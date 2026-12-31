@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import textwrap
@@ -1318,24 +1319,39 @@ def test_an_abstract_hierarchy_the_port_cannot_take_is_refused(tmp_path, source,
 
 # Part 2 of docs/hierarchies.md: fields holding instances, through an arena (#85, step 5a).
 def _graph_blocks(tmp_path, source: str) -> list[dict]:
+    """Every block of the unit: each of its classes and functions named, so a blocked one keeps
+    its findings rather than being left out."""
     unit = tmp_path / "unit.py"
     unit.write_text(source)
-    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX)
+    names = [n.name for n in ast.parse(source).body if isinstance(n, (ast.ClassDef, ast.FunctionDef))]
+    report = analyze.analyze_unit(str(unit), names, matrix=MATRIX)
     return [f for f in report["findings"] if f["kind"] == "blocks"]
 
 
 def test_a_tree_of_immutable_instances_is_judged_a_graph():
     """Fields holding instances, None or a tuple of them; a method returning a field, an instance
-    it was given or a new one: nothing refuses them but the tools not built yet (and record's
-    generation, the next step)."""
+    it was given or a new one: nothing refuses them. The functions taking them (pick, double) take
+    the arena, and a graph class outside the hierarchy (Pair) builds its nodes in it: part 1's
+    rule for a function using a hierarchy's instances is not theirs."""
     report = analyze.analyze_unit(str(FIXTURES / "graph_expr.py"), None, matrix=MATRIX)
-    blocks = [f for f in report["findings"] if f["kind"] == "blocks"]
-    graph = {n for f in blocks if f["what"] == "fields holding instances" for n in f["functions"]}
-    # The functions taking them (pick, double) wait for the bindings too (step 5c's stubs give
-    # them the arena), as does a function reading a hierarchy's instances.
-    assert graph == {"Expr", "Lit", "Add", "Pair", "pick", "double"}, blocks
-    assert {f["what"] for f in blocks} == {"fields holding instances"}, blocks
-    assert all(graphs.NOT_BUILT == f["why"] for f in blocks if f["what"] == "fields holding instances")
+    assert [f for f in report["findings"] if f["kind"] == "blocks"] == [] and report["left_out"] == {}, report
+    assert {n for n, c in report["classes"].items() if c["verdict"] == "portable"} == {"Expr", "Lit", "Add", "Pair"}, report["classes"]
+
+
+def test_a_graph_class_passes_self_on_as_a_node():
+    """A graph class's `self` is a node: passed to a constructor or chosen by a conditional, its
+    port passes `me` on, so part 1's rule for `self` passed on is not its (graph_share's combine
+    and pick)."""
+    report = analyze.analyze_unit(str(FIXTURES.parent / "hierarchies" / "graph_share.py"), None, matrix=MATRIX)
+    assert [f for f in report["findings"] if f["kind"] == "blocks"] == [], report["findings"]
+    assert {n for n, c in report["classes"].items() if c["verdict"] == "portable"} == {"Expr", "Lit", "Add"}, report["classes"]
+
+
+def test_a_class_not_of_a_graph_still_may_not_pass_self_on(tmp_path):
+    unit = tmp_path / "plain.py"
+    unit.write_text("class P:\n    def __init__(self, v: int):\n        self.v = v\n\n    def me(self) -> list:\n        return [self]\n")
+    report = analyze.analyze_unit(str(unit), None, matrix=MATRIX)
+    assert any(f["what"] == "self passed on" for f in report["findings"] if f["kind"] == "blocks"), report["findings"]
 
 
 def _graph_unit(tmp_path, extra: str):
@@ -1344,13 +1360,12 @@ def _graph_unit(tmp_path, extra: str):
     return unit
 
 
-def test_a_class_taking_graph_instances_waits_for_the_bindings(tmp_path):
-    """A class that is not a graph class, but whose method takes or returns their instances, takes
-    the arena: it waits for the bindings like a function holding them (review of #165)."""
+def test_a_class_taking_graph_instances_is_refused(tmp_path):
+    """A class that is not a graph class, but whose method takes or returns their instances, would
+    take the arena: bridge does not bind it, so analyze blocks it (review of #165)."""
     unit = _graph_unit(tmp_path, "\n\nclass Evaluator:\n    def run(self, e: Expr) -> int:\n        return e.eval()\n")
     report = analyze.analyze_unit(str(unit), None, matrix=MATRIX)
-    blocks = [f for f in report["findings"] if f["kind"] == "blocks" and "Evaluator" in f["functions"]]
-    assert [(f["what"], f["why"]) for f in blocks] == [("fields holding instances", graphs.NOT_BUILT)], report["findings"]
+    assert report["left_out"] == {"Evaluator": f"graph_unit.py:52: fields holding instances: {graphs.NO_ARENA_METHODS}"}, report["left_out"]
 
 
 def test_a_function_holding_a_class_not_named_says_to_name_its_root(tmp_path):
@@ -1367,8 +1382,8 @@ def test_a_function_may_name_a_parameter_me(tmp_path):
     """Only a graph class's method takes `me`: a function's parameter may be so named (review of #165)."""
     unit = _graph_unit(tmp_path, "\n\ndef twice(me: Expr) -> Expr:\n    return Add(me, me)\n")
     report = analyze.analyze_unit(str(unit), None, matrix=MATRIX)
-    blocks = [f for f in report["findings"] if f["kind"] == "blocks" and "twice" in f["functions"]]
-    assert [(f["what"], f["why"]) for f in blocks] == [("fields holding instances", graphs.NOT_BUILT)], blocks
+    assert [f for f in report["findings"] if f["kind"] == "blocks" and "twice" in f["functions"]] == [], report["findings"]
+    assert report["functions"]["twice"]["verdict"] == "portable", report["functions"]
 
 
 @pytest.mark.parametrize("body, builds", [

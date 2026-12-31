@@ -753,15 +753,12 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
             warnings += warn
         if problems:
             raise BridgeFailed(f"{PORT_FILE} does not match the original's classes:\n  " + "\n  ".join(problems))
-    if _graph_ids(spec) and not GRAPH_BINDINGS:  # docs/hierarchies.md, part 2: diff, fuzz and gate do not take them yet
-        from mojo_anything import graphs
-
-        raise BridgeFailed(f"{PORT_FILE} matches the original, but its classes whose fields hold instances are not built yet: {graphs.NOT_BUILT}")
     roots = bridge_classes.arena_roots(spec["classes"], class_layout(spec["functions"], spec["classes"])) if _graph_ids(spec) else []
     for name, info in spec.get("classes", {}).items():
         if "node" not in info and any(fn.get("arena") for fn in [info["init"], *info["methods"].values(), *info.get("copies", {}).values()]):
-            raise BridgeFailed(f"{name}: a method of a class whose fields hold no instance takes ids, which the bindings do not convert yet "
-                               "(docs/hierarchies.md, part 2)")
+            from mojo_anything import graphs
+
+            raise BridgeFailed(f"{name}: {graphs.NO_ARENA_METHODS}")
     files = {
         f"{ext_name(spec['module'])}.mojo": bindings(spec["module"], typed, classes_typed, roots),
         f"{shim_name(spec['module'])}.py": shim(spec, typed, classes_typed),
@@ -771,11 +768,6 @@ def _generate(out: Path) -> tuple[dict[str, str], list[str]]:
 
 
 READ_ONLY = ("", "imm", "read")  # the conventions of a read-only argument
-
-# The bindings of classes whose fields hold instances (docs/hierarchies.md, part 2) are written, but
-# diff, fuzz and gate do not take their recordings yet (step 5d): until then bridge refuses them, as
-# analyze does. Tests turn it on to build such a port.
-GRAPH_BINDINGS = False
 
 
 def _arena_params(label: str, fn: dict, sig: dict, node: str | None) -> tuple[list, list[str], str | None]:

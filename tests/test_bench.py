@@ -250,13 +250,10 @@ def test_chunks_are_sized_by_what_a_pass_holds_in_memory(monkeypatch):
     assert sum(sizes) == 40 and max(sizes) <= 10, sizes  # chunks sized by memory, not by pickled bytes
 
 
-def test_a_recording_of_graph_classes_is_timed_each_call_on_its_own_nodes(graph_kit, monkeypatch):
+def test_a_recording_of_graph_classes_is_timed_each_call_on_its_own_nodes(graph_kit):
     """recording@4 (docs/hierarchies.md, part 2): each call's self and arguments are decoded as one
     case and rebuilt once each on both sides, before the clock starts, as diff replays them."""
     root, target = graph_kit
-    with pytest.raises(bench.BenchFailed, match=r"recording@4"):  # until step 5d lifts it
-        bench.bench(root / "rec", root / "port", target, min_time=0.01, samples=3)
-    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
     result = bench.bench(root / "rec", root / "port", target, min_time=0.01, samples=3)
     assert {t.fn for t in result.timings} == {"Expr.__init__", "Lit.__init__", "Lit.one", "Lit.combine", "Add.__init__", "Add.square",
                                               "Add.apart", "Add.pick"}, result.text()

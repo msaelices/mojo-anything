@@ -538,11 +538,8 @@ def test_a_frozenset_hint_draws_frozensets():
 # ---------------------------------------------------------------------------------------------
 
 
-def test_fresh_graphs_are_numbered_as_the_recording_and_wrong_sharing_is_found(graph_kit, monkeypatch):
+def test_fresh_graphs_are_numbered_as_the_recording_and_wrong_sharing_is_found(graph_kit):
     root, target = graph_kit
-    with pytest.raises(fuzz.FuzzFailed, match=r"recording@4"):  # until step 5d lifts it
-        fuzz.fuzz(root / "rec", root / "port", target, seed=7, examples=20)
-    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
     right = fuzz.fuzz(root / "rec", root / "port", target, seed=7, examples=20)
     assert right.passed and sum(right.compared.values()) > 0, right.text()
 

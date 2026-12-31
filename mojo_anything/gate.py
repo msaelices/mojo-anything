@@ -698,9 +698,7 @@ def run_near(recording_dir: Path, port_dir: Path, target: str, calls: list, *, k
              load_timeout: float) -> dict:
     """Compare the original and the port on `calls`: counts of compared, not comparable and
     accepted calls, and the confirmed and inconclusive differences."""
-    # recording@4 (docs/hierarchies.md, part 2): compared once bridge builds such ports.
-    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout,
-                                     graphs_built=bridge.GRAPH_BINDINGS)
+    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout)
     rec = verified.recording
     numbering = _schema(rec.unit) == SCHEMA_GRAPHS
     per_call = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))

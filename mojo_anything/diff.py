@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import mojo_anything
-from mojo_anything import _port_worker, bridge, graphs, isolate
+from mojo_anything import _port_worker, bridge, isolate
 from mojo_anything.cases import (SCHEMA_GRAPHS, SIDECAR_FILE, Case, RecordingError, _schema, Obj, _atomic_write, _call_key, case_line, decode_value,
                                  numbered)
 from mojo_anything.mojo_types import INT_MAX, INT_MIN
@@ -617,14 +617,11 @@ def _call_text(case: Case) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
-def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bool, load_timeout: float, c_unit: bool = False,
-              graphs_built: bool = False):
+def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bool, load_timeout: float, c_unit: bool = False):
     """The checks before any case runs, shared with `fuzz`: isolation is available, the recording
     verifies against the original, and the port folder is what bridge built, of the same unit.
     Returns (verified, bridge.json's spec, the shim's path); for a C unit's recording (only when
-    the caller takes one, `c_unit`), (verified, None, None): its port is built by the caller.
-    `graphs_built`: the caller compares a recording@4 (docs/hierarchies.md, part 2); refused
-    otherwise."""
+    the caller takes one, `c_unit`), (verified, None, None): its port is built by the caller."""
     if isolation and not isolate.available():
         raise DiffFailed("OS isolation of the port from the original (Linux Landlock) is not available here. "
                          "--no-isolation runs it with only the in-process guard, which a port can work around; the verdict then says so")
@@ -644,8 +641,6 @@ def preflight(recording_dir: Path, port_dir: Path, target: str, *, isolation: bo
         if not c_unit:
             raise DiffFailed("the recording is of a C unit, which this command does not take")
         return verified, None, None
-    if _schema(verified.recording.unit) == SCHEMA_GRAPHS and not graphs_built:  # until step 5d (docs/hierarchies.md, part 2)
-        raise DiffFailed(f"the recording holds classes whose fields hold instances (recording@4): {graphs.NOT_BUILT}")
     why = bridge.check(port_dir, target, load_timeout=load_timeout)
     if why:
         raise DiffFailed(f"the port folder cannot be trusted: {why}")
@@ -673,9 +668,7 @@ def diff(
     `isolation=False` runs the port without OS isolation from the original (only the in-process
     guard), and says so on the first line. `nonce` is echoed in the result, so a caller can tell
     the result of its own run from any other."""
-    # recording@4: diff compares it once bridge builds such ports; fuzz, gate and bench do not yet (step 5d).
-    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True,
-                                     graphs_built=bridge.GRAPH_BINDINGS)
+    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
     if spec is None:  # a C unit (#19): its port.mojo built as a shared library
         from mojo_anything import c_port
