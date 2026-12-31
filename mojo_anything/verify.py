@@ -6,7 +6,7 @@ recorded file with the same hash, no new module imported, and the same Python an
 C unit, `_verify_c`: its source and headers, the compiler, CFLAGS and platform). A
 check that cannot run (a recorded file that cannot be found) fails.
 
-For a C unit, a different compiler version or `-O` level alone (`C_SOFT_FACTS`, #152) is taken
+For a C unit, a different compiler version or `-O` level alone (`_c_soft`, #152) is taken
 only by diff (`c_rerun=True`): the original, built here, is run again on every recorded call, and
 the recording is trusted only if every outcome is the same; otherwise the original itself behaves
 differently here, and it must be recorded again here. gate, fuzz and bench keep the recording's
