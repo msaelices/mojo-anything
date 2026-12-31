@@ -29,9 +29,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from mojo_anything import generate
-from mojo_anything.cases import (Case, RecordingError, UnencodableValue, _call_key, append_fuzz_cases, decode_value, encode_value,
-                                 finish_interrupted_append)
+from mojo_anything import bridge, generate
+from mojo_anything.cases import (SCHEMA_GRAPHS, Case, RecordingError, UnencodableValue, _call_key, _schema, append_fuzz_cases, decode_value,
+                                 encode_value, finish_interrupted_append, numbered)
 from mojo_anything.diff import (KNOWN_DIFFS_FILE, DiffFailed, Port, _accepted_by, _call_text, compare, denied_paths, preflight,
                                 in_port, read_known_diffs, run_chain, run_on_port)
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, DEFAULT_TIMEOUT, Original, RecordFailed, _comparable, call_original
@@ -200,11 +200,11 @@ class Found:
     not_appended: str = ""  # why --append left it out
     self_: dict | None = None  # encoded: the instance's state before a method call
     sequence: dict | None = None  # the generated calls that reached it, for a class
+    numbered: bool = False  # a recording@4 call: self and the arguments are one case's numbering
 
     def call_text(self) -> str:
-        decoded = None if self.self_ is None else {k: decode_value(v) for k, v in self.self_.items()}
-        return _call_text(Case(self.fn, [decode_value(a) for a in self.args], {k: decode_value(v) for k, v in self.kwargs.items()}, [], {},
-                               self_=decoded))
+        decoded, args, kwargs = decode_call(self.self_, self.args, self.kwargs, self.numbered)
+        return _call_text(Case(self.fn, args, kwargs, [], {}, self_=decoded))
 
     def inputs_line(self) -> str:
         if self.sequence is not None:  # a state is reached by calls, never given (docs/classes.md)
@@ -315,6 +315,14 @@ class Result:
         }
 
 
+def decode_call(self_: dict | None, args: list, kwargs: dict, numbering: bool = False) -> tuple[dict | None, list, dict]:
+    """A call's encoded self, arguments and keyword arguments, decoded together: in a recording@4
+    case (`numbering`) they are one numbering, walked in that order (docs/hierarchies.md, part 2)."""
+    with numbered(numbering):
+        decoded = None if self_ is None else {k: decode_value(v) for k, v in self_.items()}
+        return decoded, [decode_value(a) for a in args], {k: decode_value(v) for k, v in kwargs.items()}
+
+
 def _key(args: list, kwargs: dict) -> str:
     return json.dumps([args, kwargs], sort_keys=True)
 
@@ -386,10 +394,11 @@ def _fuzz_function(fn: str, params: list[dict], original: Original, port: Port, 
 
 
 def _fuzz_classes(classes: list[str], spec: dict, original: Original, port: Port, *, seed: int, examples: int, settings: dict, known: list,
-                  counter: list[int], result: Result, per_call: float, load_timeout: float) -> list[Found]:
+                  counter: list[int], result: Result, per_call: float, load_timeout: float, numbering: bool = False) -> list[Found]:
     """Fresh sequences on the original, as record makes them with another seed; each call of each
     sequence on the port, from the state the original was in. Returns the differences, the first
-    of each kind per method (the calls are already single steps: nothing to shrink)."""
+    of each kind per method (the calls are already single steps: nothing to shrink). `numbering`:
+    the recording is a recording@4, so is every fresh call (the recording decides, as record's)."""
     found: list[Found] = []
     status, planned = original.request(("plan_classes", classes, examples, seed), load_timeout)
     if status != "ok":
@@ -408,7 +417,7 @@ def _fuzz_classes(classes: list[str], spec: dict, original: Original, port: Port
             result.warnings.append(f"{name}: no fresh sequences: {planned['skipped'].get(name, 'not planned')}")
             continue
         for sequence in planned["classes"][name]["sequences"]:
-            status, answer = original.request(("run_seq", sequence), per_call * (1 + len(sequence["steps"])))
+            status, answer = original.request(("run_seq", {**sequence, "numbered": numbering}), per_call * (1 + len(sequence["steps"])))
             if status == "ok" and answer.get("shares"):
                 result.shared += 1
                 if f"{name}: {answer['refused']}" not in result.shares:
@@ -427,36 +436,40 @@ def _fuzz_classes(classes: list[str], spec: dict, original: Original, port: Port
                 result.undefined.setdefault(fn, 0)
                 result.accepted.setdefault(fn, 0)
                 counter[0] += 1
-                got = run_on_port(port, counter[0], fn, line["args"], line["kwargs"], line.get("self"))
+                got = run_on_port(port, counter[0], fn, line["args"], line["kwargs"], line.get("self"), numbering)
                 result.compared[fn] += 1
                 diff = compare(line, got, compare_messages=settings["compare_messages"], tolerance=settings["float_tolerance"])
                 if diff is None or (fn, _kind_of(diff[0])) in kinds:
                     continue
-                case = Case.from_json({k: v for k, v in line.items() if not k.startswith("_")} | {"src": "fuzz"})
+                case = Case.from_json({k: v for k, v in line.items() if not k.startswith("_")} | {"src": "fuzz"}, numbered=numbering)
                 if _accepted_by(known, case, got):
                     result.accepted[fn] += 1
                     continue
                 kinds.add((fn, _kind_of(diff[0])))
-                found.append(Found(fn, line["args"], line["kwargs"], *diff, expected=line, self_=line.get("self"), sequence=sequence))
+                found.append(Found(fn, line["args"], line["kwargs"], *diff, expected=line, self_=line.get("self"), sequence=sequence,
+                                   numbered=numbering))
             # The same calls on one port instance, built by the constructor: state the port keeps
             # outside its fields, or an instance from `_from_state` behaving otherwise, shows here.
             lines = answer["lines"]
             if not all(in_port(spec, ln["fn"]) for ln in lines):
                 continue
-            chained = run_chain(port, counter[0] + 1, [[ln["fn"], ln["args"], ln["kwargs"]] for ln in lines], per_call)
+            # A recording@4 step is a case of its own: its recorded self numbers the nodes its
+            # arguments share with it, and the port's sequence node stands for it.
+            steps = [[ln["fn"], ln["args"], ln["kwargs"], *([ln["self"]] if numbering and "self" in ln else [])] for ln in lines]
+            chained = run_chain(port, counter[0] + 1, steps, per_call, numbering)
             counter[0] += len(lines)
             for line, got in zip(lines, chained):
                 diff = compare(line, got, compare_messages=settings["compare_messages"], tolerance=settings["float_tolerance"])
                 if diff is None:
                     continue
-                case = Case.from_json({k: v for k, v in line.items() if not k.startswith("_")} | {"src": "fuzz"})
+                case = Case.from_json({k: v for k, v in line.items() if not k.startswith("_")} | {"src": "fuzz"}, numbered=numbering)
                 if _accepted_by(known, case, got):
                     break  # the rest of the sequence follows from an accepted difference
                 channel = f"on one instance through the sequence: {diff[0]}"
                 if (line["fn"], _kind_of(channel)) not in kinds:
                     kinds.add((line["fn"], _kind_of(channel)))
                     found.append(Found(line["fn"], line["args"], line["kwargs"], channel, *diff[1:], expected=line, self_=line.get("self"),
-                                       sequence=sequence))
+                                       sequence=sequence, numbered=numbering))
                 break
     return found
 
@@ -468,7 +481,7 @@ def confirm_class(target: str, found: Found, settings: dict, per_call: float, lo
     for _ in range(CONFIRMATIONS):
         again = Original(target, per_call, load_timeout)
         try:
-            status, line = call_original(again, found.fn, found.args, found.kwargs, found.self_, set())
+            status, line = call_original(again, found.fn, found.args, found.kwargs, found.self_, set(), found.numbered if found.numbered else None)
         finally:
             again.close()
         if not (status == "ok" and "dropped" not in line
@@ -540,7 +553,9 @@ def fuzz(
     if undone:
         result.warnings.append(undone)
     try:
-        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
+        # recording@4 (docs/hierarchies.md, part 2): compared once bridge builds such ports.
+        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True,
+                                         graphs_built=bridge.GRAPH_BINDINGS)
     except DiffFailed as e:
         raise FuzzFailed(str(e)) from None
     result.notes += verified.notes
@@ -550,6 +565,7 @@ def fuzz(
         return c_fuzz.fuzz_c(verified, recording_dir, port_dir, result, examples=examples, append=append, known_diffs=known_diffs,
                              timeout=timeout, load_timeout=load_timeout, isolation=isolation)
     rec = verified.recording
+    numbering = _schema(rec.unit) == SCHEMA_GRAPHS
     known_path = known_diffs if known_diffs is not None else recording_dir / KNOWN_DIFFS_FILE
     if known_diffs is not None and not known_diffs.is_file():
         raise FuzzFailed(f"{known_diffs} does not exist")
@@ -594,7 +610,7 @@ def fuzz(
                     skip_calls.add(_key(found.args, found.kwargs))
         if classes:
             for found in _fuzz_classes(classes, spec, original, port, seed=seed, examples=examples, settings=rec.settings, known=known,
-                                       counter=counter, result=result, per_call=per_call, load_timeout=load_timeout):
+                                       counter=counter, result=result, per_call=per_call, load_timeout=load_timeout, numbering=numbering):
                 (result.found if confirm_class(target, found, rec.settings, per_call, load_timeout) else result.unstable).append(found)
     except RecordFailed as e:
         raise FuzzFailed(str(e)) from None
@@ -623,7 +639,7 @@ def fuzz(
                                   "record again with this input in inputs.jsonl")
                 continue
             line = {k: v for k, v in f.expected.items() if not k.startswith("_")}
-            case = Case.from_json({**line, "src": "fuzz"})
+            case = Case.from_json({**line, "src": "fuzz"}, numbered=numbering)
             if _call_key(case) not in recorded:
                 cases.append(case)
                 recorded.add(_call_key(case))

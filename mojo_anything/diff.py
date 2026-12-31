@@ -463,18 +463,19 @@ def run_on_port(port: Port, seq: int, fn: str, args: list, kwargs: dict, self_: 
     return answer if status == "ok" else ({"timeout": True} if status == "timeout" else {"crash": answer})
 
 
-def run_chain(port: Port, first_seq: int, steps: list, per_call: float) -> list[dict]:
+def run_chain(port: Port, first_seq: int, steps: list, per_call: float, numbering: bool = False) -> list[dict]:
     """A sequence's calls on one port instance, built by its constructor (`_port_worker.chain`):
-    an answer per step as `run_on_port` gives one, or one {"channel"}/{"timeout"}/{"crash"}."""
+    an answer per step as `run_on_port` gives one, or one {"channel"}/{"timeout"}/{"crash"}.
+    `numbering` (recording@4): each step a case of its own, its steps [fn, args, kwargs, self]."""
     try:
-        status, answers = port.request(("chain", first_seq, steps), per_call * max(1, len(steps)))
+        status, answers = port.request(("chain", first_seq, steps, *([True] if numbering else [])), per_call * max(1, len(steps)))
     except RecordFailed as e:
         raise DiffFailed(f"the port cannot be loaded: {e}") from None
     if status == "ok":
         if type(answers) is not list or not 1 <= len(answers) <= len(steps):
             status, answers = "channel", "an answer of the wrong shape"
         else:
-            problem = next((p for i, a in enumerate(answers) if (p := answer_problem(a, first_seq + i))), None)
+            problem = next((p for i, a in enumerate(answers) if (p := answer_problem(a, first_seq + i, numbering))), None)
             if problem:
                 status, answers = "channel", problem
     if status == "error":

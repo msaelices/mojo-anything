@@ -30,7 +30,10 @@ A check that cannot run fails (DECISIONS.md V4). `diff` refuses to compare when:
 - the port folder is not what the last `bridge build` made (`bridge.check`, with the target:
   [bridge.md](bridge.md#trusting-a-built-folder)), so a port older than its sources is never
   compared;
-- `known-diffs.jsonl` has a malformed line.
+- `known-diffs.jsonl` has a malformed line;
+- the recording is a `recording@4` (classes whose fields hold instances,
+  [hierarchies.md](hierarchies.md), part 2), which diff compares, numbered, once bridge builds
+  such ports: until the last step of part 2, it refuses one.
 
 These checks are `verify` in `mojo_anything/verify.py`, which `fuzz`, `bench` and `gate` will run
 too.

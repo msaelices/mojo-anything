@@ -20,6 +20,8 @@ Every check below must pass; a check that cannot run fails. Each failure says wh
 - `tests`, `tests-ratchet`: the port's own Mojo tests (`test_*.mojo` in its folder) pass, and
   there are no fewer tests or assertions than at the last pass.
 - `stubs`: no function is left as bridge's stub.
+- `arena`: a port of classes whose fields hold instances reaches their nodes only through
+  `arena[id]` and `arena.add(node)` (docs/hierarchies.md, part 2).
 - `python-calls`: every direct call into Python or native code is declared, with a reason, in
   `python-calls.jsonl` in the port folder.
 - `port-files`: the port folder holds only Mojo code, bridge's files and the declarations.
@@ -30,8 +32,8 @@ Every check below must pass; a check that cannot run fails. Each failure says wh
   not name it, and its shim imports and runs the recorded calls with nothing but the port folder
   and Python's standard library.
 
-For a C unit (#19), the same checks run on its port.mojo, except python-calls, class-fields and
-self-contained-run, which do not apply (docs/gate.md).
+For a C unit (#19), the same checks run on its port.mojo, except python-calls, class-fields,
+arena and self-contained-run, which do not apply (docs/gate.md).
 
 On a pass, the baseline (`gate.json`, next to the recording: commit it) is updated: test and
 assertion counts and the number of known differences only ever ratchet, and the recording is
@@ -62,8 +64,8 @@ from typing import Any
 
 from mojo_anything import bridge, diff, fuzz
 from mojo_anything.isolate import no_core_files
-from mojo_anything.cases import (CASES_FILE, NUMPY_DTYPES, SIDECAR_FILE, Case, UnencodableValue, _atomic_write, _call_key,
-                                 copy_value, decode_value, encode_value, is_ndarray, ndarray_dtype, read_recording,
+from mojo_anything.cases import (CASES_FILE, NUMPY_DTYPES, SCHEMA_GRAPHS, SIDECAR_FILE, Case, UnencodableValue, _atomic_write, _call_key,
+                                 _schema, copy_value, encode_value, is_ndarray, ndarray_dtype, numbered, read_recording,
                                  view_typecode)
 from mojo_anything.diff import KNOWN_DIFFS_FILE, Port, _accepted_by, compare, denied_paths, preflight, run_on_port
 from mojo_anything.lock import LOCK_FILE
@@ -669,17 +671,22 @@ def near_calls(cases: list[Case], seed: int, nudger=None) -> list[tuple]:
         slots = [("a", i) for i in range(len(case.args))] + [("k", k) for k in sorted(case.kwargs)]
         rng.shuffle(slots)
         for kind, key in slots:
-            args, kwargs = copy_value(case.args), copy_value(case.kwargs)
+            if case.numbered:  # recording@4: copied together, so the nodes self and the arguments share stay shared
+                self_, args, kwargs = copy_value((case.self_, case.args, case.kwargs))
+            else:
+                self_, args, kwargs = case.self_, copy_value(case.args), copy_value(case.kwargs)
             target = args if kind == "a" else kwargs
             changed, target[key] = (nudger or nudge)(target[key], rng)
             if not changed:
                 continue
-            probe = Case(case.fn, args, kwargs, [], {}, self_=case.self_, self_after=case.self_after if case.self_ is not None else None)
+            probe = Case(case.fn, args, kwargs, [], {}, self_=self_, self_after=case.self_after if self_ is not None else None)
+            probe.numbered = case.numbered
             if _call_key(probe) in seen:
                 continue
             try:
-                out.append((case.fn, [encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()},
-                            None if case.self_ is None else {k: encode_value(v) for k, v in case.self_.items()}))
+                with numbered(case.numbered):  # one case's walk: self, then the arguments (docs/hierarchies.md, part 2)
+                    self_enc = None if self_ is None else {k: encode_value(v) for k, v in self_.items()}
+                    out.append((case.fn, [encode_value(a) for a in args], {k: encode_value(v) for k, v in kwargs.items()}, self_enc))
             except UnencodableValue:
                 continue
             seen.add(_call_key(probe))
@@ -691,8 +698,11 @@ def run_near(recording_dir: Path, port_dir: Path, target: str, calls: list, *, k
              load_timeout: float) -> dict:
     """Compare the original and the port on `calls`: counts of compared, not comparable and
     accepted calls, and the confirmed and inconclusive differences."""
-    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout)
+    # recording@4 (docs/hierarchies.md, part 2): compared once bridge builds such ports.
+    verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout,
+                                     graphs_built=bridge.GRAPH_BINDINGS)
     rec = verified.recording
+    numbering = _schema(rec.unit) == SCHEMA_GRAPHS
     per_call = float(rec.unit.get("timeout", DEFAULT_TIMEOUT))
     original = Original(target, per_call, load_timeout)
     port = Port(shim, verified.module, verified.file, port_dir, recording_dir,
@@ -703,7 +713,7 @@ def run_near(recording_dir: Path, port_dir: Path, target: str, calls: list, *, k
         for seq, (fn, args, kwargs, self_) in enumerate(calls):
             if not diff.in_port(spec, fn):
                 continue
-            status, line = call_original(original, fn, args, kwargs, self_, registered)
+            status, line = call_original(original, fn, args, kwargs, self_, registered, numbering if numbering else None)
             if status == "error":
                 raise RecordFailed(f"running the original failed; this is a bug in mojo-anything:\n{line}")
             if status == "ok" and line.get("shares"):  # the original does what no port can match
@@ -712,17 +722,18 @@ def run_near(recording_dir: Path, port_dir: Path, target: str, calls: list, *, k
             if status != "ok" or "dropped" in line:
                 out["undefined"] += 1
                 continue
-            got = run_on_port(port, seq, fn, args, kwargs, self_)
+            got = run_on_port(port, seq, fn, args, kwargs, self_, numbering)
             out["compared"] += 1
             difference = compare(line, got, compare_messages=rec.settings["compare_messages"], tolerance=rec.settings["float_tolerance"])
             if difference is None:
                 continue
-            decoded_self = None if self_ is None else {k: decode_value(v) for k, v in self_.items()}
-            if _accepted_by(known, Case(fn, [decode_value(a) for a in args], {k: decode_value(v) for k, v in kwargs.items()}, [], {},
-                                        self_=decoded_self), got):
+            decoded_self, decoded_args, decoded_kwargs = fuzz.decode_call(self_, args, kwargs, numbering)
+            probe = Case(fn, decoded_args, decoded_kwargs, [], {}, self_=decoded_self)
+            probe.numbered = numbering
+            if _accepted_by(known, probe, got):
                 out["accepted"] += 1
                 continue
-            f = fuzz.Found(fn, args, kwargs, *difference, expected=line, self_=self_)
+            f = fuzz.Found(fn, args, kwargs, *difference, expected=line, self_=self_, numbered=numbering)
             confirm = fuzz.confirm_class if "." in fn else fuzz.confirm
             out["found" if confirm(target, f, rec.settings, per_call, load_timeout) else "unstable"].append(f)
     finally:
@@ -958,6 +969,82 @@ def loose_fields(port_dir: Path) -> list[str] | None:
     lay = bridge.class_layout(spec["functions"], spec["classes"])  # a hierarchy's root struct is renamed
     return [f"{name}.{f}" for name in spec["classes"] for f, t in structs.get(lay[name]["struct"] if name in lay else bridge.mojo_name(name), {}).get("fields", [])
             if re.search(r"\bPythonObject\b", t)]
+
+
+# What takes a pointer, reinterprets a value or casts an origin: a pointer type by its name, the
+# rest as called or parametrized (`rebind[T](x)`, `x.unsafe_ptr()`), so a variable named
+# `data_ptr` is not one (docs/hierarchies.md, part 2).
+_UNSAFE = re.compile(r"\b\w*Pointer\b|\b(?:\w*[Pp]tr|unsafe_\w+|rebind|\w*bitcast|\w*origin_cast|as_\w*any_origin|address_of)\s*[(\[]")
+
+# Reflection reaches a struct's fields by index (`reflect[Arena].field_ref[0](arena)` is the
+# storage, mutable; `reflect[ExprId].field_ref[0](me)` is the index), and raw MLIR is below every
+# rule: a graph port takes neither (review of #169).
+_REFLECT = re.compile(r"\breflect\s*\[|\bReflected\b|\bstd\.reflection\b|\bfield_ref\b|\b__mlir_\w+")
+
+
+def _logical_lines(code: str) -> list[tuple[int, str]]:
+    """(first line number, text) of each statement: lines inside brackets joined to the line that
+    opens them, as `mojo format` splits a long call over lines."""
+    out, depth, start, current = [], 0, 1, []
+    for number, line in enumerate(code.split("\n"), start=1):
+        if depth == 0:
+            start, current = number, []
+        current.append(line)
+        depth = max(0, depth + sum(line.count(c) for c in "([{") - sum(line.count(c) for c in ")]}"))
+        if depth == 0:
+            out.append((start, " ".join(current)))
+    if current and depth:
+        out.append((start, " ".join(current)))
+    return out
+
+
+def arena_misuse(port_dir: Path) -> list[str] | None:
+    """Where the port's own Mojo code, outside the block bridge generates (the id structs and the
+    `Arena`), reaches past `arena[id]` and `arena.add(node)` (docs/hierarchies.md, part 2): the
+    arena's storage fields; an id built by hand or its index read (`.i`); another name for an id
+    type or for `Arena` (an import `as`, a `comptime`), which the rules could not follow; and any
+    pointer, `rebind`, `bitcast`, origin cast, reflection or raw MLIR at all: a port of such
+    classes needs none, and one could reach a node through a helper, a closure or a generic. None when the port has no class
+    whose fields hold instances. A syntactic check: it reads names, not types, so an id written
+    out (`String(me)`, `write_to`) gives its index back unseen (docs/gate.md)."""
+    from mojo_anything import bridge_classes
+
+    spec = json.loads(_read(port_dir / bridge.BRIDGE_FILE))
+    ids = sorted({info["node"] for info in spec.get("classes", {}).values() if info.get("node")})
+    if not ids:
+        return None
+    arena = bridge_classes.ARENA
+    named = "|".join(re.escape(n) for n in [*ids, arena])
+    alias = re.compile(rf"\bimport\b.*\b(?:{named})\s+as\s+\w+|\b(?:comptime|alias)\s+\w+[^=]*=.*\b(?:{named})\b")
+    out = []
+    for path in own_mojo_files(port_dir):
+        code = bridge._code_only(_read(path))
+        if path.name == bridge.PORT_FILE:  # the generated block, as refresh checks it: blanked, lines kept
+            for name in [*ids, arena]:
+                for m in re.finditer(rf"(?m)^struct\s+{name}\b", code):
+                    block = bridge_classes._top_level(code, m.start())
+                    at = code.index(block)
+                    code = code[:at] + re.sub(r"[^\n]", " ", block) + code[at + len(block):]
+        rel = path.relative_to(port_dir)
+        for number, line in _logical_lines(code):
+            why = []
+            if re.search(r"\b_nodes_\w+", line):
+                why.append("reads the arena's storage")
+            if alias.search(line):
+                why.append("names an id type or the arena otherwise: gate follows them by name, so use them as bridge names them")
+            for node in ids:
+                if re.search(rf"\b{node}\s*[(.]", line):
+                    why.append(f"builds an id ({node}) by hand")
+            if re.search(r"\.\s*i\b(?!\s*\()", line):
+                why.append("reads an id's index (`.i`; a field of its own named `i` reads the same: rename it)")
+            if _UNSAFE.search(line):
+                why.append("takes a pointer, reinterprets or casts an origin: a port of classes whose fields hold instances takes none, "
+                           "everything goes through `arena[id]`")
+            if _REFLECT.search(line):
+                why.append("reflects on a value or writes MLIR: field by field or below the language, it reaches past the rules above")
+            if why:
+                out.append(f"{rel}:{number}: {'; '.join(dict.fromkeys(why))}: {' '.join(line.split())[:80]}")
+    return out
 
 
 def unrecorded_names(port_dir: Path, unit: dict) -> list[str]:
@@ -1216,6 +1303,13 @@ def gate(
 
     if c_unit:
         return _gate_c_rest(result, rec, verdict, port_dir, recording_dir, target, entries, counts, baseline, pins, update_baseline)
+
+    # arena: the port reaches nodes only through `arena[id]` and `arena.add(node)` (docs/hierarchies.md, part 2).
+    misuse = arena_misuse(port_dir)
+    if misuse is not None:
+        result.checks.append(Check("arena", not misuse, "; ".join(misuse[:5]),
+                                   "reach nodes only through `arena[id]` and `arena.add(node)`: an id comes from `add` or a field, never "
+                                   "from an index, and nothing points into the arena's storage, which moves when it grows"))
 
     # python-calls.
     build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))

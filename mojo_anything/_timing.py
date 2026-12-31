@@ -16,7 +16,7 @@ import sys
 import time
 import tracemalloc
 
-from mojo_anything.cases import decode_value
+from mojo_anything.cases import decode_value, numbered
 
 MAX_LOOPS = 1 << 20
 
@@ -56,10 +56,16 @@ def all_pinned(cpu: int | None) -> bool:
         return False
 
 
-def _decoded(cases: list) -> list:
-    """Each call decoded: (args, kwargs), plus the instance's state for a method of a class."""
-    return [([decode_value(a) for a in case[0]], {k: decode_value(v) for k, v in case[1].items()},
-             *([{k: decode_value(v) for k, v in case[2].items()}] if len(case) > 2 else [])) for case in cases]
+def _decoded(cases: list, numbering: bool = False) -> list:
+    """Each call decoded: (args, kwargs), plus the instance's state for a method of a class. In a
+    recording@4 (`numbering`) each call's state, arguments and keyword arguments are one case's
+    numbering, decoded together in that order (docs/hierarchies.md, part 2)."""
+    out = []
+    for case in cases:
+        with numbered(numbering):
+            state = [{k: decode_value(v) for k, v in case[2].items()}] if len(case) > 2 else []
+            out.append(([decode_value(a) for a in case[0]], {k: decode_value(v) for k, v in case[1].items()}, *state))
+    return out
 
 
 def queued_ns() -> int | None:
@@ -126,7 +132,7 @@ def _held(blob: bytes) -> int:
             tracemalloc.stop()
 
 
-def run_passes(fn, cases: list, loops: int, fresh: bool, prepare=None, watch=None) -> tuple[int, int, float]:
+def run_passes(fn, cases: list, loops: int, fresh: bool, prepare=None, watch=None, numbering: bool = False) -> tuple[int, int, float]:
     """Time `loops` passes over the calls. A function that changes its arguments (the
     recording's args_after say so) gets fresh copies for every call, made before the clock
     starts, in chunks of about CHUNK_BYTES in memory and at most CHUNK_CALLS calls; any other
@@ -134,14 +140,15 @@ def run_passes(fn, cases: list, loops: int, fresh: bool, prepare=None, watch=Non
     `prepare(args, kwargs[, state])` turns a decoded call into (callable, args, kwargs), before
     the clock starts: for a class, the instance built from its recorded state, or the class
     itself (default: `fn` with the arguments as they are). Returns (wall, queued) nanoseconds
-    and the seconds spent preparing arguments."""
+    and the seconds spent preparing arguments. `numbering`: the cases are a recording@4's
+    (`_decoded`); pickle keeps each call's sharing in its copies."""
     if prepare is None:
         def prepare(args, kwargs):
             return fn, args, kwargs
     else:
         fresh = True  # an instance is used by one call only: the call may change it
     prep_start = time.perf_counter()
-    once = _decoded(cases)
+    once = _decoded(cases, numbering)
     if not fresh:
         batch = [prepare(*call) for call in once] * loops
         prep = time.perf_counter() - prep_start
@@ -157,16 +164,20 @@ def run_passes(fn, cases: list, loops: int, fresh: bool, prepare=None, watch=Non
     while done < loops:
         n = min(per_chunk, loops - done)
         t = time.perf_counter()
+        mark = getattr(prepare, "mark", None)  # a port's arena (docs/hierarchies.md, part 2): its length now
+        lengths = mark() if mark is not None else None
         batch = [prepare(*call) for _ in range(n) for call in pickle.loads(blob)]
         prep += time.perf_counter() - t
         w, q = _run(batch, watch)
         del batch  # the next chunk's instances are not built while this one's are still held
+        if mark is not None:
+            prepare.release(lengths)  # and the chunk's nodes dropped, as the original frees its instances
         wall, queued, done = wall + w, (queued + q if queued is not None and q is not None else None), done + n
     return wall, queued, prep
 
 
 def time_calls(fn, cases: list, *, min_time: float, samples: int, cpu: int | None, fresh: bool = True, loops: int | None = None,
-               prepare=None) -> dict:
+               prepare=None, numbering: bool = False) -> dict:
     """Time `fn` over `cases` ([args, kwargs], encoded, plus the instance's state for a method;
     `prepare` as for `run_passes`). Returns `per_call_ns` (wall time, one
     per sample, averaged over the cases), `queued_share` (per sample: the share of it the process
@@ -184,7 +195,7 @@ def time_calls(fn, cases: list, *, min_time: float, samples: int, cpu: int | Non
         loops = min(MAX_LOOPS, loops or 1)
         short = False
         while calibrate:  # enough passes for one sample to take min_time
-            elapsed, _, prep = run_passes(fn, cases, loops, fresh, prepare)
+            elapsed, _, prep = run_passes(fn, cases, loops, fresh, prepare, numbering=numbering)
             if elapsed >= min_time * 1e9 or loops >= MAX_LOOPS:
                 break
             grown = min(MAX_LOOPS, loops * 2 if elapsed < min_time * 1e9 / 4 else int(loops * min_time * 1e9 / max(elapsed, 1)) + 1)
@@ -192,7 +203,7 @@ def time_calls(fn, cases: list, *, min_time: float, samples: int, cpu: int | Non
                 short = True
                 break
             loops = grown
-        timed = [run_passes(fn, cases, loops, fresh, prepare) for _ in range(samples)]
+        timed = [run_passes(fn, cases, loops, fresh, prepare, numbering=numbering) for _ in range(samples)]
     finally:
         sys.stdout.flush()
         sys.stdout = saved_stdout

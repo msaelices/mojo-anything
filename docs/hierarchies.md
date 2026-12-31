@@ -237,9 +237,10 @@ with `ref self` the same getter is mutable, so bridge generates it and refresh c
 unchanged. Mojo has no private fields (a struct's storage fields can be assigned from anywhere),
 so in the port's files, outside the code bridge generates (the `Arena` and the id structs), gate
 refuses any mention of the storage fields (one `List` per hierarchy), any id built by hand or its
-index read (`ExprId(k)`, `id.i`), and any pointer, `rebind`, `bitcast` or origin cast taken from
-an `Arena` value or from a reference `arena[id]` returns (it points into the storage); each has a
-selftest row.
+index read (`ExprId(k)`, `id.i`), another name for an id type or the `Arena`, and any pointer,
+`rebind`, `bitcast`, origin cast, reflection (`reflect[T].field_ref`) or raw MLIR at all: a port
+of these classes needs none, and each could reach the storage some way a name-based rule cannot
+follow (a helper, a closure, a generic); each has a selftest row.
 
 **The port's signatures.** bridge writes the id structs and the `Arena` as one block after
 `FromState` (an id is `@fieldwise_init struct ExprId(Equatable, TrivialRegisterPassable,
@@ -324,6 +325,12 @@ it too: an unshared DAG can be exponentially larger.
   `args_after`, `kwargs_after` and `self_after` must either be met by the walk of `self`, `args`
   and `kwargs` or have an index at or above its hierarchy's length. Anything else is a
   difference, reported as the port's.
+- **bench only: `_mojo_anything_truncate(lengths)`.** bench rebuilds every timed call's nodes,
+  and the arena only grows, while the original frees its instances. So bench reads the lengths
+  before each chunk of calls and, once the chunk is dropped, gives them back to this private
+  hook of the shim, which pops each hierarchy's `List` back to them. It refuses while a wrapper of
+  a node at or above them lives (it would read the next node built at its index). Nothing else
+  calls it: the arena of diff, fuzz and gate only grows, which the earlier-nodes rule needs.
 
 ### Checks this part needs
 
@@ -448,12 +455,28 @@ Each step is its own pull request, gated by the checks above.
    one node for two built apart, a node an earlier call built) next to a correct port
    (`tests/fixtures/hierarchies/graph_share*`): selftest runs gate, which does not take
    `recording@4` yet, so its rows come with gate. diff takes a `recording@4` only behind
-   `bridge.GRAPH_BINDINGS`, as bridge builds the port. Then fuzz, gate and bench, and with gate a
-   `self` held through a whole sequence of calls (the port worker's `chain`), whose cases diff's
-   numbering does not walk yet; gate's arena rules (the storage fields, an id built by hand or
-   its index read, a pointer into the storage) and their selftest rows; the sharing selftest
-   rows; analyze and bridge stop refusing graph classes (`graphs.NOT_BUILT` and
-   `bridge.GRAPH_BINDINGS` go).
+   `bridge.GRAPH_BINDINGS`, as bridge builds the port. Then fuzz, gate and bench, behind the
+   same flag. fuzz asks the original for fresh sequences numbered as the recording is (the
+   recording decides), compares each call by diff's numbered path, and runs a sequence on one
+   port node (the port worker's `chain`) a step at a time, each step a case of its own: its
+   recorded self is the sequence's node, each node of that self the port's node in the same place,
+   so an argument the step gives as one of them is that node. gate's near calls copy a case's
+   self and arguments together and encode them as one case, self first, so the nodes they share
+   stay shared; its `arena` check refuses, in the port's own Mojo files outside the block bridge
+   writes, the arena's storage fields; an id built by hand (`ExprId(k)`) or its index read (`.i`,
+   whatever it is read on: a field of the port's own named `i` must be renamed); another name for
+   an id type or `Arena` (an import `as`, a `comptime` naming one); and any pointer, `rebind`,
+   `bitcast` or origin cast: a port with graph classes takes none in its own files, everything it
+   needs goes through `arena[id]` (a rule by statement or by function left ways round it: a
+   generic helper, a closure, `ref[_] self`). It is syntactic: an id written out (`String(me)`,
+   its `write_to`) gives its index back unseen, a known limit.
+   bench decodes each call's self and arguments as one case and rebuilds them once each, self
+   first, on both sides, before the clock starts, and drops each chunk's nodes from the port's
+   arena after it (`_mojo_anything_truncate`, above). Last, with analyze and bridge no
+   longer refusing graph classes (`graphs.NOT_BUILT` and `bridge.GRAPH_BINDINGS` go): selftest's
+   rows, a second unit of graph classes beside `planted.py` (the sharing rows, from diff's tests,
+   and one per arena rule), which need no flag then; and the draws giving a step one of `self`'s
+   nodes again, which only a hand-made case does today.
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2

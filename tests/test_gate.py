@@ -331,3 +331,142 @@ def test_a_function_bridged_and_not_recorded_fails_the_gate(tmp_path):
     assert {c.name for c in result.checks if not c.ok} == {"recorded", "tests"}, result.text()  # tests: the port has none
     assert checks["recorded"].detail == "bridged but not recorded: g", checks["recorded"].detail
     assert checks["held-out-fresh"].ok  # what the check is for: fuzz does not reach g
+
+
+# ---------------------------------------------------------------------------------------------
+# Classes whose fields hold instances: recording@4 and the arena (docs/hierarchies.md, part 2)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_near_calls_of_a_numbered_case_keep_the_nodes_self_and_the_arguments_share():
+    from mojo_anything.cases import Obj
+
+    lit = Obj.of("m.Lit", {"v": True})
+    case = Case("Add.pick", [lit, False], {}, [], {}, self_={"a": lit, "b": lit}, self_after={"a": lit, "b": lit})
+    case.numbered = True
+    (fn, args, kwargs, self_), = gate.near_calls([case], 1)
+    # Encoded as one case, self first: the argument is self's node again, not a copy of it.
+    assert (fn, self_, args, kwargs) == ("Add.pick", {"a": {"$obj": ["m.Lit", {"v": True}, 0]}, "b": {"$ref": 0}}, [{"$ref": 0}, True], {})
+
+
+def _arena_port(tmp_path, body: str, ids=("ExprId",)) -> Path:
+    """A port folder holding only what the arena check reads: bridge.json's classes, each with its
+    node type, and port.mojo, the block bridge generates first."""
+    from mojo_anything import bridge_classes
+
+    port = tmp_path / "port"
+    port.mkdir()
+    # One hierarchy per id: its root (`Expr` for ExprId, its union, the root's struct `Expr_`)
+    # and, for ExprId, the cases Lit and Add.
+    classes = {node.removesuffix("Id"): {"base": None, "node": node} for node in ids}
+    if "ExprId" in ids:
+        classes |= {"Lit": {"base": "Expr", "node": "ExprId"}, "Add": {"base": "Expr", "node": "ExprId"}}
+    (port / bridge.BRIDGE_FILE).write_text(json.dumps({"module": "m", "functions": {}, "classes": classes}))
+    roots = [(node, node.removesuffix("Id"), node.removesuffix("Id")) for node in ids]
+    (port / bridge.PORT_FILE).write_text(bridge_classes.arena_stub(roots) + "\n\n" + body)
+    return port
+
+
+_GOOD = ("def eval(me: ExprId, arena: Arena) raises -> Int:\n"
+         "    # arena._nodes_Expr and ExprId(0) in a comment are fine\n"
+         "    var s = \"_nodes_Expr ExprId(1) x.i\"\n"
+         "    ref node = arena[me]\n"
+         "    return node.eval(me, arena)\n\n\n"
+         "def build(mut arena: Arena) raises -> ExprId:\n"
+         "    var a: ExprId = arena.add(Expr(1))\n"
+         "    var xs = List[ExprId]()\n"
+         "    xs.append(a)\n"
+         "    return arena.add(Expr(xs[0] == a))\n")
+
+
+def test_a_port_reaching_nodes_only_through_the_arena_passes_the_arena_check(tmp_path):
+    assert gate.arena_misuse(_arena_port(tmp_path, _GOOD)) == []
+
+
+def test_a_port_without_classes_holding_instances_has_no_arena_check(tmp_path):
+    port = tmp_path / "port"
+    port.mkdir()
+    (port / bridge.BRIDGE_FILE).write_text(json.dumps({"module": "m", "functions": {}, "classes": {"Box": {}}}))
+    (port / bridge.PORT_FILE).write_text("def f(x: Int) -> Int:\n    return x.i\n")
+    assert gate.arena_misuse(port) is None
+
+
+@pytest.mark.parametrize(("body", "why"), [
+    ("def f(arena: Arena) -> Int:\n    return len(arena._nodes_Expr)\n", "reads the arena's storage"),
+    ("def f(arena: Arena) -> ExprId:\n    return ExprId(3)\n", "builds an id (ExprId) by hand"),
+    ("def f(arena: Arena) -> ExprId:\n    return ExprId(i=3)\n", "builds an id (ExprId) by hand"),
+    # Another name for an id type or the arena: the rules follow names, so none is allowed.
+    ("from port import ExprId as E\n\n\ndef f() -> E:\n    return E(1)\n", "names an id type or the arena otherwise"),
+    ("from port import (\n    Arena as A,\n)\n", "names an id type or the arena otherwise"),
+    ("comptime A = Arena\n\n\ndef f(me: ExprId, a: A) -> Int:\n    var p = Pointer(to=a[me])\n    return 0\n",
+     "names an id type or the arena otherwise"),
+    ("comptime Mk = ExprId\n", "names an id type or the arena otherwise"),
+    ("comptime Mk: AnyType = ExprId\n", "names an id type or the arena otherwise"),
+    ("def f(me: ExprId) -> Int:\n    return me.i\n", "reads an id's index"),
+    ("def f(me: ExprId, arena: Arena) -> Int:\n    var p = Pointer(to=arena[me])\n    return 0\n", "takes a pointer"),
+    # Split over lines by mojo format: one statement.
+    ("def f(me: ExprId, arena: Arena) -> Int:\n    var p = Pointer(\n        to=arena[me]\n    )\n    return 0\n", "takes a pointer"),
+    # Through a reference bound to a node, under another name for the arena.
+    ("def f(me: ExprId, nodes: Arena) -> Int:\n    ref n = nodes[me]\n    var p = Pointer(to=n)\n    return 0\n", "takes a pointer"),
+    ("def f(k: Int) -> ExprId:\n    return rebind[ExprId](k)\n", "reinterprets"),
+    ("def f(me: ExprId, arena: Arena):\n    var m = arena[me].unsafe_mut_cast[True]()\n", "casts an origin"),
+    # No pointer at all in a graph port: through a helper given a node (`ref` or not), a node
+    # struct's own method, a generic helper, a closure, a `ref[_] self` (review of #169).
+    ("def g(ref n: Expr) -> Int:\n    var p = Pointer(to=n)\n    return 0\n\n\n"
+     "def f(me: ExprId, a: Arena) -> Int:\n    return g(a[me])\n", "takes a pointer"),
+    ("def g(n: Lit) -> Int:\n    return Int(UnsafePointer(to=n))\n", "takes a pointer"),
+    ("struct Lit(Copyable, Movable):\n    var v: Bool\n\n    def addr(self) -> Int:\n        var p = Pointer(to=self)\n        return 0\n",
+     "takes a pointer"),
+    ("def g[T: AnyType](ref x: T) -> Int:\n    var p = Pointer(to=x)\n    return 0\n", "takes a pointer"),
+    ("def f(ref n: Expr) -> Int:\n    def inner() {ref n} -> Int:\n        var p = Pointer(to=n)\n        return 0\n\n    return inner()\n",
+     "takes a pointer"),
+    ("struct Lit(Copyable, Movable):\n    var v: Bool\n\n    def addr(ref[_] self) -> Int:\n        var p = Pointer(to=self)\n        return 0\n",
+     "takes a pointer"),
+    ("def f(x: Int) -> Int:\n    return rebind[Int](x)\n", "reinterprets"),
+    # A parametric alias of an id type, and an alias naming it inside its value.
+    ("comptime Mk[T: AnyType] = ExprId\n\n\ndef f() -> ExprId:\n    return Mk[Int](1)\n", "names an id type or the arena otherwise"),
+    ("comptime Ids = List[ExprId]\n", "names an id type or the arena otherwise"),
+    # Reflection writes the storage or reads an index by field number; raw MLIR is below the rules.
+    ("def f(me: ExprId, mut arena: Arena):\n    ref store = reflect[Arena].field_ref[0](arena)\n    store[0] = Expr(99)\n", "reflects"),
+    ("def f(me: ExprId) -> Int:\n    return reflect[ExprId].field_ref[0](me)\n", "reflects"),
+    ("def g[T: AnyType](ref x: T) -> Int:\n    return Int(reflect[T].field_ref[0](x))\n", "reflects"),
+    ("from std.reflection import Reflected\n", "reflects"),
+    ("def f(x: Int) -> Int:\n    return __mlir_op.`pop.cast`(x)\n", "reflects"),
+])
+def test_the_arena_check_refuses_each_way_past_arena_id_and_add(tmp_path, body, why):
+    found = gate.arena_misuse(_arena_port(tmp_path, body))
+    assert found and why in " ".join(found) and all(f.startswith("port.mojo:") for f in found), found
+
+
+def test_the_arena_check_passes_names_that_only_look_unsafe(tmp_path):
+    body = ("def f(me: ExprId, a: Arena) -> Bool:\n    ref n = a[me]\n    return True\n\n\n"
+            # A parameter and a variable named like a pointer, and a comptime of no id type.
+            "def g(me: ExprId, data_ptr: Int) -> Int:\n    var my_ptr = data_ptr\n    return my_ptr\n\n\n"
+            "comptime N = 3\n")
+    assert gate.arena_misuse(_arena_port(tmp_path, body)) == []
+
+
+def test_the_arena_check_reads_every_own_mojo_file_and_names_its_line(tmp_path):
+    port = _arena_port(tmp_path, _GOOD)
+    (port / "helpers.mojo").write_text("from port import ExprId\n\n\ndef forge() -> ExprId:\n    return ExprId(0)\n")
+    assert gate.arena_misuse(port) == ["helpers.mojo:5: builds an id (ExprId) by hand: return ExprId(0)"]
+
+
+def test_gate_runs_every_check_on_a_recording_of_graph_classes(graph_kit, monkeypatch):
+    root, target = graph_kit
+    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
+    result = gate.gate(root / "rec", root / "port", target, seed=SEED, held_out=10, update_baseline=False)
+    checks = {c.name: c for c in result.checks}
+    assert result.failed == ["tests"], result.text()  # the kit's port has no tests of its own
+    for name in ("recording", "recording-rerun", "held-out-fresh", "held-out-near", "arena"):
+        assert checks[name].ok, result.text()
+    assert "near-recorded calls compared" in checks["held-out-near"].detail
+
+
+def test_gate_refuses_a_port_reaching_past_the_arena(graph_kit, monkeypatch):
+    root, target = graph_kit
+    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
+    result = gate.gate(root / "rec", root / "wrong", target, seed=SEED, held_out=10, update_baseline=False)
+    arena = next(c for c in result.checks if c.name == "arena")
+    assert not arena.ok and "reads the arena's storage" in arena.detail and "builds an id (ExprId) by hand" in arena.detail, result.text()
+    assert "arena" in result.failed, result.failed

@@ -531,3 +531,47 @@ def test_a_frozenset_hint_draws_frozensets():
     assert shape == ("frozenset", "int")
     drawn = find(fuzz.strategy(shape), lambda v: len(v) >= 2)
     assert type(drawn) is frozenset, drawn
+
+
+# ---------------------------------------------------------------------------------------------
+# Classes whose fields hold instances: recording@4 (docs/hierarchies.md, part 2)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_fresh_graphs_are_numbered_as_the_recording_and_wrong_sharing_is_found(graph_kit, monkeypatch):
+    root, target = graph_kit
+    with pytest.raises(fuzz.FuzzFailed, match=r"recording@4"):  # until step 5d lifts it
+        fuzz.fuzz(root / "rec", root / "port", target, seed=7, examples=20)
+    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
+    right = fuzz.fuzz(root / "rec", root / "port", target, seed=7, examples=20)
+    assert right.passed and sum(right.compared.values()) > 0, right.text()
+
+    wrong = fuzz.fuzz(root / "rec", root / "wrong", target, seed=7, examples=20)
+    found = {(f.fn, f.channel) for f in wrong.found}
+    assert not wrong.unstable, wrong.text()  # each confirmed on the original again, its state's classes registered
+    for fn, channel in [("Lit.one", "a node built by an earlier call"), ("Lit.combine", "ok"), ("Add.square", "ok")]:
+        assert (fn, channel) in found, wrong.text()
+        assert (fn, f"on one instance through the sequence: {channel}") in found, wrong.text()  # the chain, numbered step by step
+    assert "Lit(v=" in wrong.text()  # a numbered call reads back whole
+
+
+def test_a_sequence_on_one_node_gives_its_self_nodes_to_the_steps_that_name_them(graph_kit):
+    """In a chain, each step's recorded self is the sequence's node: an argument that is one of
+    self's nodes again (a `$ref` into the walk of self) is that node in the port, as in the
+    original, never a copy rebuilt from its recorded value."""
+    from mojo_anything import diff as diff_module
+
+    root, target = graph_kit
+    port_dir = root / "port"
+    lit = {"$obj": ["graph_share.Lit", {"v": True}, 0]}
+    steps = [["Add.__init__", [lit, {"$ref": 0}], {}],
+             ["Add.pick", [{"$ref": 0}, False], {}, {"a": lit, "b": {"$ref": 0}}],
+             ["Add.square", [], {}, {"a": lit, "b": {"$ref": 0}}]]
+    port = diff_module.Port(port_dir / f"{bridge.shim_name('graph_share')}.py", "graph_share", target, port_dir, root / "rec", None, 30, 120)
+    try:
+        answers = diff_module.run_chain(port, 0, steps, 30, numbering=True)
+    finally:
+        port.close()
+    assert [a.get("ok") for a in answers] == [None, {"$ref": 0}, {"$obj": ["graph_share.Add", {"a": {"$ref": 0}, "b": {"$ref": 0}}, 1]}], answers
+    assert answers[1]["walked"] == {"self": {"a": lit, "b": {"$ref": 0}}, "args": [{"$ref": 0}, False], "kwargs": {}}, answers[1]
+    assert not any(a.get("earlier") for a in answers), answers

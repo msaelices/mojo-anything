@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from mojo_anything import bridge, diff
-from mojo_anything.cases import _atomic_write, case_line, read_recording
+from mojo_anything.cases import SCHEMA_GRAPHS, _atomic_write, _schema, case_line, read_recording
 from mojo_anything.diff import KNOWN_DIFFS_FILE, DiffFailed, Port, denied_paths, in_port, preflight
 from mojo_anything._timing import MAX_LOOPS
 from mojo_anything.record import DEFAULT_LOAD_TIMEOUT, Original, RecordFailed
@@ -276,12 +276,15 @@ def bench(
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
     try:
         verdict = diff.diff(recording_dir, port_dir, target, known_diffs=known_diffs, load_timeout=load_timeout, isolation=isolation)
-        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
+        # recording@4 (docs/hierarchies.md, part 2): timed once bridge builds such ports.
+        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True,
+                                         graphs_built=bridge.GRAPH_BINDINGS)
     except DiffFailed as e:
         raise BenchFailed(str(e)) from None
     if spec is None:  # a C unit (#21): both libraries in one C program
         return _bench_c(verified, verdict, recording_dir, port_dir, min_time=min_time, samples=samples, isolation=isolation, nonce=nonce)
     rec = read_recording(recording_dir)
+    numbering = _schema(rec.unit) == SCHEMA_GRAPHS  # each call's values one case's numbering, decoded whole on both sides
     build_info = json.loads((port_dir / bridge.BUILD_FILE).read_text("utf-8"))
     result = Result(cpu=_cpu(), samples=samples, min_time=min_time, isolated=isolation,
                     python_calls=list(build_info.get("python_calls") or []),
@@ -325,7 +328,8 @@ def bench(
                     raise BenchFailed(f"the original cannot register its classes: {status}: {answer}")
 
             def timing(side: str, fn: str, calls: list, *, calibrate: bool = False, share: bool = False) -> dict:
-                request = ("bench", fn, calls, min_time, 1, result.cpu, fn in changes_args, None if calibrate else loops[side, fn], share)
+                request = ("bench", fn, calls, min_time, 1, result.cpu, fn in changes_args, None if calibrate else loops[side, fn], share,
+                           *([True] if numbering else []))
                 status, answer = workers[side].request(request, BENCH_TIMEOUT)
                 answer = _checked(answer, side, 1, status, fn)
                 if result.cpu is not None and not answer["all_pinned"]:

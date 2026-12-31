@@ -856,6 +856,8 @@ def node_shapes(types) -> set[tuple[str, str]]:
 def arena_box(roots: list[tuple[str, str, str]]) -> str:
     """The bindings' holder of the port's arena, a bound type; and each hierarchy's length."""
     lengths = "".join(f'    d["{node}"] = PythonObject(len(box[].arena._nodes_{suffix}))\n' for node, _, suffix in roots)
+    truncate = "".join(f'    while len(box[].arena._nodes_{suffix}) > Int(py=lengths["{node}"]):\n'
+                       f"        _ = box[].arena._nodes_{suffix}.pop()\n" for node, _, suffix in roots)
     return (f"struct {ARENA_BOX}(Movable, Writable):  # the module's arena, held by the shim\n"
             "    var arena: port.Arena\n\n"
             "    def __init__(out self):\n        self.arena = port.Arena()\n\n"
@@ -865,7 +867,11 @@ def arena_box(roots: list[tuple[str, str, str]]) -> str:
             f"    return PythonObject(alloc={ARENA_BOX}())\n\n\n"
             "def _mojo_anything_lengths(py_arena: PythonObject) raises -> PythonObject:  # each hierarchy's length\n"
             f"    var box = py_arena.downcast_value_ptr[{ARENA_BOX}]()\n"
-            "    var d = Python.dict()\n" + lengths + "    return d\n")
+            "    var d = Python.dict()\n" + lengths + "    return d\n\n\n"
+            # bench only (docs/hierarchies.md, part 2): its calls' nodes dropped after each chunk, as
+            # the original frees its instances; never called on a node a wrapper still reads.
+            "def _mojo_anything_truncate(py_arena: PythonObject, lengths: PythonObject) raises -> PythonObject:\n"
+            f"    var box = py_arena.downcast_value_ptr[{ARENA_BOX}]()\n" + truncate + "    return PythonObject(None)\n")
 
 
 def graph_conv(t, expr: str) -> str:
@@ -897,7 +903,8 @@ def graph_bindings(classes: dict, roots: list[tuple[str, str, str]]) -> tuple[li
     and field, a wrapper taking the arena and the node's index; per hierarchy `_state` and the
     case's name. All are module functions: no node is a Python object of its own."""
     wrappers, regs = [arena_box(roots)], ['        m.def_function[_mojo_anything_arena]("_mojo_anything_arena")',
-                                          '        m.def_function[_mojo_anything_lengths]("_mojo_anything_lengths")']
+                                          '        m.def_function[_mojo_anything_lengths]("_mojo_anything_lengths")',
+                                          '        m.def_function[_mojo_anything_truncate]("_mojo_anything_truncate")']
     names = list(classes)
     head = f"    var box = py_arena.downcast_value_ptr[{ARENA_BOX}]()\n"
 
@@ -1101,7 +1108,16 @@ def graph_shim_tail(classes_spec: dict, typed: dict) -> list[str]:
             "def _mojo_anything_lengths():",
             '    """Each hierarchy\'s length in the arena: a node at or above it was built after this was read',
             '    (docs/hierarchies.md, part 2)."""',
-            "    return _mojo_anything_ext._mojo_anything_lengths(_mojo_anything_arena)"]
+            "    return _mojo_anything_ext._mojo_anything_lengths(_mojo_anything_arena)",
+            "", "",
+            "def _mojo_anything_truncate(lengths):",
+            '    """bench only: each hierarchy back to `lengths` (as `_mojo_anything_lengths` read them), the',
+            "    nodes its timed calls built dropped, as the original frees its instances. Refused while a",
+            '    wrapper of one of them lives: it would read the next node built at its index."""',
+            "    alive = sorted(key for key in list(_mojo_anything_nodes.keys()) if key[1] >= lengths[key[0]])",
+            "    if alive:",
+            '        raise RuntimeError(f"the arena cannot shrink: wrappers of {alive[:3]} still live")',
+            "    _mojo_anything_ext._mojo_anything_truncate(_mojo_anything_arena, lengths)"]
 
 
 def graph_shim_class(name: str, info: dict, c: dict, signature, module: str, ci: int, first: int) -> list[str]:

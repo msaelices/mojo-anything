@@ -391,7 +391,8 @@ def handle(state: State, target: str, request) -> object:
     if kind == "bench":
         from mojo_anything import _timing
 
-        _, fn_name, cases, min_time, samples, cpu, fresh, loops, _share = request
+        _, fn_name, cases, min_time, samples, cpu, fresh, loops, _share, *numbering = request  # numbering: recording@4
+        numbering = bool(numbering and numbering[0])
         cls_name, _, method = fn_name.rpartition(".")
         if not cls_name:
             return _timing.time_calls(getattr(state.module, fn_name), cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops)
@@ -403,12 +404,18 @@ def handle(state: State, target: str, request) -> object:
         classes.register(cls)
 
         def prepare(args, kwargs, self_state=None):
+            classes.begin()  # a recorded value is never another call's instance (docs/hierarchies.md, part 2)
+            obj = None
+            if method != "__init__":
+                obj = classes.rebuild(cls, {k: classes.from_value(v) for k, v in self_state.items()} if numbering else self_state)
+                classes.me = obj if numbering else None
             args, kwargs = [classes.from_value(a) for a in args], {k: classes.from_value(v) for k, v in kwargs.items()}
             if method == "__init__":
                 return cls, args, kwargs
-            return getattr(classes.rebuild(cls, self_state), method), args, kwargs
+            return getattr(obj, method), args, kwargs
 
-        return _timing.time_calls(None, cases, min_time=min_time, samples=samples, cpu=cpu, fresh=True, loops=loops, prepare=prepare)
+        return _timing.time_calls(None, cases, min_time=min_time, samples=samples, cpu=cpu, fresh=True, loops=loops, prepare=prepare,
+                                  numbering=numbering)
     if kind == "speed":
         _, name, calls, count, seed, min_time, call_limit, budget, (bridge_ns, per_item_ns, crossings) = request
         return speed(state.module, name, calls, count, seed, min_time, call_limit, budget,

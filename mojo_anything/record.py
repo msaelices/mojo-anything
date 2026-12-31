@@ -352,8 +352,9 @@ def call_original(original: Original, fn: str, args: list, kwargs: dict, self_: 
     if "." not in fn:
         return original.request(("call", fn, args, kwargs))
     cls, _, method = fn.partition(".")
-    # The called class, and every class whose instances the call is given (by its qualified name).
-    wanted = {cls} | {q.rpartition(".")[2] for q in re.findall(r'"\$obj": \["([^"]+)"', json.dumps([args, kwargs]))}
+    # The called class, and every class whose instances the call is given (by its qualified name),
+    # in its arguments or in the state it runs on (a graph class's nodes, docs/hierarchies.md).
+    wanted = {cls} | {q.rpartition(".")[2] for q in re.findall(r'"\$obj": \["([^"]+)"', json.dumps([args, kwargs, self_]))}
     if wanted - registered:
         original.request(("register_classes", sorted(wanted - registered)))
         registered |= wanted
