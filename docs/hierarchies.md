@@ -448,12 +448,24 @@ Each step is its own pull request, gated by the checks above.
    one node for two built apart, a node an earlier call built) next to a correct port
    (`tests/fixtures/hierarchies/graph_share*`): selftest runs gate, which does not take
    `recording@4` yet, so its rows come with gate. diff takes a `recording@4` only behind
-   `bridge.GRAPH_BINDINGS`, as bridge builds the port. Then fuzz, gate and bench, and with gate a
-   `self` held through a whole sequence of calls (the port worker's `chain`), whose cases diff's
-   numbering does not walk yet; gate's arena rules (the storage fields, an id built by hand or
-   its index read, a pointer into the storage) and their selftest rows; the sharing selftest
-   rows; analyze and bridge stop refusing graph classes (`graphs.NOT_BUILT` and
-   `bridge.GRAPH_BINDINGS` go).
+   `bridge.GRAPH_BINDINGS`, as bridge builds the port. Then fuzz, gate and bench, behind the
+   same flag. fuzz asks the original for fresh sequences numbered as the recording is (the
+   recording decides), compares each call by diff's numbered path, and runs a sequence on one
+   port node (the port worker's `chain`) a step at a time, each step a case of its own: its
+   recorded self is the sequence's node, each node of that self the port's node in the same place,
+   so an argument the step gives as one of them is that node. gate's near calls copy a case's
+   self and arguments together and encode them as one case, self first, so the nodes they share
+   stay shared; its `arena` check refuses, in the port's own Mojo files outside the block bridge
+   writes, the arena's storage fields, an id built by hand (`ExprId(k)`, an alias of the type) or
+   its index read (`.i`, whatever it is read on: a field of the port's own named `i` must be
+   renamed), and a pointer, `rebind`, `bitcast` or origin cast in a statement naming an arena (an
+   `Arena` parameter or variable, `arena`, or a `ref` bound to one of them in turn) or an id type
+   (a syntactic check). bench decodes each call's self and arguments as one case and rebuilds them
+   once each, self first, on both sides, before the clock starts. Last, with analyze and bridge no
+   longer refusing graph classes (`graphs.NOT_BUILT` and `bridge.GRAPH_BINDINGS` go): selftest's
+   rows, a second unit of graph classes beside `planted.py` (the sharing rows, from diff's tests,
+   and one per arena rule), which need no flag then; and the draws giving a step one of `self`'s
+   nodes again, which only a hand-made case does today.
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2

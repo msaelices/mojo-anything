@@ -15,7 +15,8 @@ match every case without porting anything. Two layers, installed before the shim
    call the port's code (a path object other than str, bytes or pathlib's is refused unread).
 
 Requests: ["load"], ["call", seq, fn, args, kwargs, self, numbering] (the last two optional:
-`numbering` for a recording@4 case). Answers are ["ok", payload] or
+`numbering` for a recording@4 case), ["chain", first_seq, steps, numbering] (`numbering`
+optional). Answers are ["ok", payload] or
 ["error", message]. Both ways they are JSON, never pickle: the parent runs outside the sandbox,
 and unpickling what this process sends would run the port's code there. The parent checks every
 answer's shape and treats anything else as the port writing to its channel.
@@ -222,7 +223,7 @@ class PythonTime:
         cls.entry, cls.kept, cls.runtime_file = runtime.call.__code__, runtime.python_call.__code__, runtime.call.__code__.co_filename
 
     @classmethod
-    def share(cls, fn, cases: list, loops: int, fresh: bool, prepare=None) -> float | None:
+    def share(cls, fn, cases: list, loops: int, fresh: bool, prepare=None, numbering: bool = False) -> float | None:
         """The share of the calls' time spent in Python functions the port calls, or None if it
         cannot be measured."""
         if cls.tool is None:
@@ -235,16 +236,17 @@ class PythonTime:
         # On only while the clock runs: building instances from their state is not the calls' time.
         watch = (lambda: sys.monitoring.set_events(cls.tool, wanted), lambda: sys.monitoring.set_events(cls.tool, 0))
         try:
-            elapsed, _, _ = _timing.run_passes(fn, cases, loops, fresh, prepare, watch)
+            elapsed, _, _ = _timing.run_passes(fn, cases, loops, fresh, prepare, watch, numbering)
         finally:
             sys.monitoring.set_events(cls.tool, 0)
         return min(1.0, cls.total / elapsed) if elapsed else None
 
 
-def bench_target(shim, fn_name: str):
+def bench_target(shim, fn_name: str, numbering: bool = False):
     """What bench times for `fn_name`: (the function, None), or for a constructor or a method of
     a class, (None, prepare): each call on an instance built from its recorded state with the
-    shim's `_from_state`, before the clock starts, as diff replays it."""
+    shim's `_from_state`, before the clock starts, as diff replays it. `numbering` (recording@4):
+    each call is a case of its own, its nodes rebuilt once each, self first (`call` does the same)."""
     cls_name, _, method = fn_name.rpartition(".")
     if not cls_name:
         return getattr(shim, fn_name), None
@@ -252,10 +254,15 @@ def bench_target(shim, fn_name: str):
     cls = classes.by_name[cls_name]
 
     def prepare(args, kwargs, self_state=None):
+        classes.begin()  # the call's own nodes: a recorded value is never another call's
+        obj = None
+        if method != "__init__":
+            obj = cls._from_state({k: classes.from_value(v) for k, v in self_state.items()} if numbering else self_state)
+            classes.me = obj if numbering else None
         args, kwargs = [classes.from_value(a) for a in args], {k: classes.from_value(v) for k, v in kwargs.items()}
         if method == "__init__":
             return cls, args, kwargs
-        return getattr(cls._from_state(self_state), method), args, kwargs
+        return getattr(obj, method), args, kwargs
 
     return None, prepare
 
@@ -319,6 +326,33 @@ class ShimClasses:
             self.walking.discard(key)
         self.values[key] = value
         return value
+
+    def bind(self, recorded: dict, inst) -> None:
+        """One node through a sequence (`chain`): each instance self's recorded fields hold is the
+        port's node in that place, so an argument the case gives as one of them (a `$ref`) is that
+        node, as in the original, where the sequence's instance is the one the case walked first."""
+        shim = self.shim
+        fields = getattr(shim, "_mojo_anything_fields", {}).get(type(inst).__name__, {})
+        if not fields:
+            return
+        state = self.state(inst)
+        for name, (kind, shape) in fields.items():
+            mine, theirs = recorded.get(name), state.get(name)
+            if shape in ("list", "list_optional"):
+                if not isinstance(mine, tuple) or type(theirs) is not tuple or len(mine) != len(theirs):
+                    continue
+                pairs = list(zip(mine, theirs))
+            else:
+                pairs = [(mine, theirs)]
+            for value, pair in pairs:
+                if not isinstance(value, Obj) or id(value) in self.built or type(pair) is not tuple or len(pair) != 2 \
+                        or pair[0] != kind or type(pair[1]) is not int:
+                    continue
+                node = shim._mojo_anything_node(kind, pair[1])
+                if f"{type(node).__module__}.{type(node).__qualname__}" != value.qualname:
+                    continue  # another class there: the walk of self shows the difference
+                self.built[id(value)] = (value, node)
+                self.bind(value.state(), node)
 
     def node_fields(self, inst) -> dict:
         """A node's fields as values: each node a field holds (a (hierarchy, index) pair in its
@@ -432,6 +466,8 @@ def _call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_e
         if cls_name and method != "__init__":
             if held is not None:  # one instance through a whole sequence, built by its constructor
                 obj = held["obj"]
+                if numbering and classes.kind(type(obj)) is not None:
+                    classes.bind(state, obj)  # the case's self is the sequence's node
             else:
                 obj = classes.by_name[cls_name]._from_state({k: classes.from_value(v) for k, v in state.items()} if numbering else state)
         classes.me = obj if numbering else None
@@ -513,16 +549,18 @@ def _call(shim, seq: int, fn_name: str, args_enc: list, kwargs_enc: dict, self_e
     return line
 
 
-def chain(shim, first_seq: int, steps: list) -> list[dict]:
+def chain(shim, first_seq: int, steps: list, numbering: bool = False) -> list[dict]:
     """A sequence's calls on one instance, the one its constructor built (steps: [fn, args,
-    kwargs]); stops after a constructor that raised. Hidden state a port keeps, or behavior
-    that differs on an instance `_from_state` built, shows here."""
+    kwargs], or [fn, args, kwargs, self] where `self` is the recorded state of the instance the
+    step is on); stops after a constructor that raised. Hidden state a port keeps, or behavior
+    that differs on an instance `_from_state` built, shows here. `numbering` (recording@4): each
+    step is a case of its own, numbered as `call` numbers one, its self the sequence's node."""
     held: dict = {"obj": None}
     out = []
-    for i, (fn, args, kwargs) in enumerate(steps):
+    for i, (fn, args, kwargs, *self_) in enumerate(steps):
         if i and held["obj"] is None:
             break
-        out.append(call(shim, first_seq + i, fn, args, kwargs, None, held))
+        out.append(call(shim, first_seq + i, fn, args, kwargs, self_[0] if self_ else None, held, numbering))
     return out
 
 
@@ -581,14 +619,16 @@ def main(conn, shim: str, shim_module: str, module: str, unit_file: str, allowed
             elif request[0] == "bench" and loaded is not None:
                 from mojo_anything import _timing
 
-                _, fn_name, cases, min_time, samples, cpu, fresh, loops, share = request
-                fn, prepare = bench_target(loaded, fn_name)
+                _, fn_name, cases, min_time, samples, cpu, fresh, loops, share, *numbering = request  # numbering: recording@4
+                numbering = bool(numbering and numbering[0])
+                fn, prepare = bench_target(loaded, fn_name, numbering)
                 fresh = fresh or prepare is not None
-                timed = _timing.time_calls(fn, cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops, prepare=prepare)
-                timed["python_share"] = PythonTime.share(fn, cases, timed["loops"], fresh, prepare) if share else None
+                timed = _timing.time_calls(fn, cases, min_time=min_time, samples=samples, cpu=cpu, fresh=fresh, loops=loops, prepare=prepare,
+                                           numbering=numbering)
+                timed["python_share"] = PythonTime.share(fn, cases, timed["loops"], fresh, prepare, numbering) if share else None
                 answer = ("ok", timed)
             elif request[0] == "chain" and loaded is not None:
-                answer = ("ok", chain(loaded, *request[1:]))
+                answer = ("ok", chain(loaded, request[1], request[2], bool(request[3]) if len(request) > 3 else False))
             elif request[0] == "call" and loaded is not None:
                 # ["call", seq, fn, args, kwargs, self, numbering]: numbering only for recording@4
                 answer = ("ok", call(loaded, *request[1:6], numbering=bool(request[6]) if len(request) > 6 else False))
