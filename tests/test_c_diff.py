@@ -256,6 +256,15 @@ def test_fuzz_bench_and_a_diff_for_gate_want_the_recording_s_own_machine(recordi
         bench.bench(rec, PORT, str(SOURCE), isolation=isolate.available())
 
 
+def test_cflags_fingerprinted_before_they_were_quoted_are_the_same_flags(recording, tmp_path, monkeypatch):
+    """Review of #171: a recording made before CFLAGS were written with shlex.join (its words
+    joined by spaces) still verifies under the same CFLAGS, everywhere."""
+    monkeypatch.setenv("CFLAGS", '-O2 -DX=(1)')
+    rec = _made_elsewhere(recording, tmp_path, lambda f: f.update(cflags="-O2 -DX=(1)"))
+    result = diff.diff(rec, PORT, str(SOURCE), isolation=isolate.available(), c_rerun=False)  # stale would raise
+    assert result.passed and not result.notes, result.text()
+
+
 def test_cc_s_own_flags_are_hard(recording, monkeypatch):
     """Review of #171: a flag given in CC (CC="cc -ffast-math") is fingerprinted, and stale."""
     monkeypatch.setenv("CC", "cc -ffast-math")
@@ -273,10 +282,16 @@ def test_cc_s_own_flags_are_hard(recording, monkeypatch):
     ("cflags", "-fwrapv -fno-strict-aliasing", "-fno-strict-aliasing -fwrapv", False),  # the words keep their order
     ("cflags", "'-DMSG=a -O0'", "'-DMSG=a -O3'", False),  # one word: a macro's value
     ("cflags", "-Xpreprocessor -O0", "-Xpreprocessor -O3", False),  # another option's argument
+    ("cflags", "-Xarch_x86_64 -O0", "-Xarch_x86_64 -O3", False),  # any -X option's argument
     ("cflags", None, "-O2", False),
     ("compiler", None, "cc (GCC) 16.2.1 20260810", False),
     ("compiler", "cc (GCC) 15.1.0 20250101", "cc (GCC) 16.2.1 20260810", True),
     ("compiler", "cc (GCC) 16.2.1 20260810", "clang version 19.1.0", False),
+    ("compiler", "gcc (Ubuntu 13.2.0-23ubuntu4) 13.2.0", "gcc (Ubuntu 13.3.0-6ubuntu2~24.04) 13.3.0", True),
+    ("compiler", "Ubuntu clang version 14.0.0-1ubuntu1.1", "Ubuntu clang version 18.1.3 (1ubuntu1)", True),
+    ("compiler", "cc (GCC) 15.1.0 20250101", "gcc (GCC) 16.2.1 20260810", True),  # the command's own name
+    ("compiler", "Apple clang version 15.0.0 (clang-1500.3.9.4)", "Apple clang version 16.0.0 (clang-1600.0.26.3)", True),
+    ("compiler", "gcc (Ubuntu 13.2.0-23ubuntu4) 13.2.0", "Ubuntu clang version 18.1.3 (1ubuntu1)", False),
     ("cc_args", None, "-ffast-math", False),
     ("platform", "linux-x86_64", "linux-aarch64", False),
 ])

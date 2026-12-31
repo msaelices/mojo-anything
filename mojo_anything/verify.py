@@ -118,6 +118,18 @@ _TAKES_NEXT = frozenset({"-Xpreprocessor", "-Xlinker", "-Xassembler", "-Xclang",
 _VERSION = re.compile(r"\d+(?:[.\-]\d+)*")
 
 
+def _compiler_shape(line: str) -> list[str]:
+    """A `--version` line without what changes from one version to the next: a build tag in
+    parentheses (`(1ubuntu1)`), a packager's version (`(Ubuntu 13.2.0-23ubuntu4)` is `(Ubuntu)`),
+    the command's own name before it (`cc (GCC)`, `gcc (GCC)`) and every number."""
+    line = re.sub(r"\(\s*\d[^)]*\)", "", line)
+    line = re.sub(r"\(([^\s)]+)[^)]*\)", r"(\1)", line)
+    words = line.split()
+    if len(words) > 1 and words[1].startswith("("):
+        words = words[1:]
+    return ["#" if w[0].isdigit() else _VERSION.sub("#", w) for w in words]  # `14.0.0-1ubuntu1.1` is one version
+
+
 def _without_o_level(cflags) -> list | None:
     """CFLAGS's words (as `shlex` splits them) but its `-O` levels, or None when they are not a
     string or do not split. The words keep their order: the same flags in another order differ."""
@@ -129,7 +141,7 @@ def _without_o_level(cflags) -> list | None:
         return None
     kept = []
     for i, w in enumerate(words):
-        if _O_LEVEL.fullmatch(w) and not (i and words[i - 1] in _TAKES_NEXT):
+        if _O_LEVEL.fullmatch(w) and not (i and (words[i - 1] in _TAKES_NEXT or words[i - 1].startswith("-X"))):
             continue
         kept.append(w)
     return kept
@@ -142,7 +154,7 @@ def _c_soft(fact: str, was, now) -> bool:
     if not isinstance(was, str) or not isinstance(now, str):
         return False
     if fact == "compiler":
-        return _VERSION.sub("#", was) == _VERSION.sub("#", now)
+        return _compiler_shape(was) == _compiler_shape(now)
     return fact == "cflags" and _without_o_level(was) is not None and _without_o_level(was) == _without_o_level(now)
 
 
@@ -163,6 +175,8 @@ def _verify_c(rec: Recording, target: str, *, c_rerun: bool = False, load_timeou
         fresh = c_unit.fingerprint(source)
     except c_unit.CUnitError as e:
         raise Stale(f"could not check {target} against the recording: {e}") from None
+    if rec.fingerprint.get("cflags") == " ".join(c_unit.cflags()):  # written before #152 quoted its words: the same flags
+        fresh["cflags"] = rec.fingerprint["cflags"]
     differing = [fact for fact in ("compiler", "cflags", "cc_args", "platform", "locale") if rec.fingerprint.get(fact) != fresh.get(fact)]
     soft = [f"{fact} was {rec.fingerprint.get(fact)!r}, is {fresh.get(fact)!r}" for fact in differing
             if _c_soft(fact, rec.fingerprint.get(fact), fresh.get(fact))]

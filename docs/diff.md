@@ -203,16 +203,18 @@ fields. An example: `tests/fixtures/c_port/port.mojo`, a port of `tests/fixtures
   fingerprinted (the source and the headers of its own it includes) with the same hash and no new
   one included, and the same compiler, `CFLAGS`, words given in `CC` after the compiler
   (`cc_args`) and platform; else it is stale. A different **compiler version** (the same
-  compiler's `--version` line but its numbers: gcc to clang stays hard) or **`-O` level** (`CFLAGS`
-  whose words, as the shell splits them and in their order, differ in their `-O`, `-O0`..`-O3`,
-  `-Os`, `-Oz`, `-Og` words only, not one given to another option such as `-Xclang -O3`; #152)
-  alone does not make it stale: the original is built here and run again on every recorded call. If every outcome is the same, the port is judged against the recording and the
-  verdict's first line names the facts that differ; otherwise the original itself behaves
-  differently here (undefined or implementation-defined behaviour, or the compiler), diff lists
-  the calls, and the verdict is "record again here", not a judgement of the port. Any other flag
-  (`-ffast-math`, `-Ofast`, a `-D`), a flag given in `CC`, a fact missing from the recording, the
-  platform and the locale stay hard. Only diff takes such a
-  recording: gate, fuzz and bench want the recording's own machine. No `bridge build`
+  compiler's `--version` line but its numbers, a packager's version and the command's own name:
+  gcc to clang stays hard) or **`-O` level** (`CFLAGS` whose words, as the shell splits them and
+  in their order, differ in their `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og` words only, not one
+  given to another option such as `-Xclang -O3`; #152) alone does not make it stale: the
+  original is built here and run again on every recorded call. If every outcome is the same,
+  the port is judged against the recording and the verdict's first line names the facts that
+  differ; otherwise the original itself behaves differently here (undefined or
+  implementation-defined behaviour, or the compiler), diff lists the calls, and the verdict is
+  "record again here", not a judgement of the port. Any other flag (`-ffast-math`, `-Ofast`, a
+  `-D`), a flag given in `CC`, a fact missing from the recording, the platform and the locale
+  stay hard. Only diff takes such a recording: gate, fuzz and bench want the recording's own
+  machine. No `bridge build`
   is checked: diff builds `port.mojo` itself, every run, into a scratch folder (`mojo build
   --emit shared-lib`), so the verdict is always of the port as it is. Its warnings are listed.
 - **The port runs where the original was recorded**: the same worker, a forked child per call,

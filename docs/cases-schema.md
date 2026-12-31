@@ -164,9 +164,8 @@ files.
   (the source and the headers of its own it includes), the compiler's `--version` line, `CFLAGS`
   (`shlex.join`ed), `cc_args` (words given in `CC` after the compiler, only when there are some), the
   platform and the locale (`C`); diff alone takes a different compiler version (the same compiler)
-  or `-O` level once
-  the original, run again here, gives every recorded result ([diff.md](diff.md), #152). A call
-  that returned carries `errno`; no other line does. Keyword
+  or `-O` level once the original, run again here, gives every recorded result
+  ([diff.md](diff.md), #152). A call that returned carries `errno`; no other line does. Keyword
   arguments are always empty.
 
 ## Reading a recording
