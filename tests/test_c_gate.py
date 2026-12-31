@@ -147,3 +147,13 @@ def test_an_export_never_recorded_fails(recording, tmp_path):
     result = gate.gate(recording, port, str(SOURCE), seed=1, held_out=30, isolation=isolate.available(), update_baseline=False)
     failed = {c.name: c.detail for c in result.checks if not c.ok}
     assert failed == {"recorded": "exported but not recorded: half"}, result.text()
+
+
+def test_gate_wants_the_recording_s_own_compiler_and_o_level(recording, monkeypatch):
+    """#152: diff takes another compiler version or -O level after running the original again
+    here; gate, the definition of done, keeps the recording's own machine."""
+    monkeypatch.setenv("CFLAGS", "-O1")
+    result = gate.gate(recording, PORT, str(SOURCE), seed=1, held_out=30, isolation=isolate.available())
+    assert not result.passed
+    check = _checks(result)["recording"]
+    assert not check.ok and "cflags was '-O2', is '-O1': record the unit again (diff takes" in check.detail, check.detail

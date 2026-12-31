@@ -129,6 +129,10 @@ only when it finishes, so an old result is never read as a new one.
 pixi run python -m mojo_anything.bench REC_DIR PORT_DIR --target path/to/unit.c
 ```
 
+A recording made with another compiler version or `-O` level is stale for bench, as for gate:
+diff alone takes it ([diff.md](diff.md#c-units-19), #152). bench times the original built here,
+so the recording it is checked against must be of the same build.
+
 For a C unit's recording, bench links both libraries into one C program rather than calling them
 through `ctypes`, whose cost per call (microseconds) would hide calls of a few nanoseconds:
 

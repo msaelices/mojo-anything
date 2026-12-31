@@ -1123,7 +1123,8 @@ def gate(
 
     # recording: diff, with its checks.
     verdict = _checked(result, "recording", "fix what diff says, then run gate again",
-                       lambda: diff.diff(recording_dir, port_dir, target, known_diffs=known_diffs, isolation=isolation, load_timeout=load_timeout))
+                       lambda: diff.diff(recording_dir, port_dir, target, known_diffs=known_diffs, isolation=isolation, load_timeout=load_timeout,
+                                         c_rerun=False))  # the recording's own machine (#152)
     if verdict is None:
         return result  # nothing else can be trusted: the recording or the build is not what it claims
     rec = read_recording(recording_dir)

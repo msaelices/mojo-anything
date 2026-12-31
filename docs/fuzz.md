@@ -111,6 +111,10 @@ interrupted, fuzz restores them; if killed, the next fuzz run finishes or undoes
 pixi run python -m mojo_anything.fuzz REC_DIR PORT_DIR --target path/to/unit.c
 ```
 
+A recording made with another compiler version or `-O` level is stale for fuzz, as for gate: diff
+alone takes it, after running the original again ([diff.md](diff.md#c-units-19), #152). fuzz would
+append what the original does here to a recording made elsewhere.
+
 For a C unit's recording, the port folder is as for [diff](diff.md#c-units-19): `port.mojo`,
 built every run and run isolated in the C worker. The original is compiled again as record
 compiles it, in a scratch folder the port cannot read, and called in its own worker. Each recorded

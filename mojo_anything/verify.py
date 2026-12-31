@@ -6,6 +6,13 @@ recorded file with the same hash, no new module imported, and the same Python an
 C unit, `_verify_c`: its source and headers, the compiler, CFLAGS and platform). A
 check that cannot run (a recorded file that cannot be found) fails.
 
+For a C unit, a different compiler version or `-O` level alone (`_c_soft`, #152) is taken
+only by diff (`c_rerun=True`): the original, built here, is run again on every recorded call, and
+the recording is trusted only if every outcome is the same; otherwise the original itself behaves
+differently here, and it must be recorded again here. gate, fuzz and bench keep the recording's
+own machine: gate is the definition of done, fuzz appends what the original does here to a
+recording made elsewhere, and bench times the original built here against the recording's.
+
 A different time zone or locale alone does not make a recording stale: the original is run again
 on every recorded call, here, and the recording is trusted only if every outcome is the same (the
 unit does not observe them on these calls; analyze refuses one that reads the environment). The
@@ -15,6 +22,8 @@ verdict says so (`Verified.notes`). Otherwise the recording is stale, as before.
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -99,10 +108,62 @@ def _rerun(rec: Recording, target: str, load_timeout: float) -> tuple[list[str],
     return mismatched, compared
 
 
-def _verify_c(rec: Recording, target: str) -> Verified:
+# The `-O` levels that only change how the original is optimized, not what C says it computes
+# (#152); `-Ofast` turns on `-ffast-math`, so it is not one.
+_O_LEVEL = re.compile(r"-O[0-3sgz]?")
+# Options whose argument is the next word: an `-O` word after one is that option's, not a level.
+_TAKES_NEXT = frozenset({"-Xpreprocessor", "-Xlinker", "-Xassembler", "-Xclang", "-mllvm", "-D", "-U", "-I", "-include",
+                         "-imacros", "-isystem", "-iquote", "-idirafter", "-o", "-x", "-MF", "-MT", "-MQ"})
+# A compiler's `--version` line, its version numbers (and build date) aside: `cc (GCC) 16.2.1 20260810`.
+_VERSION = re.compile(r"\d+(?:[.\-]\d+)*")
+
+
+def _compiler_shape(line: str) -> list[str]:
+    """A `--version` line without what changes from one version to the next: a build tag in
+    parentheses (`(1ubuntu1)`), a packager's version (`(Ubuntu 13.2.0-23ubuntu4)` is `(Ubuntu)`),
+    the command's own name before it (`cc (GCC)`, `gcc (GCC)`) and every number."""
+    line = re.sub(r"\(\s*\d[^)]*\)", "", line)
+    line = re.sub(r"\(([^\s)]+)[^)]*\)", r"(\1)", line)
+    words = line.split()
+    if len(words) > 1 and words[1].startswith("("):
+        words = words[1:]
+    return ["#" if w[0].isdigit() else _VERSION.sub("#", w) for w in words]  # `14.0.0-1ubuntu1.1` is one version
+
+
+def _without_o_level(cflags) -> list | None:
+    """CFLAGS's words (as `shlex` splits them) but its `-O` levels, or None when they are not a
+    string or do not split. The words keep their order: the same flags in another order differ."""
+    if not isinstance(cflags, str):
+        return None
+    try:
+        words = shlex.split(cflags)
+    except ValueError:
+        return None
+    kept = []
+    for i, w in enumerate(words):
+        if _O_LEVEL.fullmatch(w) and not (i and (words[i - 1] in _TAKES_NEXT or words[i - 1].startswith("-X"))):
+            continue
+        kept.append(w)
+    return kept
+
+
+def _c_soft(fact: str, was, now) -> bool:
+    """Whether a C fingerprint's fact differs only softly (#152): the compiler's version (the
+    same `--version` line but its numbers), or CFLAGS in their `-O` level alone. A missing fact,
+    another compiler, the platform, the locale, CC's own words, any other flag stay hard."""
+    if not isinstance(was, str) or not isinstance(now, str):
+        return False
+    if fact == "compiler":
+        return _compiler_shape(was) == _compiler_shape(now)
+    return fact == "cflags" and _without_o_level(was) is not None and _without_o_level(was) == _without_o_level(now)
+
+
+def _verify_c(rec: Recording, target: str, *, c_rerun: bool = False, load_timeout: float = 60.0) -> Verified:
     """A C unit's recording (#19): the same source, every recorded file (the source and the
     headers of its own it includes) with the same hash and no other included, and the same
-    compiler, CFLAGS and platform. The locale is pinned to C when recording and calling."""
+    compiler, CFLAGS and platform. The locale is pinned to C when recording and calling.
+    `c_rerun` (diff's, #152): a compiler version or `-O` level alone that differs is taken when
+    the original, built here, gives every recorded outcome."""
     from mojo_anything import c_unit
 
     source = Path(target).resolve()
@@ -114,8 +175,13 @@ def _verify_c(rec: Recording, target: str) -> Verified:
         fresh = c_unit.fingerprint(source)
     except c_unit.CUnitError as e:
         raise Stale(f"could not check {target} against the recording: {e}") from None
-    problems = [f"{fact} was {rec.fingerprint.get(fact)!r}, is {fresh[fact]!r}"
-                for fact in ("compiler", "cflags", "platform", "locale") if rec.fingerprint.get(fact) != fresh[fact]]
+    if rec.fingerprint.get("cflags") == " ".join(c_unit.cflags()):  # written before #152 quoted its words: the same flags
+        fresh["cflags"] = rec.fingerprint["cflags"]
+    differing = [fact for fact in ("compiler", "cflags", "cc_args", "platform", "locale") if rec.fingerprint.get(fact) != fresh.get(fact)]
+    soft = [f"{fact} was {rec.fingerprint.get(fact)!r}, is {fresh.get(fact)!r}" for fact in differing
+            if _c_soft(fact, rec.fingerprint.get(fact), fresh.get(fact))]
+    problems = [f"{fact} was {rec.fingerprint.get(fact)!r}, is {fresh.get(fact)!r}" for fact in differing
+                if not _c_soft(fact, rec.fingerprint.get(fact), fresh.get(fact))]
     for key, recorded in sorted(rec.fingerprint["files"].items()):
         now = fresh["files"].get(key)
         if now is None:
@@ -123,12 +189,32 @@ def _verify_c(rec: Recording, target: str) -> Verified:
         elif now != recorded:  # selftest removes the Python unit's own line: this one stays apart
             problems.append(key + " changed")
     problems += [f"{key} is included now and was not when recorded" for key in sorted(set(fresh["files"]) - set(rec.fingerprint["files"]))]
-    if problems:
-        raise Stale(f"the recording no longer describes {target}: " + "; ".join(problems) + f": {RECORD_AGAIN}")
-    return Verified(recording=rec, module=source.stem, file=str(source))
+    if problems or (soft and not c_rerun):
+        only_soft = "" if problems else (" (diff takes another compiler version or -O level once the original, run again here, gives "
+                                         "every recorded result; gate, fuzz and bench want the recording's own machine)")
+        raise Stale(f"the recording no longer describes {target}: " + "; ".join(problems + soft) + f": {RECORD_AGAIN}{only_soft}")
+    notes = []
+    if soft:
+        from mojo_anything import c_port
+        from mojo_anything.c_record import CRecordFailed
+
+        try:
+            mismatched, compared = c_port.rerun(rec, source, load_timeout)
+        except (c_unit.CUnitError, CRecordFailed) as e:
+            raise Stale(f"the recording was made with another compiler or -O level ({'; '.join(soft)}) and the original "
+                        f"could not be built and run again here: {e}") from None
+        if mismatched:
+            calls = f"{len(mismatched)} of {compared} recorded calls ({'; '.join(mismatched[:5])}{'; ...' if len(mismatched) > 5 else ''})"
+            raise Stale(f"the original itself behaves differently here ({'; '.join(soft)}): built here, it gives other results on {calls}, "
+                        "from undefined or implementation-defined behaviour or the compiler; this says nothing of the port: "
+                        "record again here")
+        notes.append(f"recorded with another compiler or -O level ({'; '.join(soft)}): the original, built and run again here, "
+                     f"gives all {compared} recorded results")
+    return Verified(recording=rec, module=source.stem, file=str(source), notes=notes)
 
 
-def verify(recording_dir: Path, target: str, *, load_timeout: float = 60.0) -> Verified:
+def verify(recording_dir: Path, target: str, *, load_timeout: float = 60.0, c_rerun: bool = False) -> Verified:
+    """`c_rerun`: diff's (#152), see the module's docstring."""
     from mojo_anything.record import Original, RecordFailed  # the worker that runs the original
 
     try:
@@ -136,7 +222,7 @@ def verify(recording_dir: Path, target: str, *, load_timeout: float = 60.0) -> V
     except RecordingError as e:
         raise Stale(str(e)) from None
     if rec.unit.get("language") == "c":
-        return _verify_c(rec, target)
+        return _verify_c(rec, target, c_rerun=c_rerun, load_timeout=load_timeout)
     recorded_target = rec.unit.get("target")
     given = Path(target).name if Path(target).suffix == ".py" else target
     if recorded_target != given:

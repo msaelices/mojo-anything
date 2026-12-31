@@ -180,13 +180,17 @@ def fingerprint(source: Path) -> dict:
             files[os.path.relpath(path, source.parent)] = hashlib.sha256(path.read_bytes()).hexdigest()
     if source.name not in files:
         raise CUnitError(f"cc -MM did not list {source.name} itself: cannot fingerprint the unit")
-    return {
+    facts = {
         "files": dict(sorted(files.items())),
         "compiler": (version.splitlines() or ["?"])[0].strip(),
-        "cflags": " ".join(cflags()),
+        # shlex.join: the words as given (the same string as a plain join when none needs quoting)
+        "cflags": shlex.join(cflags()),
         "platform": f"{sys.platform}-{platform.machine()}",
         "locale": "C",
     }
+    if compiler()[1:]:  # CC's own flags (CC="cc -ffast-math"): written only when there are some
+        facts["cc_args"] = shlex.join(compiler()[1:])
+    return facts
 
 
 def exported_functions(library: Path) -> set[str] | None:
