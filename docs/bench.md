@@ -19,8 +19,7 @@ of `gate`.
   accepted known differences included.
 - **The recorded calls** of each function that returned or raised (not timeouts or crashes), in
   the recording's mix: numbers are per call, averaged over that mix. In a `recording@4`
-  ([hierarchies.md](hierarchies.md), part 2; refused as diff refuses it until bridge builds such
-  ports) each call's nodes are rebuilt before the clock starts, and dropped from the port's arena
+  ([hierarchies.md](hierarchies.md), part 2) each call's nodes are rebuilt before the clock starts, and dropped from the port's arena
   after each chunk of calls, as the original frees its instances.
 - **Each side in its own process**, the port isolated as for `diff`, both **pinned to the same
   single CPU**, so neither uses more cores than the other (rust-anything withdrew speedups that

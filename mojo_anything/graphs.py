@@ -15,8 +15,10 @@ from mojo_anything import hierarchies
 
 Blocks = list[tuple[int, str, str]]
 
-NOT_BUILT = ("bridge, diff, fuzz and gate do not port fields holding instances yet: analyze judges them and record "
-             "records them (docs/hierarchies.md, part 2, #85)")
+# A class that is not a graph class but takes or returns their instances: bridge does not convert
+# the ids its methods would take, so analyze blocks it and bridge refuses it.
+NO_ARENA_METHODS = ("a method of a class whose fields hold no instance takes ids, which the bindings do not convert yet "
+                    "(docs/hierarchies.md, part 2)")
 
 # Methods of list, dict and set that change it in place.
 MUTATING = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault",

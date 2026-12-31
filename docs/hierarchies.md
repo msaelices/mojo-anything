@@ -3,7 +3,11 @@
 **Status: part 1 is built** (step 3): analyze judges closed hierarchies, record records them
 (`recording@3`), bridge writes their port, and diff, fuzz and gate check it, with selftest rows
 for a wrong dispatch and a wrong class (docs/analyze.md, docs/record.md, docs/bridge.md,
-docs/selftest.md). Parts 2 and 3 are not built yet. The order of work at the end says what comes next. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
+docs/selftest.md). **Part 2 is built** (step 5): analyze judges classes whose fields hold
+instances, record records them (`recording@4`), bridge writes their port through one arena per
+module, and diff, fuzz, gate and bench check it, with selftest rows for each wrong sharing and
+each of gate's arena rules (a second unit, `selftest_kit/planted_graph.py`). Part 3 is not built
+yet. The order of work at the end says what comes next. It extends [classes.md](classes.md) (#64) and follows the decision on #85 (DECISIONS.md
 S7): **closed hierarchies as tagged unions, instances in an arena with indices, in the Mojo
 spelling that is stable when it is built** (`union` and `match` on Mojo 1.3). classes.md's rules
 hold for each class, except the ones part 2 replaces, listed there.
@@ -401,16 +405,24 @@ Each step is its own pull request, gated by the checks above.
      any other call given or called on one (`enumerate(ns)`, `todo.pop()`, `d.items()`) unless
      it is a built-in or a function of the unit known to return something else.
    `==` stays allowed, as above; for a class without its own `__eq__` it compares identity, so
-   the port's equality for such a class must compare arena indices (bridge, 5c). Until bridge,
-   diff, fuzz and gate port them, analyze refuses every graph class with that reason
-   (`graphs.NOT_BUILT`); record does not consult analyze, so it records them.
+   the port's equality for such a class must compare arena indices (bridge, 5c). A graph
+   class's `self` is a node like any other: its methods may pass it on (`Add(self, o)`), which
+   part 1's rule refuses for other classes, as its port passes `me` on. Until 5d, analyze
+   refused every graph class (bridge, diff, fuzz and gate did not port them yet); it no longer
+   does. A known limit: with that rule skipped, a few uses of `self` the port cannot follow as
+   written are judged portable all the same (`copy.copy(self)`, `(lambda: self)()`,
+   `[self][0]`); only the verdict is loose, as diff refuses a port that gets them wrong. A
+   parameter or result holding nodes in a container no index type takes (`list[Expr]`,
+   `tuple[Expr, Expr]`; `tuple[Expr, ...]` is taken) is refused, with its hierarchy: bridge
+   does not convert such a container of nodes yet. A bare hint (`-> list`, or none) says
+   nothing about nodes, so a method returning `[self, self.a]` under one is judged portable
+   and bridged as a `PythonObject` result no port can fill; diff refuses any port of it.
    5b. record. The format first (`cases.py`): `recording@4`, each class's `nodes`, `$obj` with its
    number and `$ref`, a case encoded and decoded whole in walk order, `$self` inside a method's
    result ([cases-schema.md](cases-schema.md)). Then record's worker (`_classes_worker.py`):
    - a recording with an instance of a graph class in any planned call is numbered whole
      (`recording@4`); the others are written as before, whatever else the source holds, and
-     the tools number a recording's lines as its schema says, never as the source does. Until
-     5d, diff, fuzz, gate and bench refuse a `recording@4` with `graphs.NOT_BUILT`. Within one
+     the tools number a recording's lines as its schema says, never as the source does. Within one
      call, one instance of a graph class is one value, so it is written once and `$ref`ed after,
      and a value read back is one instance again, so the call on a rebuilt instance (`rerun`,
      verify) has the same sharing;
@@ -423,8 +435,8 @@ Each step is its own pull request, gated by the checks above.
    - draws build each instance argument by its constructor, its own instance parameters too
      (a constructor's included, so a class whose constructor takes an instance it does not keep
      is now recorded, where it was left out), three calls deep before only instances without one
-     are drawn: an instance built earlier in the call's arguments again (not yet one of `self`'s
-     nodes, 5d), an equal one built apart, `None` for a
+     are drawn: an instance built earlier in the call's arguments again (and, for a step of a
+     sequence, `self` or one of its fields' nodes again, 5d), an equal one built apart, `None` for a
      parameter that may be None, and tuples. `--inputs` names an instance to give it again
      ([classes.md](classes.md));
    - `unit.classes` gives each class its `nodes` (fields holding instances, in field order) and
@@ -441,9 +453,8 @@ Each step is its own pull request, gated by the checks above.
    properties, an argument taken only as a wrapper of its hierarchy, `_state` giving (hierarchy,
    index) pairs, `_from_state` taking wrappers or those pairs, and each hierarchy's length
    (`_mojo_anything_lengths()`). A graph class's shim cannot be subclassed, as a union's. A class
-   that is not a graph class with a method holding ids is refused (no unit has needed one). Until
-   5d, bridge refresh and build, like analyze, refuse graph classes with `graphs.NOT_BUILT`
-   (`bridge.GRAPH_BINDINGS` lifts it, for the tests).
+   that is not a graph class with a method holding ids is refused (no unit has needed one), by
+   analyze too.
    5d. diff, fuzz, gate and bench take `recording@4`. First diff: the port's process decodes a
    case whole, rebuilds one node per recorded instance (so the recording's sharing is the
    port's input), and numbers the port's case by the same walk, a node met again being the same
@@ -453,10 +464,7 @@ Each step is its own pull request, gated by the checks above.
    below its hierarchy's length then, is a difference ("a node built by an earlier call"). diff's
    tests plant the wrong sharings (a copy of a shared node, a copy of the node the call is on,
    one node for two built apart, a node an earlier call built) next to a correct port
-   (`tests/fixtures/hierarchies/graph_share*`): selftest runs gate, which does not take
-   `recording@4` yet, so its rows come with gate. diff takes a `recording@4` only behind
-   `bridge.GRAPH_BINDINGS`, as bridge builds the port. Then fuzz, gate and bench, behind the
-   same flag. fuzz asks the original for fresh sequences numbered as the recording is (the
+   (`tests/fixtures/hierarchies/graph_share*`). Then fuzz, gate and bench. fuzz asks the original for fresh sequences numbered as the recording is (the
    recording decides), compares each call by diff's numbered path, and runs a sequence on one
    port node (the port worker's `chain`) a step at a time, each step a case of its own: its
    recorded self is the sequence's node, each node of that self the port's node in the same place,
@@ -472,11 +480,12 @@ Each step is its own pull request, gated by the checks above.
    its `write_to`) gives its index back unseen, a known limit.
    bench decodes each call's self and arguments as one case and rebuilds them once each, self
    first, on both sides, before the clock starts, and drops each chunk's nodes from the port's
-   arena after it (`_mojo_anything_truncate`, above). Last, with analyze and bridge no
-   longer refusing graph classes (`graphs.NOT_BUILT` and `bridge.GRAPH_BINDINGS` go): selftest's
-   rows, a second unit of graph classes beside `planted.py` (the sharing rows, from diff's tests,
-   and one per arena rule), which need no flag then; and the draws giving a step one of `self`'s
-   nodes again, which only a hand-made case does today.
+   arena after it (`_mojo_anything_truncate`, above). Last, analyze and bridge stopped refusing
+   graph classes (they had, until the tools above took them); selftest got its rows, on a second
+   unit beside `planted.py` (`planted_graph.py`): the sharing rows, from diff's tests, and one per
+   arena rule; and a step of a fresh sequence is given, now and then, `self` or one of its
+   fields' nodes again (`{"$self": true}`, `{"$of_self": [field, class]}` in the plan, recorded
+   as `$self` and a `$ref` into self's walk). Step 5 is done.
 6. Part 3: traits.
 7. rpylean's pure leaves (export-format parsing, names, universe levels) as a demo against
    CPython 3, the issue's first step toward its motivating target. rpylean is RPython (Python 2

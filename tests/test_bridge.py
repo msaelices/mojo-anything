@@ -1533,17 +1533,11 @@ GRAPH_EXPR = FIXTURES / "analyze" / "graph_expr.py"
 
 
 def _graph_new(tmp_path, monkeypatch, source: Path = GRAPH_EXPR):
-    """bridge new on a unit with graph classes (docs/hierarchies.md, part 2). analyze blocks them
-    until the bindings exist (graphs.NOT_BUILT), so its verdict is skipped here; refresh, inside,
-    checks the stubs it just wrote and then stops at the bindings."""
-    from mojo_anything import graphs
-
+    """bridge new on a unit with graph classes (docs/hierarchies.md, part 2): analyze judges it
+    portable, and refresh, inside, checks the stubs it just wrote."""
     unit = tmp_path / source.name
     shutil.copy(source, unit)
-    monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
-    with pytest.raises(BridgeFailed, match="are not built yet") as e:
-        bridge.new(str(unit), tmp_path / "port")
-    assert graphs.NOT_BUILT in str(e.value)
+    bridge.new(str(unit), tmp_path / "port")
     return tmp_path / "port"
 
 
@@ -1639,8 +1633,7 @@ def test_refresh_takes_the_stubs_formatted_and_a_mut_arena_where_bridge_wrote_a_
     port.write_text(port.read_text().replace(PICK, PICK.replace("arena: Arena", "mut arena: Arena"), 1)
                     .replace(LEFT, LEFT.replace("arena: Arena", "mut arena: Arena"), 1))
     subprocess.run(["mojo", "format", str(port)], capture_output=True, timeout=120)
-    with pytest.raises(BridgeFailed, match="are not built yet"):
-        bridge.refresh(out)
+    bridge.refresh(out)
     spec = json.loads((out / "bridge.json").read_text())
     port_sigs = bridge.parse_port(port.read_text(), set(spec["functions"]))
     typed, _ = bridge._check_signatures(spec, port_sigs)
@@ -1735,16 +1728,14 @@ print(k in P._mojo_anything_nodes, P._mojo_anything_node(*k).v, type(P._mojo_any
 """
 
 
-def test_graph_classes_are_bound_through_the_modules_arena(tmp_path, monkeypatch):
+def test_graph_classes_are_bound_through_the_modules_arena(tmp_path):
     """docs/hierarchies.md, part 2: each node is added to the module's one arena and its wrapper
     holds its index, one wrapper per node (so sharing and identity equality hold as in Python);
     fields are read-only; an argument is a wrapper of the hierarchy; `_state` gives (hierarchy,
     index) pairs; each hierarchy's length is read before a call; a method that builds runs on a
-    copy of its node. Built behind `GRAPH_BINDINGS` until diff, fuzz and gate take them (5d)."""
+    copy of its node."""
     unit = tmp_path / GRAPH_EXPR.name
     shutil.copy(GRAPH_EXPR, unit)
-    monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
-    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
     out = tmp_path / "port"
     bridge.new(str(unit), out)
     shutil.copy(FIXTURES / "hierarchies" / "graph_expr_port.mojo", out / "port.mojo")
@@ -1782,15 +1773,13 @@ def test_graph_classes_are_bound_through_the_modules_arena(tmp_path, monkeypatch
     ], run.stdout + run.stderr
 
 
-def test_a_field_named_like_the_bindings_locals_builds_without_warnings(tmp_path, monkeypatch):
+def test_a_field_named_like_the_bindings_locals_builds_without_warnings(tmp_path):
     """The bindings bind a node under a name no unit can take, and only in a case that reads it: a
     field named `p` (in the text of other cases' errors) leaves no unused binding, which Mojo
     would warn of and gate refuse (review of #167)."""
     unit = tmp_path / "pfield.py"
     unit.write_text("class Expr:\n    pass\n\n\nclass Lit(Expr):\n    def __init__(self, p: int):\n        self.p = p\n\n\n"
                     "class Neg(Expr):\n    def __init__(self, e: Expr):\n        self.e = e\n")
-    monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
-    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
     bridge.new(str(unit), tmp_path / "port")
     result = bridge.build(tmp_path / "port")
     assert result["compiler_warnings"] == [] and result["warnings"] == [], result
@@ -1827,7 +1816,6 @@ def test_a_class_taking_graph_instances_is_not_bound_yet(tmp_path, monkeypatch):
     unit = tmp_path / GRAPH_EXPR.name
     unit.write_text(GRAPH_EXPR.read_text() + "\n\nclass Evaluator:\n    def run(self, e: Expr) -> int:\n        return e.eval()\n")
     monkeypatch.setattr(bridge, "judge", lambda *a, **k: "portable")
-    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
     with pytest.raises(BridgeFailed, match="Evaluator: a method of a class whose fields hold no instance takes ids"):
         bridge.new(str(unit), tmp_path / "port")
     assert "    def run(mut self, arena: Arena, e: ExprId) raises -> Int:" in (tmp_path / "port" / "port.mojo").read_text()

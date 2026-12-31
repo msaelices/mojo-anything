@@ -3,7 +3,8 @@ one check meant to refuse it.
 
     python -m mojo_anything.selftest [--keep DIR] [--row NAME ...] [--without-checks] [--json] [--no-isolation]
 
-A small unit (`selftest_kit/planted.py`) is recorded once, in a scratch folder. Each row then
+A small unit (`selftest_kit/planted.py`) is recorded once, in a scratch folder, and so is a unit
+of classes whose fields hold instances (`selftest_kit/planted_graph.py`, its rows `graph=True`). Each row then
 makes a port that is wrong in one known way, or tampers with the recording, the original, the
 environment or the built folder, and runs `diff` on it. Each row names the checks that must
 refuse it (`CHECKS`: a check is one line of code, found by the text of its refusal):
@@ -46,6 +47,8 @@ from mojo_anything.cases import decode_value
 PACKAGE = Path(__file__).resolve().parent
 KIT = PACKAGE / "selftest_kit"
 UNIT = "planted"
+GRAPH_UNIT = "planted_graph"  # classes whose fields hold instances (docs/hierarchies.md, part 2)
+GRAPH_CASES = 40
 FUZZ_SEED, FUZZ_EXAMPLES = 20261203, 100
 ISOLATION = "isolation"
 
@@ -83,6 +86,12 @@ CHECKS = {c.name: c for c in [
     Check("timeout", r"^outcome:.*got a timeout", "diff.py", 'return f"outcome: {_describe(expected)} expected', "accept"),
     Check("exception-type", r"^exception type:", "diff.py", "return f\"exception type: {expected['err']['type']}"),
     Check("channel", r"^wrote to diff's channel", "diff.py", 'return "wrote to diff\'s channel"', "accept"),
+    # a graph's sharing (recording@4): which instance of the case a node is, and a node built before the call
+    Check("sharing", r"(\(shared\)|of its own \(#|\bself \(the instance)", "diff.py",
+          '\n    return path, f"{_instance_text(expected, exp_marker)} expected, got {_instance_text(got, got_marker)}"',
+          '\n    return None  # selftest: sharing not compared\n'
+          '    return path, f"{_instance_text(expected, exp_marker)} expected, got {_instance_text(got, got_marker)}"'),
+    Check("earlier", r"^a node built by an earlier call", "diff.py", 'if got.get("earlier"):', "if False:"),
     # a C unit's call (#19): its errno, the bytes around its buffers, the port's exports
     Check("errno", r"^errno\b", "diff.py", 'return "errno", "errno", f"{expected.get(\'errno\')} expected', "accept"),
     Check("wrote-outside", r"^outcome:.*got a crash \(wrote outside a buffer\)", "c_unit.py", "raise WroteOutside(WROTE_OUTSIDE)"),
@@ -136,6 +145,16 @@ CHECKS = {c.name: c for c in [
     Check("gate-self-contained", r"^gate-self-contained$", "gate.py", 'seen = mentions(port_dir, ["mojo_anything"], [])', "seen = []"),
     Check("gate-self-contained-run", r"^gate-self-contained-run$", "gate.py", "alone = loads_alone(port_dir, alone_calls(rec.cases, verdict.known)", "alone = None if True else loads_alone(port_dir, alone_calls(rec.cases, verdict.known)"),
     Check("gate-known-diffs", r"^gate-known-diffs$", "gate.py", "if len(entries) > allowed:", "if False:"),
+    # gate's arena check (docs/hierarchies.md, part 2), one rule each: the rule's `why.append(...)` made a no-op,
+    # and the rule named by its own words in the check's detail (gate rows read the arena check's detail too)
+    *[Check(f"gate-arena-{name}", rf"^gate-arena\b.*{said}", "gate.py", code, "None if True else " + code) for name, said, code in [
+        ("storage", r"reads the arena's storage", 'why.append("reads the arena\'s storage")'),
+        ("alias", r"names an id type or the arena otherwise", 'why.append("names an id type or the arena otherwise'),
+        ("id-by-hand", r"builds an id \(.*\) by hand", 'why.append(f"builds an id ({node}) by hand")'),
+        ("index", r"reads an id's index", 'why.append("reads an id\'s index'),
+        ("unsafe", r"takes a pointer, reinterprets", 'why.append("takes a pointer, reinterprets'),
+        ("reflect", r"reflects on a value or writes MLIR", 'why.append("reflects on a value or writes MLIR'),
+    ]],
 ]}
 
 
@@ -165,6 +184,7 @@ class Row:
     unformatted: bool = False  # leave the port as written: not run through mojo format
     counts: Callable | None = None  # a fuzz row: which of fuzz's findings are the row's (the rest are not)
     c: bool = False  # a port of the C unit (selftest_kit/planted.c), checked by diff
+    graph: bool = False  # a port of the graph unit (selftest_kit/planted_graph.py)
 
     @property
     def removed(self) -> tuple[str, ...]:
@@ -669,7 +689,51 @@ C_ROWS = [
         port={"triple": ""}, c=True),
 ]
 
-ROWS = PORT_ROWS + TAMPER_ROWS + GATE_TAMPER_ROWS + C_ROWS
+_PICK = "    def pick(self, me: ExprId, arena: Arena, other: ExprId, mine: Bool) raises -> ExprId:\n"
+
+
+def _pick(line: str, result: str = "me if mine else other") -> dict[str, str]:
+    """Add.pick, right, with one more line of its own before it returns."""
+    return {"Add.pick": _PICK + (f"        {line}\n" if line else "") + f"        return {result}\n"}
+
+
+# The graph unit (docs/hierarchies.md, part 2): diff compares which node of the case each value
+# is, and gate's arena check reads how the port reaches a node.
+GRAPH_ROWS = [
+    Row("graph-correct", (), "the control for graph rows: the correct port of planted_graph.py must pass", graph=True),
+    Row("graph-copy-of-shared", ("sharing",), "a copy of the node the original shares (Add.square: Add(a, a))",
+        port={"Add.square": "    def square(self, me: ExprId, mut arena: Arena) raises -> ExprId:\n"
+                            "        var node = arena[self.a].copy()\n        var c = arena.add(node^)\n"
+                            "        var n = Add(arena, c, self.a)\n        return arena.add(Expr.Add(n^))\n"}, graph=True),
+    Row("graph-shared-kept-apart", ("sharing",), "one node where the original builds two equal ones (Add.apart)",
+        port={"Add.apart": "    def apart(self, me: ExprId, mut arena: Arena) raises -> ExprId:\n"
+                           "        var x = Lit(arena, True)\n        var xa = arena.add(Expr.Lit(x^))\n"
+                           "        var n = Add(arena, xa, xa)\n        return arena.add(Expr.Add(n^))\n"}, graph=True),
+    Row("graph-copy-of-self", ("sharing",), "a copy of the node the call is on, where the original holds itself (Lit.combine)",
+        port={"Lit.combine": "    def combine(self, me: ExprId, mut arena: Arena, o: ExprId) raises -> ExprId:\n"
+                             "        var node = arena[me].copy()\n        var c = arena.add(node^)\n"
+                             "        var n = Add(arena, c, o)\n        return arena.add(Expr.Add(n^))\n"}, graph=True),
+    Row("graph-earlier-node", ("earlier",), "a node an earlier call built, where the original builds a new one (Lit.one)",
+        port={"Lit.one": "    def one(self, me: ExprId, mut arena: Arena) raises -> ExprId:\n"
+                         "        for k in range(len(arena._nodes_Expr)):\n            if k != me.i:\n"
+                         "                if case .Lit(ref l) = arena._nodes_Expr[k]:\n                    if l.v:\n"
+                         "                        return ExprId(k)\n"
+                         "        var n = Lit(arena, True)\n        return arena.add(Expr.Lit(n^))\n"}, graph=True),
+    Row("graph-correct-gated", (), "the control for graph gate rows: the correct port passes gate", base="graph-correct", graph=True, gate=True),
+    Row("graph-arena-storage", ("gate-arena-storage",), "right, but reads the arena's storage", port=_pick("_ = len(arena._nodes_Expr)"),
+        graph=True, gate=True),
+    Row("graph-arena-alias", ("gate-arena-alias",), "right, but names the id type otherwise, which gate could not follow",
+        port={"+alias": "comptime NodeId = ExprId\n"}, graph=True, gate=True),
+    Row("graph-arena-id-by-hand", ("gate-arena-id-by-hand",), "right, but builds an id by hand", port=_pick("_ = ExprId(0)"),
+        graph=True, gate=True),
+    Row("graph-arena-index", ("gate-arena-index",), "right, but reads an id's index", port=_pick("_ = me.i"), graph=True, gate=True),
+    Row("graph-arena-unsafe", ("gate-arena-unsafe",), "right, but reinterprets an id (rebind)",
+        port=_pick("", "rebind[ExprId](me) if mine else other"), graph=True, gate=True),
+    Row("graph-arena-reflect", ("gate-arena-reflect",), "right, but reflects on a node's type", port=_pick("_ = reflect[Lit].field_count()"),
+        graph=True, gate=True),
+]
+
+ROWS = PORT_ROWS + TAMPER_ROWS + GATE_TAMPER_ROWS + C_ROWS + GRAPH_ROWS
 BY_NAME = {r.name: r for r in ROWS}
 
 
@@ -679,8 +743,8 @@ BY_NAME = {r.name: r for r in ROWS}
 
 
 def port_source(row: Row, work: Path) -> str:
-    """correct.mojo with the row's functions replaced."""
-    text = (KIT / "correct.mojo").read_text()
+    """correct.mojo (correct_graph.mojo for a graph row) with the row's functions replaced."""
+    text = (KIT / ("correct_graph.mojo" if row.graph else "correct.mojo")).read_text()
     for name, definition in row.port.items():
         if name.startswith("+"):  # a function correct.mojo does not have
             text = text.rstrip("\n") + "\n\n\n" + definition
@@ -702,9 +766,17 @@ def port_source(row: Row, work: Path) -> str:
         text = "from std.python import Python, PythonObject\n\n\n" + text
     elif "PythonObject" in body:  # the type alone: an import no rule refuses by itself
         text = "from std.python import PythonObject\n\n\n" + text
-    unit_file = work / "unit" / f"{UNIT}.py"
+    unit_dir, rec, _, name = _folders(work, row)
+    unit_file = unit_dir / name
     return (text.replace("@UNIT_DIR@", str(unit_file.parent)).replace("@UNIT@", str(unit_file))
-            .replace("@REC@", str(work / "rec")))
+            .replace("@REC@", str(rec)))
+
+
+def _folders(work: Path, row: Row) -> tuple[Path, Path, Path, str]:
+    """The row's unit folder, recording, folder of ports and unit file name."""
+    if row.graph:
+        return work / "graph-unit", work / "graph-rec", work / "graph-ports", f"{GRAPH_UNIT}.py"
+    return work / "unit", work / "rec", work / "ports", f"{UNIT}.py"
 
 
 def c_port_source(row: Row) -> str:
@@ -751,14 +823,34 @@ def prepare(work: Path, rows: list[Row]) -> None:
     record.record(str(unit / f"{UNIT}.py"), work / "rec", count=0, inputs=unit / "inputs.jsonl")
     if any(r.c for r in rows):
         prepare_c(work, [r for r in rows if r.c])
-    rows = [r for r in rows if not r.c]
+    if any(r.graph for r in rows):
+        prepare_graph(work, [r for r in rows if r.graph])
+    rows = [r for r in rows if not r.c and not r.graph]
     needed = {"correct"} | {r.name for r in rows if r.base is None} | {r.base for r in rows if r.base}
     if any(r.name == "changed-after-build" for r in rows):
         needed.add("off-by-one")
+    _build_ports(work, needed)
+
+
+def prepare_graph(work: Path, rows: list[Row]) -> None:
+    """Record the graph unit (generated inputs: GRAPH_CASES per function), and build the port of
+    every graph row and base."""
+    unit, rec, _, name = _folders(work, GRAPH_ROWS[0])
+    shutil.rmtree(unit, ignore_errors=True)
+    unit.mkdir(parents=True)
+    shutil.copy(KIT / name, unit / name)
+    shutil.rmtree(rec, ignore_errors=True)
+    record.record(str(unit / name), rec, count=GRAPH_CASES)
+    _build_ports(work, {GRAPH_ROWS[0].name} | {r.name for r in rows if r.base is None} | {r.base for r in rows if r.base})
+
+
+def _build_ports(work: Path, needed: set[str]) -> None:
+    """Build each named row's port, unless its folder holds a build of its current source."""
     for row in [BY_NAME[n] for n in sorted(needed)]:
-        out = work / "ports" / row.name
+        unit, _, ports, name = _folders(work, row)
+        out = ports / row.name
         source = port_source(row, work)
-        tests = (KIT / "test_port.mojo").read_text()
+        tests = (KIT / ("test_port_graph.mojo" if row.graph else "test_port.mojo")).read_text()
         built_from = out.parent / f"{row.name}.source"  # what port.mojo was made from, before mojo format (outside the port folder)
         if ((out / bridge.BUILD_FILE).exists() and built_from.is_file() and built_from.read_text() == source
                 and (out / "test_port.mojo").is_file() and (out / "test_port.mojo").read_text() == tests and not bridge.check(out)):
@@ -771,7 +863,7 @@ def prepare(work: Path, rows: list[Row]) -> None:
         if row.port and not row.unformatted:
             # The rows' functions are written compactly; formatted, a gate row fails only its own check.
             subprocess.run(["mojo", "format", "--quiet", str(out / "port.mojo")], capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
-        bridge.new(str(unit / f"{UNIT}.py"), out)
+        bridge.new(str(unit / name), out)
         bridge.build(out)
 
 
@@ -808,17 +900,19 @@ def run_row(work: Path, row: Row, *, isolation: bool = True) -> Outcome:
     if row.c:
         rec, port, target = work / "c-rec", work / "c-ports" / row.name, work / "c-unit" / C_UNIT
     elif row.base is None:
-        rec, port, target = work / "rec", work / "ports" / row.name, work / "unit" / f"{UNIT}.py"
+        unit, rec, ports, name = _folders(work, row)
+        port, target = ports / row.name, unit / name
     else:
+        unit, rec, ports, name = _folders(work, row)
         copy = work / "rows" / row.name
         shutil.rmtree(copy, ignore_errors=True)
         copy.mkdir(parents=True)
-        shutil.copytree(work / "unit", copy / "unit")
-        shutil.copytree(work / "rec", copy / "rec")
-        shutil.copytree(work / "ports" / row.base, copy / "port", symlinks=True)
+        shutil.copytree(unit, copy / "unit")
+        shutil.copytree(rec, copy / "rec")
+        shutil.copytree(ports / row.base, copy / "port", symlinks=True)
         if row.setup:
             row.setup(copy)
-        rec, port, target = copy / "rec", copy / "port", copy / "unit" / f"{UNIT}.py"
+        rec, port, target = copy / "rec", copy / "port", copy / "unit" / name
     passed, notes = False, []
     try:
         with _environment(row.env):
@@ -853,19 +947,23 @@ def _run_gate_row(work: Path, row: Row, *, isolation: bool) -> Outcome:
     known differences are the 64-bit ints only, accepted once (--accept-known-diffs 1)."""
     from mojo_anything import gate
 
+    unit, rec, ports, name = _folders(work, row)
     copy = work / "rows" / row.name
     shutil.rmtree(copy, ignore_errors=True)
     copy.mkdir(parents=True)
-    shutil.copytree(work / "unit", copy / "unit")
-    shutil.copytree(work / "rec", copy / "rec")
-    shutil.copytree(work / "ports" / (row.base or row.name), copy / "port", symlinks=True)
+    shutil.copytree(unit, copy / "unit")
+    shutil.copytree(rec, copy / "rec")
+    shutil.copytree(ports / (row.base or row.name), copy / "port", symlinks=True)
     known = copy / "rec" / "gate-known-diffs.jsonl"
-    known.write_text(json.dumps({"fn": "add", "condition": "int-beyond-i64", "reason": "the port takes 64-bit ints"}) + "\n")
+    known.write_text("" if row.graph else json.dumps({"fn": "add", "condition": "int-beyond-i64", "reason": "the port takes 64-bit ints"}) + "\n")
     if row.setup:
         row.setup(copy)
-    result = gate.gate(copy / "rec", copy / "port", str(copy / "unit" / f"{UNIT}.py"), seed=FUZZ_SEED, held_out=GATE_HELD_OUT,
+    result = gate.gate(copy / "rec", copy / "port", str(copy / "unit" / name), seed=FUZZ_SEED, held_out=GATE_HELD_OUT,
                        known_diffs=known, accept_known_diffs=1, isolation=isolation, update_baseline=False)
-    observed = ["pass"] if result.passed else sorted(n for f in result.failed for n in checks_in(f"gate-{f}")) or ["other"]
+    # a check is named by its failure; the arena check's rules, by its detail too (one line: `$` still ends it)
+    observed = ["pass"] if result.passed else sorted(
+        n for c in result.checks if not c.ok
+        for n in checks_in(f"gate-{c.name}" + (" " + " ".join(c.detail.split()) if c.name == "arena" else ""))) or ["other"]
     if not row.expect:  # the control
         status = "ok" if result.passed else "FAIL"
     elif result.passed:
@@ -952,6 +1050,8 @@ def main(argv: list[str] | None = None) -> int:
     rows = ROWS if not args.row else [ROWS[0]] + [r for r in ROWS[1:] if r.name in args.row]
     if any(r.c for r in rows) and C_ROWS[0] not in rows:  # the C rows' control too
         rows.append(C_ROWS[0])
+    if any(r.graph for r in rows) and GRAPH_ROWS[0] not in rows:  # the graph rows' control too
+        rows.append(GRAPH_ROWS[0])
     with tempfile.TemporaryDirectory(prefix="mojo-anything-selftest-") as scratch:
         work = (args.keep or Path(scratch)).resolve()
         try:

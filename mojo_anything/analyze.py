@@ -31,7 +31,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
-from mojo_anything import capabilities, hierarchies, sources
+from mojo_anything import capabilities, graphs, hierarchies, sources
 from mojo_anything.cases import RecordingError, decode_value
 
 PORTABLE, PYTHON, BLOCKED = "portable", "portable with calls into Python", "not portable today"
@@ -804,32 +804,32 @@ def analyze_unit(target: str, functions: list[str] | None = None, *, matrix: dic
         findings = Scan(analysis, source, name, strings).findings
         findings += _boundary(name, fn, node, path.name)
         if fn.get("arena"):  # it takes or returns instances of a graph class (docs/hierarchies.md, part 2)
-            from mojo_anything import graphs
-
-            # Their port takes the arena and ids: part 1's rule for a function using a
-            # hierarchy's instances is not theirs.
+            # Its port takes the arena and ids: part 1's rule for a function using a
+            # hierarchy's instances is not its.
             findings = [f for f in findings if not f["what"].startswith("hierarchy instances (")]
-            findings.append({"kind": "blocks", "what": "fields holding instances", "why": graphs.NOT_BUILT,
-                             "path": path.name, "line": node.lineno, "function": name})
         per_function[name] = findings
     for name, finding in unfit.items():
         per_function[name] = [finding]
 
     per_class, plans = _judge_classes(analysis, source, path, class_names, explicit=bool(functions or class_names))
     for name, why in described.get("skipped_classes", {}).items():
-        if name in per_class and not plans[name].hierarchy:  # a hierarchy's class: its plan says why
+        # A hierarchy's class: its plan says why, but not the arena's reasons (a signature no index type takes).
+        if name in per_class and (not plans[name].hierarchy or name in arena_reasons):
             arena = name in arena_reasons
             per_class[name].insert(0, {"kind": "blocks", "what": "fields holding instances" if arena else "record", "path": path.name,
                                        "line": plans[name].line, "function": name, "why": f"it {why}" if arena else f"record cannot observe it: {why}"})
+            if arena and plans[name].hierarchy:  # a hierarchy is ported or refused whole (docs/hierarchies.md)
+                for other in plans[name].hierarchy:
+                    if other != name and other in per_class:
+                        per_class[other].append({"kind": "blocks", "what": "hierarchy", "path": path.name, "line": plans[other].line, "function": other,
+                                                 "why": f"refused with its hierarchy: {name} is refused at line {plans[name].line} (fields holding instances)"})
     for name, info in described.get("classes", {}).items():
-        # A class that is not a graph class but takes or returns their instances: its port takes
-        # the arena, whose bindings are not written yet (docs/hierarchies.md, part 2).
+        # A class that is not a graph class but takes or returns their instances: its port would
+        # take the arena, which bridge does not bind for it (docs/hierarchies.md, part 2).
         fns = [info["init"], *info["methods"].values(), *info.get("copies", {}).values()]
         if name in per_class and "node" not in info and any(fn.get("arena") for fn in fns):
-            from mojo_anything import graphs
-
             per_class[name].append({"kind": "blocks", "what": "fields holding instances", "path": path.name, "line": plans[name].line,
-                                    "function": name, "why": graphs.NOT_BUILT})
+                                    "function": name, "why": graphs.NO_ARENA_METHODS})
     chosen_classes = set(class_names) if (functions or class_names) else set(per_class)
     for name in sorted(per_class):
         verdict = _verdict(per_class[name])
@@ -886,6 +886,7 @@ def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[s
     # A hierarchy is ported or refused whole (docs/hierarchies.md): naming one class names it all.
     names = list(dict.fromkeys(m for n in names for m in (hierarchies.members(n, source.classes) or [n])))
     per_class, plans, siblings = {}, {}, {}
+    graph = graphs.graph_classes(source.classes)  # docs/hierarchies.md, part 2
     for name in names:
         cls = source.classes[name]
         plan = plans[name] = plan_class(cls, source.classes, source.tree, source.assigned, source.functions, siblings=siblings)
@@ -895,6 +896,8 @@ def _judge_classes(analysis: Analysis, source: Source, path: Path, named: list[s
             # The class itself, and the rest of its hierarchy, are judged above: not again as
             # classes a method uses.
             judged = plan.hierarchy or [name]
+            if name in graph:  # a node: the instances of the graph its methods use are the arena's
+                judged = [*judged, *sorted(graph)]
             abstract = hierarchies.abstract_methods(name, source.classes) if plan.hierarchy else set()
             for stmt in cls.body:
                 # An abstract method is no method of the class (docs/hierarchies.md): its body is not scanned.

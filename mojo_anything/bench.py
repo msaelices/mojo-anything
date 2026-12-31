@@ -276,9 +276,7 @@ def bench(
     recording_dir, port_dir = Path(recording_dir), Path(port_dir)
     try:
         verdict = diff.diff(recording_dir, port_dir, target, known_diffs=known_diffs, load_timeout=load_timeout, isolation=isolation)
-        # recording@4 (docs/hierarchies.md, part 2): timed once bridge builds such ports.
-        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True,
-                                         graphs_built=bridge.GRAPH_BINDINGS)
+        verified, spec, shim = preflight(recording_dir, port_dir, target, isolation=isolation, load_timeout=load_timeout, c_unit=True)
     except DiffFailed as e:
         raise BenchFailed(str(e)) from None
     if spec is None:  # a C unit (#21): both libraries in one C program

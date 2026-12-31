@@ -42,8 +42,8 @@ ported), each reason at `file:line`. It is accepted when:
   instance, which is what the port cannot reproduce (see Aliasing). A field holding an instance of
   a class of the unit, its own included, makes the class a graph class
   ([hierarchies.md](hierarchies.md), part 2: a struct cannot contain itself, since Mojo 1.2 and
-  1.3 refuse `Optional[Node]` in `Node`, so nodes live in an arena); analyze judges its rules,
-  and the tools after it do not port it yet.
+  1.3 refuse `Optional[Node]` in `Node`, so nodes live in an arena), whose rules replace some of
+  these (its `self` is a node, which its methods may pass on).
 - **Class attributes** are immutable values, never assigned or mutated (they become `comptime`
   constants), as F4 asks of module state.
 - **Methods** are instance methods whose bodies are portable, as for functions.
@@ -119,7 +119,9 @@ several calls reach (a `pop` on a non-empty stack).
   constructor and the methods reach, so no case asks the port to accept a state the original could
   not be in. For a class whose fields hold instances ([hierarchies.md](hierarchies.md), part 2), a
   fourth element names the instance, and `{"$new": name}` later in the same call gives it again:
-  one instance shared, as a DAG shares a node.
+  one instance shared, as a DAG shares a node. A step's argument may also be the instance the
+  step is on, `{"$self": true}`, or one of its fields' nodes, `{"$of_self": [field, Class]}` (the
+  step is left out when that field holds no `Class`); record's own draws give both now and then.
 - **Values a field may hold, checked in every state.** analyze judges fields by their source; what
   source cannot show, record checks on every state it sees (`self` and `self_after` of each call,
   each instance among the arguments after the call and in results, fuzz's states too): a scalar or

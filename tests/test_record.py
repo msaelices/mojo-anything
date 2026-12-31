@@ -1065,8 +1065,7 @@ def test_given_nodes_are_shared_in_the_inputs(tmp_path):
 def test_a_graph_class_next_to_others_leaves_their_recording_as_it_was(tmp_path):
     """The recording decides the numbering, not the source: a class recorded next to a graph
     class it never meets is written unnumbered, and the tools that call the original without
-    saying (fuzz, gate) read and run its lines; a recording@4 is refused by diff until 5d."""
-    from mojo_anything import diff
+    saying (fuzz, gate) read and run its lines."""
     from mojo_anything.record import Original, call_original
 
     unit = _unit(tmp_path, GRAPH_UNIT + """
@@ -1092,8 +1091,6 @@ def test_a_graph_class_next_to_others_leaves_their_recording_as_it_was(tmp_path)
         original.close()
     record(unit, tmp_path / "all", count=20)
     assert json.loads((tmp_path / "all" / "recording.json").read_text())["schema"] == "mojo-anything/recording@4"
-    with pytest.raises(diff.DiffFailed, match="recording@4"):
-        diff.preflight(tmp_path / "all", tmp_path / "port", unit, isolation=False, load_timeout=30)
 
 
 @pytest.mark.parametrize("init, why", [

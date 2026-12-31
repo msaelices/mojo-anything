@@ -3,6 +3,7 @@ port, and rows of wrong ones); builds ports with mojo."""
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,7 @@ from mojo_anything.diff import diff
 INT32 = selftest.Row("int32", ("value",), "adds in 32 bits",
                      port={"add": f"def {selftest.SIGNATURES['add']}:\n    return Int(Int32(a) + Int32(b))\n"})
 SEED = 20261203
+GRAPH_SHARE = Path(__file__).parent / "fixtures" / "hierarchies" / "graph_share.py"
 
 
 @pytest.fixture(scope="module")
@@ -538,11 +540,8 @@ def test_a_frozenset_hint_draws_frozensets():
 # ---------------------------------------------------------------------------------------------
 
 
-def test_fresh_graphs_are_numbered_as_the_recording_and_wrong_sharing_is_found(graph_kit, monkeypatch):
+def test_fresh_graphs_are_numbered_as_the_recording_and_wrong_sharing_is_found(graph_kit):
     root, target = graph_kit
-    with pytest.raises(fuzz.FuzzFailed, match=r"recording@4"):  # until step 5d lifts it
-        fuzz.fuzz(root / "rec", root / "port", target, seed=7, examples=20)
-    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
     right = fuzz.fuzz(root / "rec", root / "port", target, seed=7, examples=20)
     assert right.passed and sum(right.compared.values()) > 0, right.text()
 
@@ -575,3 +574,38 @@ def test_a_sequence_on_one_node_gives_its_self_nodes_to_the_steps_that_name_them
     assert [a.get("ok") for a in answers] == [None, {"$ref": 0}, {"$obj": ["graph_share.Add", {"a": {"$ref": 0}, "b": {"$ref": 0}}, 1]}], answers
     assert answers[1]["walked"] == {"self": {"a": lit, "b": {"$ref": 0}}, "args": [{"$ref": 0}, False], "kwargs": {}}, answers[1]
     assert not any(a.get("earlier") for a in answers), answers
+
+
+def test_a_step_is_given_its_own_node_or_one_of_its_nodes_again(tmp_path):
+    """docs/hierarchies.md, part 2: a fresh sequence gives a step, now and then, the node it is on
+    (`$self`) or one of its fields' nodes (`$of_self`) again, so a chained step meets sharing with
+    self as the original has it; a field holding no instance of the parameter's class leaves the
+    step out. Each such step runs on the original, its argument recorded as self or a node of
+    self's walk."""
+    import importlib.util
+    import sys
+
+    from mojo_anything import _classes_worker as cw
+
+    path = tmp_path / "graph_share.py"
+    shutil.copy(GRAPH_SHARE, path)
+    spec = importlib.util.spec_from_file_location("graph_share", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["graph_share"] = module
+    try:
+        spec.loader.exec_module(module)
+        plans = {name: cw.plan(getattr(module, name), 40, 1) for name in ("Add", "Lit")}
+        steps = [(name, step) for name, plan in plans.items() for seq in plan["sequences"] for step in seq["steps"]]
+        given = {(name, m, json.dumps(a[0])) for name, (m, a, _) in steps if m in ("pick", "combine") and a and "$new" not in a[0]}
+        assert {("Lit", "combine", '{"$self": true}'), ("Add", "pick", '{"$self": true}'), ("Add", "pick", '{"$of_self": ["a", "Expr"]}'),
+                ("Add", "pick", '{"$of_self": ["b", "Expr"]}')} <= given, given
+        assert not any("$of_self" in json.dumps(step) for name, step in steps if name == "Lit")  # Lit holds no node
+        classes = cw.Classes(module)
+        lines = [ln for seq in plans["Add"]["sequences"] for ln in cw.run(module, classes, {**seq, "numbered": True})]
+        picks = [ln for ln in lines if ln["fn"] == "Add.pick"]
+        assert any(ln["args"][0] == {"$self": True} for ln in picks), picks
+        refs = [ln for ln in picks if set(ln["args"][0]) == {"$ref"}]  # one of self's nodes: numbered in self's walk
+        assert refs and all(ln["args"][0]["$ref"] in {v["$obj"][2] for v in ln["self"].values() if "$obj" in v} | {
+            v["$ref"] for v in ln["self"].values() if "$ref" in v} for ln in refs), refs
+    finally:
+        sys.modules.pop("graph_share", None)

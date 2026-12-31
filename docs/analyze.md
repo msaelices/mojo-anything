@@ -66,8 +66,9 @@ The rule is shared with `bridge` (DECISIONS.md F3):
    - a class that is an exception or an `Enum` is judged by its trap, not as a hierarchy.
    - **Graph classes** (docs/hierarchies.md, part 2): a class with a field holding an instance of
      the unit's classes, the classes it holds, and their hierarchies, are judged by `graphs.py`:
-     immutable after `__init__`, no identity used. They are refused, as not ported yet, until
-     the tools after analyze port them.
+     immutable after `__init__`, no identity used. Their port takes the module's arena: a
+     function holding their instances is judged as theirs, and a class that is not one of them
+     but whose methods take or return their instances is blocked (bridge does not bind it).
 
    Each imported name is looked up: a `partial` stdlib module is a risk; a `missing` one is a
    risk where the matrix says `fallback: rewrite` (`enum`, `collections.defaultdict`), else a

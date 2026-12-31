@@ -452,9 +452,8 @@ def test_the_arena_check_reads_every_own_mojo_file_and_names_its_line(tmp_path):
     assert gate.arena_misuse(port) == ["helpers.mojo:5: builds an id (ExprId) by hand: return ExprId(0)"]
 
 
-def test_gate_runs_every_check_on_a_recording_of_graph_classes(graph_kit, monkeypatch):
+def test_gate_runs_every_check_on_a_recording_of_graph_classes(graph_kit):
     root, target = graph_kit
-    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
     result = gate.gate(root / "rec", root / "port", target, seed=SEED, held_out=10, update_baseline=False)
     checks = {c.name: c for c in result.checks}
     assert result.failed == ["tests"], result.text()  # the kit's port has no tests of its own
@@ -463,9 +462,8 @@ def test_gate_runs_every_check_on_a_recording_of_graph_classes(graph_kit, monkey
     assert "near-recorded calls compared" in checks["held-out-near"].detail
 
 
-def test_gate_refuses_a_port_reaching_past_the_arena(graph_kit, monkeypatch):
+def test_gate_refuses_a_port_reaching_past_the_arena(graph_kit):
     root, target = graph_kit
-    monkeypatch.setattr(bridge, "GRAPH_BINDINGS", True)
     result = gate.gate(root / "rec", root / "wrong", target, seed=SEED, held_out=10, update_baseline=False)
     arena = next(c for c in result.checks if c.name == "arena")
     assert not arena.ok and "reads the arena's storage" in arena.detail and "builds an id (ExprId) by hand" in arena.detail, result.text()
