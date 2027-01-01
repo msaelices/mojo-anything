@@ -104,7 +104,7 @@ def test_timeout_is_recorded_and_recording_continues(tmp_path):
 
 
 def test_a_named_function_whose_results_cannot_be_held_fails_and_writes_nothing(tmp_path):
-    with pytest.raises(RecordFailed, match="make_object no call gave a result record can hold: returned a value record cannot hold"):
+    with pytest.raises(RecordFailed, match="make_object no call returned with an outcome record can hold: returned a value record cannot hold"):
         record(FIXTURE, tmp_path / "rec", functions=["make_object"], count=5)
     assert not (tmp_path / "rec" / CASES_FILE).exists()
 
@@ -160,7 +160,7 @@ def test_mostly_raising_function_warns(tmp_path):
 
 def test_a_function_whose_results_cannot_be_held_is_left_out_of_the_whole_unit(tmp_path):
     report = record(FIXTURE, tmp_path / "all", count=3, timeout=0.5)
-    assert report.skipped["make_object"].startswith("no call gave a result record can hold: returned a value record cannot hold")
+    assert report.skipped["make_object"].startswith("no call returned with an outcome record can hold: returned a value record cannot hold")
     assert "make_object" not in read_recording(tmp_path / "all").unit["functions"]
 
 
@@ -171,7 +171,7 @@ def test_a_function_returning_an_instance_is_left_out_and_the_rest_recorded(tmp_
     # #173: analyze leaves square_of out (it builds a hierarchy's instance); record did not, and
     # failed the whole unit on it.
     report = record(str(LEFT_OUT / "shapes.py"), tmp_path / "rec", count=10)
-    assert report.skipped["square_of"] == "no call gave a result record can hold: returned a value record cannot hold: cannot record a value of type Square"
+    assert report.skipped["square_of"] == "no call returned with an outcome record can hold: returned a value record cannot hold: cannot record a value of type Square"
     rec = read_recording(tmp_path / "rec")
     assert rec.unit["functions"] == ["double"]
     assert set(rec.unit["classes"]) == {"Shape", "Square"}
@@ -181,12 +181,12 @@ def test_a_function_returning_an_instance_is_left_out_and_the_rest_recorded(tmp_
 def test_a_function_that_raises_or_returns_an_instance_is_left_out_too(tmp_path):
     # Its raising calls could be recorded, but a recording of only those would check nothing else.
     report = record(str(LEFT_OUT / "raising.py"), tmp_path / "rec", count=20)
-    assert report.skipped["checked_square"].startswith("no call gave a result record can hold: returned a value")
+    assert report.skipped["checked_square"].startswith("no call returned with an outcome record can hold: returned a value")
     assert "checked_square" not in {c.fn for c in read_recording(tmp_path / "rec").cases}
 
 
 def test_a_function_left_out_for_its_results_fails_when_named(tmp_path):
-    with pytest.raises(RecordFailed, match="cannot record the functions asked for: square_of no call gave a result"):
+    with pytest.raises(RecordFailed, match="cannot record the functions asked for: square_of no call returned with an outcome"):
         record(str(LEFT_OUT / "shapes.py"), tmp_path / "rec", functions=["double", "square_of"], count=10)
     assert not (tmp_path / "rec" / CASES_FILE).exists()
 
@@ -196,6 +196,48 @@ def test_a_function_left_out_for_its_results_fails_when_given_inputs(tmp_path):
     inputs.write_text(json.dumps({"fn": "square_of", "args": [2.0], "kwargs": {}}) + "\n")
     with pytest.raises(RecordFailed, match="could not be recorded; nothing was written"):
         record(str(LEFT_OUT / "shapes.py"), tmp_path / "rec", count=10, inputs=inputs)
+
+
+def test_a_function_leaving_an_argument_record_cannot_hold_is_left_out(tmp_path):
+    unit = _unit(tmp_path, """\
+        def double(x: float) -> float:
+            return 2 * x
+
+        def push(xs: list[int]) -> None:
+            xs.append(object())
+        """)
+    report = record(unit, tmp_path / "rec", count=10)
+    assert report.skipped["push"].startswith("no call returned with an outcome record can hold: left an argument record cannot hold")
+    assert {c.fn for c in read_recording(tmp_path / "rec").cases} == {"double"}
+
+
+def test_a_call_dropped_for_another_reason_fails_the_whole_unit(tmp_path):
+    # Returning the list it was given is a gap to report, not a function to leave out.
+    unit = _unit(tmp_path, """\
+        def double(x: float) -> float:
+            return 2 * x
+
+        def same(xs: list[int]) -> list[int]:
+            return xs
+        """)
+    with pytest.raises(RecordFailed, match=r"calls could not be recorded; nothing was written:\n  same.*argument itself"):
+        record(unit, tmp_path / "rec", count=10)
+
+
+def test_test_calls_to_a_function_left_out_for_its_results_are_counted(tmp_path):
+    unit = _unit(tmp_path, """\
+        def double(x: float) -> float:
+            return 2 * x
+
+        def boxed(x: float):
+            return object()
+        """)
+    suite = tmp_path / "test_unit.py"
+    suite.write_text("from unit import boxed, double\n\n\ndef test_both():\n    assert double(1.0) == 2.0\n    assert boxed(1.0) and boxed(2.0)\n")
+    report = record(unit, tmp_path / "rec", count=0, from_tests=[str(suite)])
+    assert "boxed" in report.skipped
+    assert report.tests["left_out"] == 2
+    assert read_recording(tmp_path / "rec").unit["from_tests"]["left_out"] == 2
 
 
 def test_a_function_holding_some_results_and_not_others_still_fails(tmp_path):

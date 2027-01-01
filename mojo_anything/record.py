@@ -716,13 +716,13 @@ def record(
                 cases.append(case)
                 if case.has_ok:
                     must_record.add(call["fn"])
-            # A function no call of which returned something record can hold (it returns an
-            # instance, say) is left out with that reason, as analyze leaves it out, and the rest
-            # of the unit is recorded; its calls that only raised go with it. One that also
-            # returned values record holds, or that --inputs calls, still fails.
+            # A function no call of which gave an outcome record can hold (it returns an instance,
+            # say) is left out with that reason and the rest of the unit is recorded; its calls
+            # that raised, timed out or crashed go with it. One that also returned values record
+            # holds, or that --inputs calls, still fails.
             cannot_hold = set(unheld) - must_record
             for fn in sorted(cannot_hold):
-                report.skipped[fn] = f"no call gave a result record can hold: {unheld[fn]}"
+                report.skipped[fn] = f"no call returned with an outcome record can hold: {unheld[fn]}"
             unstable = sorted(set(unstable) | cannot_hold)
             dropped = [why for fn, why in dropped if fn not in cannot_hold]
             cases = [case for case in cases if case.fn not in cannot_hold]
@@ -786,6 +786,8 @@ def record(
                 if counts["timeout"]:
                     report.warnings.append(f"{fn} timed out in {counts['timeout']} cases (limit {timeout}s)")
 
+            if report.tests is not None:  # the calls left some more functions out
+                report.tests["left_out"] = sum(n for fn, n in captured["seen"].items() if fn not in plan["functions"] or fn in report.skipped)
             target_path = Path(target)
             unit = {
                 "language": "python",
