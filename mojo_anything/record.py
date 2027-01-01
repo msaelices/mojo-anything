@@ -41,6 +41,8 @@ DEFAULT_LOAD_TIMEOUT = 60.0
 DEFAULT_TEST_CALLS = 500
 DEFAULT_TESTS_TIMEOUT = 600.0
 MAX_TOLERANCE_WITHOUT_FLAG = 1e-6
+# The worker's reasons for dropping a call whose result or argument the schema cannot hold.
+_CANNOT_HOLD = ("returned a value record cannot hold", "left an argument record cannot hold")
 SECRET_NAME = re.compile(r"SECRET|TOKEN|PASSW|API_?KEY|PRIVATE|CREDENTIAL", re.IGNORECASE)
 
 
@@ -692,19 +694,33 @@ def record(
                 raise RecordFailed(f"{inputs}: " + ", ".join(sorted({c['fn'] for c in calls if c['src'] == 'inputs' and c['fn'] in unstable})) + " " + report.skipped[unstable[0]])
 
             cases, dropped = [], []
+            kept, held_by = defaultdict(int), defaultdict(list)  # per function: calls recorded, calls record cannot hold
             for index, call in enumerate(calls):
                 if call["fn"] in unstable:
                     continue
                 line = {k: v for k, v in forward[index][0].items() if k not in ("_opened", "_absent")}
                 if "dropped" in line:
-                    dropped.append(f"{call['fn']}{tuple(call['args'])}: {line['dropped']}")
+                    dropped.append((call["fn"], f"{call['fn']}{tuple(call['args'])}: {line['dropped']}"))
+                    if line["dropped"].startswith(_CANNOT_HOLD) and call["src"] != "inputs":
+                        held_by[call["fn"]].append(line["dropped"])
                     continue
                 try:
                     case = Case.from_json({**line, "src": call["src"]})
                 except RecordingError as e:
-                    dropped.append(f"{call['fn']}: {e}")
+                    dropped.append((call["fn"], f"{call['fn']}: {e}"))
                     continue
                 cases.append(case)
+                kept[call["fn"]] += 1
+            # A function none of whose calls record could hold (it returns an instance, say) is
+            # left out with that reason, as analyze leaves it out, and the rest of the unit is
+            # recorded. A call it dropped among calls it kept, or a call from --inputs, still fails.
+            cannot_hold = {fn for fn, why in held_by.items() if not kept[fn]
+                           and len(why) == sum(1 for c in calls if c["fn"] == fn)}
+            for fn in sorted(cannot_hold):
+                report.skipped[fn] = f"every call {held_by[fn][0]}"
+            unstable = sorted(set(unstable) | cannot_hold)
+            dropped = [why for fn, why in dropped if fn not in cannot_hold]
+            for case in cases:
                 report.per_fn[case.fn][case.outcome()] += 1
             expected = sum(1 for c in calls if c["fn"] not in unstable)
             if dropped:
