@@ -104,7 +104,7 @@ def test_timeout_is_recorded_and_recording_continues(tmp_path):
 
 
 def test_a_named_function_whose_results_cannot_be_held_fails_and_writes_nothing(tmp_path):
-    with pytest.raises(RecordFailed, match="make_object every call returned a value record cannot hold"):
+    with pytest.raises(RecordFailed, match="make_object no call gave a result record can hold: returned a value record cannot hold"):
         record(FIXTURE, tmp_path / "rec", functions=["make_object"], count=5)
     assert not (tmp_path / "rec" / CASES_FILE).exists()
 
@@ -160,7 +160,7 @@ def test_mostly_raising_function_warns(tmp_path):
 
 def test_a_function_whose_results_cannot_be_held_is_left_out_of_the_whole_unit(tmp_path):
     report = record(FIXTURE, tmp_path / "all", count=3, timeout=0.5)
-    assert report.skipped["make_object"].startswith("every call returned a value record cannot hold")
+    assert report.skipped["make_object"].startswith("no call gave a result record can hold: returned a value record cannot hold")
     assert "make_object" not in read_recording(tmp_path / "all").unit["functions"]
 
 
@@ -171,15 +171,22 @@ def test_a_function_returning_an_instance_is_left_out_and_the_rest_recorded(tmp_
     # #173: analyze leaves square_of out (it builds a hierarchy's instance); record did not, and
     # failed the whole unit on it.
     report = record(str(LEFT_OUT / "shapes.py"), tmp_path / "rec", count=10)
-    assert report.skipped["square_of"] == "every call returned a value record cannot hold: cannot record a value of type Square"
+    assert report.skipped["square_of"] == "no call gave a result record can hold: returned a value record cannot hold: cannot record a value of type Square"
     rec = read_recording(tmp_path / "rec")
     assert rec.unit["functions"] == ["double"]
     assert set(rec.unit["classes"]) == {"Shape", "Square"}
     assert "square_of" not in {c.fn for c in rec.cases}
 
 
+def test_a_function_that_raises_or_returns_an_instance_is_left_out_too(tmp_path):
+    # Its raising calls could be recorded, but a recording of only those would check nothing else.
+    report = record(str(LEFT_OUT / "raising.py"), tmp_path / "rec", count=20)
+    assert report.skipped["checked_square"].startswith("no call gave a result record can hold: returned a value")
+    assert "checked_square" not in {c.fn for c in read_recording(tmp_path / "rec").cases}
+
+
 def test_a_function_left_out_for_its_results_fails_when_named(tmp_path):
-    with pytest.raises(RecordFailed, match="cannot record the functions asked for: square_of every call returned"):
+    with pytest.raises(RecordFailed, match="cannot record the functions asked for: square_of no call gave a result"):
         record(str(LEFT_OUT / "shapes.py"), tmp_path / "rec", functions=["double", "square_of"], count=10)
     assert not (tmp_path / "rec" / CASES_FILE).exists()
 

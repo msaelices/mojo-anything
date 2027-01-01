@@ -20,4 +20,3 @@ def double(x: float) -> float:
 
 def square_of(side: float) -> Square:
     return Square(side)
-

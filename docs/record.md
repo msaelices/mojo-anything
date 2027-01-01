@@ -121,11 +121,11 @@ make the recording stale). A module a call failed to import (an optional speed-u
 fingerprinted as absent: if it appears later, the recording is stale. Reading a file anywhere else
 (outside Python's own installation) depends on the machine: the function is left out.
 
-A function none of whose calls record can hold is left out too, with the first call's reason: one
-that returns an instance of a class (`square_of(side) -> Square`, which analyze leaves out as
-well) or a plain `object()`, or that leaves an argument record cannot hold. The rest of the unit is
-recorded. One that gives a value record can hold for some calls and not for others is not left
-out: the recording fails (below).
+A function no call of which gave a result record can hold is left out too, with the first such
+call's reason: one that returns an instance of a class (`square_of(side) -> Square`, which analyze
+leaves out as well) or a plain `object()`, or that leaves an argument record cannot hold. Its calls
+that only raised go with it, and the rest of the unit is recorded. One that also returns values
+record can hold is not left out: the recording fails (below).
 
 A function named with `--fn` is never left out silently: `record` fails and says why.
 
@@ -134,8 +134,8 @@ A function named with `--fn` is never left out silently: `record` fails and says
 `record` writes the whole recording or nothing, under a per-unit lock, keeping the previous one on
 failure. It fails when:
 
-- a call cannot be recorded (a result or argument the schema cannot hold) of a function other
-  calls of which can, or a call from `--inputs`: nothing is dropped silently;
+- a call cannot be recorded (a result or argument the schema cannot hold), and its function also
+  returned values that can, or is called from `--inputs`: nothing is dropped silently;
 - the same call gave two outcomes (the original is nondeterministic);
 - a case's decoded values contain the value of a secret-named environment variable (`*TOKEN*`,
   `*SECRET*`, `*PASSW*`, `*API_KEY*`, ...);
