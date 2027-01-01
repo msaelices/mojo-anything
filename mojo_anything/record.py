@@ -41,6 +41,8 @@ DEFAULT_LOAD_TIMEOUT = 60.0
 DEFAULT_TEST_CALLS = 500
 DEFAULT_TESTS_TIMEOUT = 600.0
 MAX_TOLERANCE_WITHOUT_FLAG = 1e-6
+# The worker's reasons for dropping a call whose result or argument the schema cannot hold.
+_CANNOT_HOLD = ("returned a value record cannot hold", "left an argument record cannot hold")
 SECRET_NAME = re.compile(r"SECRET|TOKEN|PASSW|API_?KEY|PRIVATE|CREDENTIAL", re.IGNORECASE)
 
 
@@ -692,19 +694,39 @@ def record(
                 raise RecordFailed(f"{inputs}: " + ", ".join(sorted({c['fn'] for c in calls if c['src'] == 'inputs' and c['fn'] in unstable})) + " " + report.skipped[unstable[0]])
 
             cases, dropped = [], []
+            unheld: dict[str, str] = {}  # function -> why record could not hold its first such call
+            must_record = {c["fn"] for c in calls if c["src"] == "inputs"}
             for index, call in enumerate(calls):
                 if call["fn"] in unstable:
                     continue
                 line = {k: v for k, v in forward[index][0].items() if k not in ("_opened", "_absent")}
                 if "dropped" in line:
-                    dropped.append(f"{call['fn']}{tuple(call['args'])}: {line['dropped']}")
+                    dropped.append((call["fn"], f"{call['fn']}{tuple(call['args'])}: {line['dropped']}"))
+                    if line["dropped"].startswith(_CANNOT_HOLD):
+                        unheld.setdefault(call["fn"], line["dropped"])
+                    else:
+                        must_record.add(call["fn"])
                     continue
                 try:
                     case = Case.from_json({**line, "src": call["src"]})
                 except RecordingError as e:
-                    dropped.append(f"{call['fn']}: {e}")
+                    dropped.append((call["fn"], f"{call['fn']}: {e}"))
+                    must_record.add(call["fn"])
                     continue
                 cases.append(case)
+                if case.has_ok:
+                    must_record.add(call["fn"])
+            # A function no call of which gave an outcome record can hold (it returns an instance,
+            # say) is left out with that reason and the rest of the unit is recorded; its calls
+            # that raised, timed out or crashed go with it. One that also returned values record
+            # holds, or that --inputs calls, still fails.
+            cannot_hold = set(unheld) - must_record
+            for fn in sorted(cannot_hold):
+                report.skipped[fn] = f"no call returned with an outcome record can hold: {unheld[fn]}"
+            unstable = sorted(set(unstable) | cannot_hold)
+            dropped = [why for fn, why in dropped if fn not in cannot_hold]
+            cases = [case for case in cases if case.fn not in cannot_hold]
+            for case in cases:
                 report.per_fn[case.fn][case.outcome()] += 1
             expected = sum(1 for c in calls if c["fn"] not in unstable)
             if dropped:
@@ -764,6 +786,8 @@ def record(
                 if counts["timeout"]:
                     report.warnings.append(f"{fn} timed out in {counts['timeout']} cases (limit {timeout}s)")
 
+            if report.tests is not None:  # the calls left some more functions out
+                report.tests["left_out"] = sum(n for fn, n in captured["seen"].items() if fn not in plan["functions"] or fn in report.skipped)
             target_path = Path(target)
             unit = {
                 "language": "python",

@@ -121,6 +121,14 @@ make the recording stale). A module a call failed to import (an optional speed-u
 fingerprinted as absent: if it appears later, the recording is stale. Reading a file anywhere else
 (outside Python's own installation) depends on the machine: the function is left out.
 
+A function no call of which returned with an outcome record can hold is left out too, with the
+first such call's reason: one that returns an instance of a class or a plain `object()`, or that
+leaves an argument record cannot hold. Its calls that raised, timed out or crashed go with it, and
+the rest of the unit is recorded. One that also returns values record can hold is not left out: the
+recording fails (below). analyze leaves out a function that returns an instance of a class
+hierarchy, but it may call the others portable: then name the recorded functions to bridge with
+`--fn`, or gate fails on the one bridged and not recorded.
+
 A function named with `--fn` is never left out silently: `record` fails and says why.
 
 ## When it refuses to write
@@ -128,8 +136,8 @@ A function named with `--fn` is never left out silently: `record` fails and says
 `record` writes the whole recording or nothing, under a per-unit lock, keeping the previous one on
 failure. It fails when:
 
-- any call cannot be recorded (a result or argument the schema cannot hold): nothing is dropped
-  silently;
+- a call cannot be recorded (a result or argument the schema cannot hold), and its function also
+  returned values that can, or is called from `--inputs`: nothing is dropped silently;
 - the same call gave two outcomes (the original is nondeterministic);
 - a case's decoded values contain the value of a secret-named environment variable (`*TOKEN*`,
   `*SECRET*`, `*PASSW*`, `*API_KEY*`, ...);
